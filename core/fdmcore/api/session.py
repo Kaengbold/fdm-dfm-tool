@@ -35,6 +35,7 @@ class Session:
     cad_checks: bool = True  # hole / gap / pin / lettering checks and feature detection (off for organic parts)
     cad_faces: tuple | None = None  # STEP parts: (the regions loaded with it, B-rep face id per region), see _cad_face
     importance: tuple | None = None  # (key, importance.Map): how much each spot matters (T-475), cached
+    checked: tuple | None = None  # (mesh, gcode, key, result, spots): check()'s slow half, reused (T-645)
 
 
 _session: Session | None = None

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import copy
+import json
+
 import numpy as np
 
 from ..checks import RULE_IMPACT, orient, run_checks, slice_mesh
@@ -109,10 +112,7 @@ def check(up, profile: dict | None = None, mode: str = "print", faces: dict | No
 
         sliced = layer_times(s.gcode["toolpath"])
     coarse = s.kind == "organic" and s.mesh.face_count >= _orient.DENSE_ORGANIC_FACES and not s.cad_checks and not detailed
-    result = run_checks(oriented, p, sliced=sliced, cad_checks=s.cad_checks, coarse=coarse)
-    result["stats"]["heat_from_gcode"] = sliced is not None
-    result["stats"].update(_cost(oriented, p, result["stats"]["filament_g"], max_layers=20 if coarse else 40))
-    spots = _heat_mod._spot_heat(rotation, p) if sliced is not None else None
+    result, spots = _sliced_checks(s, oriented, rotation, p, sliced, coarse)
     findings, risk = _finish_check_findings(s, oriented, rotation, up, p, fit, result, mode=mode, faces=faces, spots=spots)
     return {
         "up": list(map(float, up)),
@@ -127,6 +127,25 @@ def check(up, profile: dict | None = None, mode: str = "print", faces: dict | No
         "kind": s.kind,
         "cad_checks": s.cad_checks,
     }
+
+
+def _sliced_checks(s: _S.Session, oriented: Mesh, rotation: np.ndarray, p: Profile, sliced: dict | None,
+                   coarse: bool) -> tuple[dict, list | None]:
+    """run_checks with support cost and spot heat: the slow half of check(). Run simulations checks the same setup
+    twice (warping's brim recommendation, then the page; seconds each on big parts in the browser), so the last one
+    is kept, keyed by everything it reads: mesh, G-code, placement, profile with its presets, part kind. Callers get
+    copies, since check() adds findings to the result."""
+    key = (rotation.round(9).tobytes(), p, json.dumps([p.printer, p.material, presets()["nozzles"][p.nozzle]],
+                                                     sort_keys=True, default=str), s.cad_checks, coarse)
+    gcode = s.gcode if sliced is not None else None
+    hit = s.checked
+    if hit is None or hit[0] is not s.mesh or hit[1] is not gcode or hit[2] != key:
+        result = run_checks(oriented, p, sliced=sliced, cad_checks=s.cad_checks, coarse=coarse)
+        result["stats"]["heat_from_gcode"] = sliced is not None
+        result["stats"].update(_cost(oriented, p, result["stats"]["filament_g"], max_layers=20 if coarse else 40))
+        spots = _heat_mod._spot_heat(rotation, p) if sliced is not None else None
+        s.checked = hit = (s.mesh, gcode, key, result, spots)
+    return copy.deepcopy(hit[3]), copy.deepcopy(hit[4])
 
 
 def _grip_findings(name: str) -> list[dict]:
