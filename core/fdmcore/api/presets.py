@@ -100,6 +100,7 @@ def set_expert(values: dict[str, float]) -> dict:
     if _S._session is not None:
         _S._session.solved = None  # results depend on these
         _S._session.warp = None
+        _S._session.checked = None
         if _S._session.gcode is not None:
             _S._session.gcode.pop("heat", None)
             _S._session.gcode.pop("heat_ranges", None)
