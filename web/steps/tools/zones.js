@@ -8,6 +8,7 @@ import { Button } from "../../ui/button.js";
 import { SegmentedControl } from "../../ui/choice.js";
 import { t } from "../../i18n.js";
 import { simProfile } from "../simulate.js";
+import { boxesFor } from "../args.js";
 import { boxSoup, busyLine, run } from "./common.js";
 
 const KINDS = ["stronger", "void", "support", "blocker"];
@@ -16,7 +17,7 @@ const sameUp = (a, b) => Boolean(a && b) && a.every((v, i) => Math.abs(v - b[i])
 
 /** The boxes that go into the 3MF for this option: only those made for its orientation. */
 export function exportZones(s) {
-  return (s.boxes ?? []).filter((b) => sameUp(b.up, s.option?.up)).map((b) => b.box);
+  return boxesFor(s);
 }
 
 async function add(store, services, hit) {

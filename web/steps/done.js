@@ -12,7 +12,7 @@ import { registerStep } from "../shell.js";
 import { Cancelled } from "../engine.js";
 import { t } from "../i18n.js";
 import { thumbnail } from "../viewport/stage.js";
-import { holdToEngine, loadToEngine, markedFaces, optimizeArgs, SLICERS, SLICER_KEY, targetSlicer } from "./args.js";
+import { holdToEngine, loadToEngine, markedFaces, optimizeArgs, printShells, SLICERS, SLICER_KEY, targetSlicer } from "./args.js";
 import { optionGcode, setupLine, simProfile } from "./simulate.js";
 import { openTool } from "./tools.js";
 import { exportZones } from "./tools/zones.js";
@@ -59,7 +59,7 @@ async function currentCheck(store, services) {
   const key = JSON.stringify(store.deps("model", "option", "profile"));
   if (checked?.key === key) return checked;
   const s = store.get();
-  const check = sim?.check ?? await services.engine.call("check", { up: upOf(s), profile: profileOf(s) });
+  const check = sim?.check ?? await services.engine.call("check", { up: upOf(s), profile: profileOf(s), ...printShells(s) });
   checked = { key, check, design: null };
   return checked;
 }
