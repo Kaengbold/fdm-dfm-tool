@@ -18,6 +18,7 @@ from . import design as _design
 from . import heat as _heat_mod
 from . import orientation as _orient
 from . import session as _S
+from . import strength as _strength
 from . import warping as _warp
 
 
@@ -61,9 +62,10 @@ def _check_for_design(up, profile: dict | None = None) -> tuple[list[dict], np.n
 
 
 def _finish_check_findings(s: _S.Session, oriented: Mesh, rotation: np.ndarray, up, p: Profile, fit: dict,
-                           result: dict, mode: str, faces: dict | None, spots) -> tuple[list[dict], dict]:
+                           result: dict, mode: str, faces: dict | None, spots, shells=None) -> tuple[list[dict], dict]:
     """Post-process run_checks findings with session-level rules, risk, summaries and explanations.
-    ``result["findings"]`` keeps the raw findings (recommend_settings reads them); returns (explained, risk)."""
+    ``result["findings"]`` keeps the raw findings (recommend_settings reads them); returns (explained, risk).
+    ``shells``: how the part is printed, to find the warping run made for it (default: the goal's usual settings)."""
     if spots is not None:
         result["findings"] += _heat_mod._spot_findings(spots, p, result["findings"])
     result["findings"] = _design._drop_rejected(result["findings"], s.mesh, rotation)
@@ -80,7 +82,7 @@ def _finish_check_findings(s: _S.Session, oriented: Mesh, rotation: np.ndarray, 
         result["findings"].append({"rule": "turned_to_fit", "severity": "info", "bbox": None, "metrics": fit,
                                    "detail": f"Turned {fit['turned_deg']:.0f}° on the bed so it fits the {p.printer['name']}"})
     height = float(np.ptp(oriented.triangles[..., 2])) if len(oriented.triangles) else 0.0
-    w = _warp._matching_warp(s, up, p)
+    w = _warp._matching_warp(s, up, p, shells)
     if w and w["peel_point"] is not None:
         result["findings"].append(_warp._adhesion_finding(s, w, rotation))
     risk = print_risk(p, result["findings"], height, w["verdict"] if w else None)
@@ -98,12 +100,19 @@ def _finish_check_findings(s: _S.Session, oriented: Mesh, rotation: np.ndarray, 
     return emphasize_for_goal(findings, p.goal), risk
 
 
-def check(up, profile: dict | None = None, mode: str = "print", faces: dict | None = None, detailed: bool = False) -> dict:
+def check(up, profile: dict | None = None, mode: str = "print", faces: dict | None = None, detailed: bool = False, *,
+          walls: int | None = None, infill: float | None = None, top: int | None = None, bottom: int | None = None,
+          zones: list[dict] | None = None) -> dict:
     """Run all printability checks for one orientation, explain them and recommend settings.
     ``faces`` as in ``orientations``: support on a face marked clean becomes a problem.
-    ``detailed``: the heat check uses the real layer times of the loaded G-code (if it is for this orientation)."""
+    ``detailed``: the heat check uses the real layer times of the loaded G-code (if it is for this orientation).
+    Walls, infill, top, bottom and zones as in ``warping``: they pick the warping run whose lift verdict and bed
+    grip go into the print risk (T-640); the checks themselves don't read them."""
     s = _S._require()
     p = Profile.from_dict(profile)
+    # Only with a warping run to match: Shells come from strength.py, which needs scipy (in the browser it is loaded
+    # for warping, not for the check).
+    shells = _strength._shells(p, walls, infill, top, bottom, zones) if s.warp else None
     rotation, fit = print_rotation(s.mesh, up, p.printer["bed"], _orient._moving(p))
     oriented = orient(s.mesh, rotation)
     sliced = None
@@ -113,7 +122,8 @@ def check(up, profile: dict | None = None, mode: str = "print", faces: dict | No
         sliced = layer_times(s.gcode["toolpath"])
     coarse = s.kind == "organic" and s.mesh.face_count >= _orient.DENSE_ORGANIC_FACES and not s.cad_checks and not detailed
     result, spots = _sliced_checks(s, oriented, rotation, p, sliced, coarse)
-    findings, risk = _finish_check_findings(s, oriented, rotation, up, p, fit, result, mode=mode, faces=faces, spots=spots)
+    findings, risk = _finish_check_findings(s, oriented, rotation, up, p, fit, result, mode=mode, faces=faces, spots=spots,
+                                            shells=shells)
     return {
         "up": list(map(float, up)),
         "rotation": rotation.tolist(),

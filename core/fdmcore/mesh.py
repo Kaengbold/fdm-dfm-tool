@@ -20,10 +20,30 @@ class Mesh:
     _areas: np.ndarray | None = field(default=None, init=False, repr=False)
     _bounds: tuple | None = field(default=None, init=False, repr=False)
     _volume: float | None = field(default=None, init=False, repr=False)
+    _shared: dict | None = field(default=None, init=False, repr=False)
 
     @property
     def face_count(self) -> int:
         return len(self.triangles)
+
+    def connectivity(self, key, compute):
+        """``compute(mesh)`` once per key for results that depend only on which corners and edges triangles share
+        (welded corners, edge neighbours, shells). Turned copies made by ``moved`` share the cache and the
+        original it is computed on, so the check and the design suggestions (each on its own turned copy of the
+        loaded part) weld a huge part once instead of three times (T-004). Treat ``triangles`` as immutable."""
+        if self._shared is None:
+            self._shared = {"mesh": self}
+        if key not in self._shared:
+            self._shared[key] = compute(self._shared["mesh"])
+        return self._shared[key]
+
+    def moved(self, triangles: np.ndarray) -> Mesh:
+        """These same triangles, in the same order, turned and shifted: keeps the connectivity cache."""
+        out = Mesh(triangles)
+        if self._shared is None:
+            self._shared = {"mesh": self}
+        out._shared = self._shared
+        return out
 
     def normals_and_areas(self) -> tuple[np.ndarray, np.ndarray]:
         """Unit face normals (from winding, not the STL normal field) and areas. Cached;

@@ -156,6 +156,22 @@ export function markedFaces(state) {
   return state?.goal === "quality" && state.showFaces?.length ? { clean: [...state.showFaces] } : null;
 }
 
+const sameUp = (a, b) => Boolean(a && b) && a.every((v, i) => Math.abs(v - b[i]) < 1e-6);
+
+/** More tools' boxes (stronger zones, hidden gaps, support, blockers) made for the chosen option's orientation. */
+export function boxesFor(state) {
+  return (state?.boxes ?? []).filter((b) => sameUp(b.up, state?.option?.up)).map((b) => b.box);
+}
+
+/** How the chosen option is printed, as warping, check and strength take it (walls, infill, top, bottom and zones:
+ * Make it lighter's and More tools' boxes), so the strength check finds the warping run for this print (T-640). */
+export function printShells(state) {
+  const o = state?.option;
+  if (!o) return {};
+  const zones = [...(o.zones ?? []), ...boxesFor(state)];
+  return { walls: o.walls, infill: o.infill, top: o.top, bottom: o.bottom, ...(zones.length ? { zones } : {}) };
+}
+
 export function optimizeArgs(state) {
   const goal = state?.goal || "balanced";
   const depth = state?.depth || "extended";
