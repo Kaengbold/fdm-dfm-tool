@@ -1055,7 +1055,7 @@ def _beyond_settings(base: dict, p: Profile, profile: dict | None, loads: list[d
     """What helps besides slicer settings and orientation: a design change at the weak spot, another
     material, or a lighter load (that still reaches ``need``, default the usual safety). Also the way
     out when even the strongest settings aren't enough."""
-    from ..features import concave_edges, inside_corner_load_advice
+    from ..features import CHAMFER_REACH_VOXELS, concave_edges, edge_distances, inside_corner_load_advice
     from ..strength import verdict
 
     s = _S._require()
@@ -1071,7 +1071,7 @@ def _beyond_settings(base: dict, p: Profile, profile: dict | None, loads: list[d
     if s.weak_spot is not None:
         spot = np.asarray(s.weak_spot[0])
         edges = concave_edges(s.mesh)
-        if edges and min(np.linalg.norm((e["a"] + e["b"]) / 2 - spot) for e in edges) <= 8 * s.weak_spot[1]:
+        if edges and edge_distances(edges, spot).min() <= CHAMFER_REACH_VOXELS * s.weak_spot[1]:
             add("Round off the weak inside corners (design change)", "design", None,
                 "The strength check found a sharp inside corner near the weak spot. "
                 f"{inside_corner_load_advice(p.repeated_load)} "

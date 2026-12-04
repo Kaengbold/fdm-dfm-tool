@@ -416,9 +416,15 @@ def design_edits(mesh: Mesh, region: np.ndarray, up, profile, params: dict | Non
     _attach_skip_notes(corner_edits, corner_skipped, foot_edits, foot_skipped)
     edits += corner_edits
     edits += foot_edits
+    # The round at the weak corner is good practice even when the part is strong enough (T-650): it costs almost
+    # nothing and helps most against repeated loads. Then it's marked ``good_to_do`` instead of a fix for a weakness.
+    # Thickening adds real plastic, so only for a part that isn't strong enough.
+    stress = _stress_chamfers(mesh, weak_spot, voxel_mm, prm["stress_chamfer_mm"], hot_spots, up,
+                              profile.material["max_overhang_deg"], region, repeated_load=profile.repeated_load)
+    for e in stress:
+        e["good_to_do"] = strength_verdict == "fine"
+    edits += stress
     if strength_verdict != "fine":
-        edits += _stress_chamfers(mesh, weak_spot, voxel_mm, prm["stress_chamfer_mm"], hot_spots, up,
-                                  profile.material["max_overhang_deg"], region, repeated_load=profile.repeated_load)
         edits += _thicker_weak_spot(mesh, weak_spot, prm["thicken_mm"], hot_spots, up)
     part_pts = mesh.triangles.reshape(-1, 3)
     part_lo, part_hi = part_pts.min(axis=0) - GROW_TOL_MM, part_pts.max(axis=0) + GROW_TOL_MM
@@ -1601,8 +1607,7 @@ def _stress_chamfers(mesh: Mesh, weak_spot, h: float, size: float, hot_spots=Non
     if not edges:
         return []
     spot = np.asarray(weak_spot, float)
-    mids = np.array([(e["a"] + e["b"]) / 2 for e in edges])
-    dist = np.linalg.norm(mids - spot, axis=1)
+    dist = edge_distances(edges, spot)
     if dist.min() > max(CHAMFER_REACH_VOXELS * h, size * 2):
         return []  # the weak spot isn't at an inside corner
     corners = [_connected(edges, [int(np.argmin(dist))])]
@@ -1888,6 +1893,16 @@ def _round_arc(e: dict, mid: np.ndarray, size: float, steps: int = 6) -> list[np
         k = i / steps
         out.append(centre + (np.sin((1 - k) * turn) * a + np.sin(k * turn) * b) / np.sin(turn))
     return out
+
+
+def edge_distances(edges: list[dict], point) -> np.ndarray:
+    """Distance from ``point`` to each edge segment, not to its middle: a CAD edge can be one long segment, and a
+    weak spot near its end is still at that corner (T-650: the hook's 20 mm root measured 9.6 mm off by its middle)."""
+    a = np.array([e["a"] for e in edges], float)
+    ab = np.array([e["b"] for e in edges], float) - a
+    p = np.asarray(point, float)
+    t = np.clip(((p - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-12), 0, 1)
+    return np.linalg.norm(p - (a + t[:, None] * ab), axis=1)
 
 
 def _edge_heat(edges: list[dict], points: np.ndarray, share: np.ndarray, reach: float) -> np.ndarray:
