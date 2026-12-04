@@ -1146,14 +1146,14 @@ def check_new_ui_problems(browser, site: str) -> str:
         page.close()
 
 
-def check_new_ui_good_to_do(browser, port: int) -> str:
+def check_new_ui_good_to_do(browser, site: str) -> str:
     """Problems' Good to do group (T-650, T-651): the loaded hook project, its strength check run, then Problems shows
     the round at the weak spot first under Good to do, with its design change ready to add."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "web" / "samples" / "loaded_hook.json"))
