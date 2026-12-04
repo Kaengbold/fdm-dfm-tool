@@ -409,7 +409,9 @@ def _factor_coarse(k: sp.csr_matrix, p: sp.csr_matrix):
     # their columns dependent and kc singular. A tiny diagonal shift only touches the preconditioner,
     # not the solution CG converges to.
     kc = kc + sp.identity(kc.shape[0], format="csc") * (1e-9 * kc.diagonal().mean())
-    return spla.splu(kc)
+    # kc is symmetric positive definite: a symmetric fill-reducing ordering without pivoting factors it several
+    # times faster than SuperLU's default (a warping run factors it once per build step, T-648); same matrix.
+    return spla.splu(kc, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0, options={"SymmetricMode": True})
 
 
 def _two_level_operator(k: sp.csr_matrix, p: sp.csr_matrix, coarse, sweeps: int = 2, omega: float = 0.5,
