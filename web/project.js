@@ -85,6 +85,7 @@ export function projectToState(p, was = {}) {
     const raw = p.environment.picks;
     const picks = raw && typeof raw === "object" ? Object.fromEntries(Object.entries(raw).filter(([, v]) => typeof v === "boolean")) : {};
     environment = { ...wasEnv, temp: tier, tempC, touches, picks };
+    if (!Object.keys(picks).length) delete environment.picks; // older projects: the suggestion, as before
   } else if (pr.use_temp_c != null) {
     environment = { ...wasEnv, temp: "custom", tempC: pr.use_temp_c, touches: [] };
   }
