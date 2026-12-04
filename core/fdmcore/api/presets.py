@@ -107,7 +107,7 @@ def set_expert(values: dict[str, float]) -> dict:
     return expert_settings()
 
 
-CALIBRATION = ("layer_strength", "warping", "fit", "overhang", "bridge", "sag", "snap", "temp", "ironing", "creep", "all")
+CALIBRATION = ("layer_strength", "warping", "fit", "overhang", "bridge", "support_gap", "sag", "snap", "temp", "ironing", "creep", "all")
 
 
 CREEP_TEST = {"lever_mm": 75, "width_mm": 15, "thickness_mm": 4, "mass_g": 500, "hole_mm": 6,
@@ -132,6 +132,10 @@ CALIBRATION_HOW = {
                 "the steepest one that's still clean is how far this material can lean out.",
     "bridge": "Bridges 10 … 50 mm long between pillars, printed without support: "
               "the longest one that doesn't sag is how far it can bridge.",
+    "support_gap": "Five small tables, each held up by supports with a different gap between the support and the table "
+                   "(written on its top, in mm). Open the 3MF in OrcaSlicer, Bambu Studio or PrusaSlicer and print it as it "
+                   "is (each gap is already set). Break the supports off by hand: the smallest gap whose support comes off "
+                   "cleanly is the one to use. Smaller gaps leave a smoother underside.",
     "sag": "Five Ø3 mm pins on a plate, 10 to 40 mm tall (the height is written by each). The higher it goes, the fewer "
            "pins are left, so each layer prints faster and stays hotter. Slice it, load the G-code here and download the "
            "test G-code (it switches the slicer's slowdown for cooling off), print it, then note the height where the "
@@ -175,6 +179,12 @@ OVERHANG_TEST_DEG = (40, 45, 50, 55, 60, 65, 70)  # from vertical
 
 
 BRIDGE_TEST_MM = (10, 20, 30, 40, 50)
+
+
+# Support top gaps of the support gap test (mm): the slicers' defaults sit at 0.1–0.2 for PLA; sticky
+# materials (PETG) need more. OrcaSlicer puts the support top exactly this far below the part (checked by
+# tools/slicer_check.py), at any layer height.
+SUPPORT_GAP_TEST_MM = (0.1, 0.15, 0.2, 0.25, 0.3)
 
 
 LABEL_MM = 0.6  # raised numbers: three 0.2 mm layers, readable and quick to print
@@ -256,6 +266,29 @@ def _bridge_test(pitch: float = 14) -> list[np.ndarray]:
     for i, span in enumerate(BRIDGE_TEST_MM):
         out.append(_lying(sbox(0, 0, 5, 10).union(sbox(5 + span, 0, 10 + span, 10)).union(sbox(0, 10, 10 + span, 11.2)), i * pitch, 8))
         out.append(_label(str(span), 0.5, i * pitch + 1.2, 11.2, 4, sideways=True))
+    return out
+
+
+def _support_gap_table(gap: float) -> list[np.ndarray]:
+    """A 24 × 12 mm table top, 2 mm thick, on an 8 mm wide leg 5 mm tall: both 8 mm wings need support under
+    their flat underside. The gap is written on the top (".15": 0.15 mm)."""
+    from shapely.geometry import Polygon
+
+    side = Polygon([(8, 0), (16, 0), (16, 5), (24, 5), (24, 7), (0, 7), (0, 5), (8, 5)])  # x/z
+    text = f"{gap:g}"[1:]  # "0.15" -> ".15"
+    return [_lying(side, 0, 12), _label(text, 12 - (len(text) - 0.5) * 2, 3.5, 7, 5)]
+
+
+def support_gap_objects(pitch: float = 30) -> list[tuple]:
+    """The support gap test as separate objects, each with its own support gap (export3mf.export_3mf_objects):
+    (triangles, name, settings), side by side along x, centred on x/y = 0."""
+    n = len(SUPPORT_GAP_TEST_MM)
+    out = []
+    for i, gap in enumerate(SUPPORT_GAP_TEST_MM):
+        tris = np.concatenate(_support_gap_table(gap)) + [i * pitch - (n - 1) * pitch / 2 - 12, -6, 0]
+        settings = {"enable_support": "1", "support_type": "normal(auto)", "support_top_z_distance": f"{gap:g}",
+                    "support_on_build_plate_only": "1", "brim_type": "no_brim"}
+        out.append((tris, f"support gap {gap:g} mm", settings))
     return out
 
 
@@ -503,7 +536,8 @@ def calibration_part(kind: str, profile: dict | None = None) -> dict:
     clean block the max overhang, the longest straight bridge the max bridge. Each piece has its size
     written on it; ``all`` puts the starter tests on one plate (T-388). ``temp``: the temperature tower for ``profile``'s
     material (``temps``, bottom first); ``ironing``: the ironing steps, also as a 3MF (``3mf``) with each step's flow
-    set for its height (OrcaSlicer / Bambu Studio height ranges). ``creep``: a clamped arm with a hanging weight
+    set for its height (OrcaSlicer / Bambu Studio height ranges). ``support_gap``: five supported tables, also as a
+    3MF (``3mf``) with each table's support gap set on it (``gaps``). ``creep``: a clamped arm with a hanging weight
     and a pointed tip to measure its drop over time."""
     from ..mesh import to_binary_stl
 
@@ -525,6 +559,13 @@ def calibration_part(kind: str, profile: dict | None = None) -> dict:
         threemf = export_3mf(mesh, "ironing_test", settings, ranges=ironing_ranges())
         return {"stl": to_binary_stl(mesh), "3mf": threemf, "name": "ironing_test.stl", "name_3mf": "ironing_test.3mf",
                 "how": CALIBRATION_HOW[kind], "flows": list(IRONING_TEST_PCT)}
+    if kind == "support_gap":  # one object per gap: the slicers take the support gap per object only
+        from ..export3mf import export_3mf_objects
+
+        objects = support_gap_objects()
+        return {"stl": to_binary_stl(Mesh(np.concatenate([o[0] for o in objects]))), "3mf": export_3mf_objects(objects),
+                "name": "support_gap_test.stl", "name_3mf": "support_gap_test.3mf", "how": CALIBRATION_HOW[kind],
+                "gaps": list(SUPPORT_GAP_TEST_MM)}
 
     build = {"fit": _fit_test, "overhang": _overhang_test, "bridge": _bridge_test, "layer_strength": lambda: [_dogbone()],
              "warping": _warping_test, "sag": _sag_test, "snap": _snap_test, "all": _all_tests}

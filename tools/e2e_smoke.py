@@ -1612,13 +1612,23 @@ def check_new_ui_quality_calibration(browser, port: int) -> str:
         assert z.read("Metadata/layer_config_ranges.xml").decode().count('opt_key="ironing_flow"') == 5
         page.locator('.cal-pick[data-pick-value="12"]').click()
         page.get_by_role("button", name="Save result").click()
+        # Support gap (T-170): one table per gap, each gap set on its own object.
+        page.get_by_role("button", name="All calibration tests").click()
+        page.locator('[data-cal-card="support_gap"]').click()
+        with page.expect_download(timeout=60_000) as dl:
+            page.get_by_role("button", name="Download model").click()
+        assert dl.value.suggested_filename == "support_gap_test.3mf", dl.value.suggested_filename
+        z = zipfile.ZipFile(io.BytesIO(open(dl.value.path(), "rb").read()))
+        assert z.read("Metadata/model_settings.config").decode().count('key="support_top_z_distance"') == 5
+        page.locator('.cal-pick[data-pick-value="0.2"]').click()
+        page.get_by_role("button", name="Save result").click()
         page.get_by_role("button", name="All calibration tests").click()
         cards = page.locator(".cal-grid").inner_text()
-        assert "Prints best at 215 °C" in cards and "Irons best at 12 % flow" in cards, cards
+        assert "Prints best at 215 °C" in cards and "Irons best at 12 % flow" in cards and "Supports 0.2 mm below the part" in cards, cards
         got = page.evaluate("""async () => { await fdmUI.services.settings.syncEngine();
-          const m = (await fdmUI.services.engine.call("presets")).materials.my_cal_pla; return [m.nozzle_temp_c, m.ironing_flow_pct]; }""")
-        assert got == [215, 12], got
-        done.append("ironing: 3MF with 5 flows, 12 % saved")
+          const m = (await fdmUI.services.engine.call("presets")).materials.my_cal_pla; return [m.nozzle_temp_c, m.ironing_flow_pct, m.support_gap_mm]; }""")
+        assert got == [215, 12, 0.2], got
+        done.append("ironing: 3MF with 5 flows, 12 % saved; support gap: 3MF with 5 gaps, 0.2 mm saved")
         # A Quality part: the looks settings on Done.
         page.get_by_role("button", name="Back to your part").click()
         page.get_by_role("button", name="Optimize your print").click()

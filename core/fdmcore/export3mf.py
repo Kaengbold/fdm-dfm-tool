@@ -57,6 +57,7 @@ PRUSA_KEYS = {
     "bottom_shell_layers": "bottom_solid_layers",
     "enable_support": "support_material",
     "support_threshold_angle": "support_material_threshold",
+    "support_top_z_distance": "support_material_contact_distance",
     "support_on_build_plate_only": "support_material_buildplate_only",
     "brim_type": "brim_type",
     "brim_width": "brim_width",
@@ -226,6 +227,26 @@ def export_3mf(mesh: Mesh, name: str = "part", settings: dict[str, str] | None =
         for path, text in extra.items():
             z.writestr(path, text)
     return buf.getvalue()
+
+
+def export_3mf_objects(objects: list[tuple], bed_center=(128.0, 128.0)) -> bytes:
+    """Several separate objects on one plate, each with its own settings: (triangles, name, settings) each,
+    placed where their triangles are (centred on x/y = 0 as a whole, lowest point at z = 0). For test prints
+    that compare a setting the slicers only take per object (the support gap), not per height range."""
+    shift = np.array([bed_center[0], bed_center[1], 0.0])
+    meshes, items, orca, prusa = [], [], [], []
+    for oid, (tris, name, settings) in enumerate(objects, start=1):
+        v, f = _weld(np.asarray(tris, float))
+        meshes.append(f"  <object id=\"{oid}\" name={quoteattr(name)} type=\"model\">{_mesh_xml(v + shift, f)}</object>")
+        items.append(f'  <item objectid="{oid}" printable="1"/>')
+        orca.append(f" <object id=\"{oid}\">\n    <metadata key=\"name\" value={quoteattr(name)}/>\n{_meta(settings)}\n </object>")
+        prusa.append(f" <object id=\"{oid}\" instances_count=\"1\">\n  <metadata type=\"object\" key=\"name\" value={quoteattr(name)}/>\n"
+                     f"{_meta(prusa_settings(settings), 'object')}\n  <volume firstid=\"0\" lastid=\"{len(f) - 1}\">\n"
+                     f"   <metadata type=\"volume\" key=\"name\" value={quoteattr(name)}/>\n"
+                     "   <metadata type=\"volume\" key=\"volume_type\" value=\"ModelPart\"/>\n  </volume>\n </object>")
+    model = MODEL_HEAD + "\n".join(meshes) + "\n" + MODEL_FOOT.format(items="\n".join(items))
+    head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n"
+    return _zip(model, head + "\n".join(orca) + "\n</config>", head + "\n".join(prusa) + "\n</config>")
 
 
 def range_files(ranges: list[dict], layer_height: float | None = None) -> dict[str, str]:

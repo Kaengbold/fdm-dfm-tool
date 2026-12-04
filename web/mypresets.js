@@ -75,6 +75,7 @@ export const MATERIAL_FIELDS = [
   ["nozzle_temp_c", "Nozzle temperature (°C, from the temperature tower)", "number", 1],
   ["bed_temp_c", "Bed temperature for checks (°C)", "number", 1],
   ["ironing_flow_pct", "Ironing flow (%, from the ironing test)", "number", 1],
+  ["support_gap_mm", "Support gap (mm, from the support gap test)", "number", 0.05],
   ["price_per_kg", "Price per kg (your currency, for the cost of a print)", "number", 0.01],
   ["spool_left_g", "Grams left on the spool (warns when a print won't fit)", "number", 1],
 ];

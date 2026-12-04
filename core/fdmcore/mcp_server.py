@@ -627,18 +627,20 @@ def calibration_part(kind: str, output_path: str, material: str = "pla") -> dict
     """Save a test print for measuring the user's own material on their printer. ``kind``:
     "layer_strength", "warping", "fit", "overhang", "bridge", "sag", "snap", "temp" (a temperature tower for
     ``material``: then heat_tuning_gcode "temp" on its sliced G-code), "ironing" (save it as .3mf: each step's
-    ironing flow is set in it), "creep" (a hanging weight test) or "all" (the starter test plate).
+    ironing flow is set in it), "support_gap" (save it as .3mf: each table's support gap is set in it), "creep"
+    (a hanging weight test) or "all" (the starter test plate).
     ``how`` says what to print and measure. The measured numbers go into a custom material (set_custom_presets:
-    nozzle_temp_c from the tower, ironing_flow_pct from the ironing test, or creep_readings as
-    [minutes since loading, drop in mm from the unloaded tip] pairs with a first reading at one minute)."""
+    nozzle_temp_c from the tower, ironing_flow_pct from the ironing test, support_gap_mm from the support gap
+    test, or creep_readings as [minutes since loading, drop in mm from the unloaded tip] pairs with a first
+    reading at one minute)."""
     r = api.calibration_part(kind, {"material": material})
-    if kind == "ironing" and str(output_path).lower().endswith(".3mf"):
+    if "3mf" in r and str(output_path).lower().endswith(".3mf"):
         out = _out(output_path, (".3mf",), "3MF path")
         out.write_bytes(r["3mf"])
     else:
         out = _out(output_path, (".stl",), "STL path")
         out.write_bytes(r["stl"])
-    extra = {k: r[k] for k in ("temps", "flows", "creep_test") if k in r}
+    extra = {k: r[k] for k in ("temps", "flows", "gaps", "creep_test") if k in r}
     return {"saved": str(out), "how": r["how"], **extra}
 
 
