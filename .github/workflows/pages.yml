@@ -74,6 +74,8 @@ jobs:
           # The CSP lists the CDN as a script/worker source: not needed once it isn't used ('self' covers ../vendor).
           sed -i "s# ../vendor 'sha256# 'sha256#; s# ../vendor;#;#" index.html
           ! grep -n "cdn.jsdelivr.net" index.html worker.js geometry.js step-worker.js stepwrite-worker.js
+      - name: Version the app's files (sw.js serves them from its cache while this stays the same)
+        run: python3 tools/make_manifest.py --app-version _site/web
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
