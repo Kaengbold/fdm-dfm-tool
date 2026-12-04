@@ -31,9 +31,9 @@ function render({ body, stage, store, go, openRoute }) {
   const profile = s.profile ?? { printer: null, material: "", nozzle: "", nozzles: [] };
   const printer = profile.printer ? catalog.printers[profile.printer] : null;
   if (printer?.bed?.length >= 2) {
-    stage.append(h("div", { class: "stage-note" },
-      h("b", {}, printer.name ?? profile.printer),
-      ` · ${t("setup.stageNote", { x: Math.round(printer.bed[0]), y: Math.round(printer.bed[1]) })}`));
+    // One sentence for translators; the printer's name is cut back out of it to set it in bold.
+    const [before, after] = t("setup.stageNote", { printer: "\u0000", x: Math.round(printer.bed[0]), y: Math.round(printer.bed[1]) }).split("\u0000");
+    stage.append(h("div", { class: "stage-note" }, before, h("b", {}, printer.name ?? profile.printer), after));
   }
 
   const patchProfile = (patch) => store.set({ profile: { ...profile, ...patch } });

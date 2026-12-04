@@ -846,7 +846,7 @@ def test_measured_hole_and_outer_errors_correct_the_3mf():
         got = {s["key"]: s["value"] for s in api.check([0, 0, 1], {"material": "my_cal"})["settings"]}
         assert got["xy_hole_compensation"] == "0.15" and got["xy_contour_compensation"] == "-0.05"
         hole = next(f for f in api.design([0, 0, 1])["features"] if f["type"] == "hole")
-        assert "measured hole error (-0.30 mm)" in api.set_fit(hole["region"], [0, 0, 1], 6.0, "sliding", {"material": "my_cal"})["explanation"]
+        assert "measured hole error (-0.3 mm)" in api.set_fit(hole["region"], [0, 0, 1], 6.0, "sliding", {"material": "my_cal"})["explanation"]
         plain = {s["key"] for s in api.check([0, 0, 1], {"material": "pla"})["settings"]}
         assert "xy_contour_compensation" not in plain
     finally:

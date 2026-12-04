@@ -7,7 +7,7 @@ import numpy as np
 from .. import progress
 from ..checks import RULE_IMPACT, orient
 from ..mesh import Mesh
-from ..messages import summarize_finding
+from ..messages import story, summarize_finding
 from ..placement import print_rotation
 from ..profile import Profile, load_data
 from ..progress import stage
@@ -570,46 +570,44 @@ def _cooling_view(r: dict, imp, p: Profile) -> dict:
     out = {"before": view(r["before"]), "gcode": {**view(r["gcode"]), "plan": r["gcode"]["plan"]},
            "slicer": {**view(r["slicer"]), "cooling": r["slicer"]["cooling"]}, "guessed": imp.guessed, "confidence": confidence(p),
            "aux_fan_estimated": r["aux_fan_estimated"]}
-    out["summary"] = _cooling_summary(out)
+    out["summary_messages"] = _cooling_summary_messages(out)
+    out["summary"] = [story(line) for line in out["summary_messages"]]
     return out
 
 
-CONFIDENCE_TEXT = {
-    "rough": "Rough: the limits are estimates, not yet tuned to your printer.",
-    "partly tuned": "Partly tuned: one heat limit is measured, the other is still an estimate.",
-    "tuned": "Tuned to your printer.",
-}
+CONFIDENCE_KEYS = {"rough": "heat.confidence.rough", "partly tuned": "heat.confidence.partly_tuned", "tuned": "heat.confidence.tuned"}
+
+
+def _cooling_summary_messages(r: dict) -> list[list[dict]]:
+    """What the cooling plans change, in plain words; why nothing, when nothing can be gained. One list of
+    whole-sentence messages per line (T-643)."""
+    b, g, sl = r["before"], r["gcode"], r["slicer"]
+
+    def m(key: str, **params) -> dict:
+        return {"key": key, "params": params}
+
+    def spots(x: dict) -> dict:
+        return m("heat.cooling.spots", count=x["too_hot"], cold=x["too_cold"])
+
+    aux = [[m("heat.cooling.aux_estimated")]] if r["aux_fan_estimated"] else []
+    if not g["plan"] and b["too_hot"] == 0 and b["too_cold"] == 0:
+        return [[m("heat.cooling.nothing_to_gain")], *aux]
+    lines = [[m("heat.cooling.as_sliced", minutes=round(b["print_min"], 1), spots=spots(b))]]
+    if g["plan"]:
+        lines.append([m("heat.cooling.with_plan", minutes=round(g["print_min"], 1), spots=spots(g))])
+        if g["too_hot"] and g["too_hot"] < b["too_hot"]:
+            lines.append([m("heat.cooling.too_thin")])
+    else:
+        lines.append([m("heat.cooling.no_plan")])
+    if sl["cooling"]["ranges"] or sl["cooling"].get("tower"):
+        key = "heat.cooling.slicer_only_tower" if sl["cooling"].get("tower") else "heat.cooling.slicer_only"
+        lines.append([m(key, minutes=round(sl["print_min"], 1), spots=spots(sl)), m("heat.cooling.needs_gcode")])
+    confidence = [m(CONFIDENCE_KEYS[r["confidence"]])] + ([m("heat.cooling.guessed")] if r["guessed"] else [])
+    return lines + aux + [confidence]
 
 
 def _cooling_summary(r: dict) -> list[str]:
-    """What the cooling plans change, in plain words; why nothing, when nothing can be gained."""
-    b, g, sl = r["before"], r["gcode"], r["slicer"]
-
-    def spots(x):
-        n = x["too_hot"]
-        return f"{n} {'spot' if n == 1 else 'spots'} too hot, {x['too_cold']} too cold to bond well"
-
-    if not g["plan"] and b["too_hot"] == 0 and b["too_cold"] == 0:
-        lines = ["Nothing to gain: every spot stays in its temperature window, and the slicer slowed no layer for cooling it didn't need."]
-        if r["aux_fan_estimated"]:
-            lines.append("The side fan's extra cooling is an estimate.")
-        return lines
-    lines = [f"As sliced: {b['print_min']:.1f} min, {spots(b)}."]
-    if g["plan"]:
-        lines.append(f"With the cooling plan in the G-code: {g['print_min']:.1f} min, {spots(g)}.")
-        if g["too_hot"] and g["too_hot"] < b["too_hot"]:
-            lines.append("The spots still too hot can't be cooled more without their layers bonding too weakly: a feature "
-                         "that thin can't do both. Making it thicker helps most.")
-    else:
-        lines.append("The G-code plan finds nothing worth changing: the spots left outside their window can't be fixed with the fan or the speed.")
-    extra = " and a cooling tower beside the part" if sl["cooling"].get("tower") else ""
-    if sl["cooling"]["ranges"] or sl["cooling"].get("tower"):
-        lines.append(f"With your slicer's settings only (slower heights{extra}): {sl['print_min']:.1f} min, {spots(sl)}. "
-                     "Fan changes and undoing the slicer's slowdown need the G-code.")
-    if r["aux_fan_estimated"]:
-        lines.append("The side fan's extra cooling is an estimate.")
-    lines.append(CONFIDENCE_TEXT[r["confidence"]] + (" Which spots matter is guessed from the shape: add the loads for a real answer." if r["guessed"] else ""))
-    return lines
+    return [story(line) for line in _cooling_summary_messages(r)]
 
 
 def _heat_key(p: Profile) -> str:
@@ -981,27 +979,23 @@ def box_heat(power_w: float, ambient_c: float = 25.0, cooling: str = "closed", p
     limit = heat_limit(p)
     soft = min(float(p.material["softening_c"]), limit - 10)
     verdict = "too hot" if inside >= limit else "warm" if inside >= soft else "fine"
-    name = p.material["name"]
-    how = {"closed": "closed", "fan": "with a fan blowing through"}[cooling]
-    text = (f"{power_w:g} W of heat inside this box ({how}, {area / 100:.0f} cm² outside) warms the air inside about {rise:.0f} °C above the room: "
-            f"about {inside:.0f} °C at {ambient_c:g} °C room. ")
-    text += {"fine": f"{name} stays below where it starts to soften ({soft:.0f} °C).",
-             "warm": f"{name} starts to soften from about {soft:.0f} °C: screw bosses and clips may slowly give way. Add vents or a fan, or print it in PETG or ASA.",
-             "too hot": f"{name} goes soft at about {limit:.0f} °C: the box will sag and clips loosen. Add a fan or vents, or print it in ASA, ABS or PC."}[verdict]
+    params = {"material": p.material["name"], "soft": round(soft), "limit": round(limit)}
+    told = [{"key": f"heat.box.intro_{cooling}", "params": {"power": float(power_w), "area": round(area / 100), "rise": round(rise),
+                                                          "inside": round(inside), "room": float(ambient_c)}},
+            {"key": f"heat.box.{verdict.replace(' ', '_')}", "params": params}]
     if inside >= 70:  # commercial-grade chips are rated 0–70 °C (industrial 85 °C), whatever the box is printed in
-        text += " That's too hot for the electronics too: this needs a fan or a much bigger box."
+        told.append({"key": "heat.box.electronics", "params": {}})
     source = _heat_source(s.mesh, point, face)
     walls = _wall_temps(s.mesh.triangles, source, power_w, u, inside)
     fine = refine(s.mesh.triangles, max(float(np.ptp(s.mesh.triangles.reshape(-1, 3), axis=0).max()) / 40, 1.0))
     hot = int(np.argmax(walls))
     wall_c = float(walls[hot])
     if wall_c >= max(soft, inside + 5):
-        text += (f" The wall closest to the electronics gets warmer still, about {wall_c:.0f} °C (red on the part)"
-                 + (": it can sag there first. Move the electronics away from the wall or add a vent there." if wall_c >= limit
-                    else ": it may slowly give way there first." if wall_c >= soft else "."))
+        kind = "sags" if wall_c >= limit else "softens" if wall_c >= soft else "warmer"
+        told.append({"key": f"heat.box.wall_{kind}", "params": {"wall": round(wall_c)}})
     return {"power_w": float(power_w), "ambient_c": float(ambient_c), "cooling": cooling, "area_cm2": round(area / 100, 1),
             "rise_c": round(rise, 1), "inside_c": round(inside, 1), "softening_c": soft, "heat_limit_c": limit,
-            "verdict": verdict, "explanation": text, "source": source.tolist(), "wall_max_c": round(wall_c, 1),
+            "verdict": verdict, "explanation": story(told), "explanation_messages": told, "source": source.tolist(), "wall_max_c": round(wall_c, 1),
             "hottest_point": s.mesh.triangles[hot].mean(axis=0).tolist(), "face_temp_c": walls.astype(np.float32).tobytes(),
             "field_triangles": fine.astype(np.float32).tobytes(),
             "vertex_temp_c": _wall_temps(fine, source, power_w, u, inside, corners=True).astype(np.float32).tobytes()}

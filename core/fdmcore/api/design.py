@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..mesh import Mesh
+from ..messages import story
 from ..orientation import rotation_to_z
 from ..placement import print_rotation
 from ..profile import Profile, load_data
@@ -72,7 +73,7 @@ def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "slidin
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()
     then offers the resize as an edit. ``partner_mm`` None forgets it."""
-    from ..features import accepted, fit_size
+    from ..features import accepted, fit_size_messages
     from ..regions import find_regions
 
     s = _S._require()
@@ -85,12 +86,11 @@ def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "slidin
         s.fits.pop(region, None)
         return {"region": region}
     squeeze = _warp_squeeze_hole(feats[region], up)
-    size, why = fit_size(feats[region], float(partner_mm), fit, up, Profile.from_dict(profile), squeeze)
+    size, told = fit_size_messages(feats[region], float(partner_mm), fit, up, Profile.from_dict(profile), squeeze)
     s.fits[region] = {"partner_mm": float(partner_mm), "fit": fit, "warp_mm": squeeze}
     s.fasteners.pop(region, None)  # one size per hole
-    why += _coarse_note(region)
-    return {"region": region, "suggested_mm": round(size, 2), "modelled_mm": round(feats[region]["diameter"], 2), "explanation": why,
-            "warp_mm": round(squeeze, 3)}
+    return {"region": region, "suggested_mm": round(size, 2), "modelled_mm": round(feats[region]["diameter"], 2),
+            **_told(told + _coarse_note(region)), "warp_mm": round(squeeze, 3)}
 
 
 def set_fastener(region: int, up, size: str | None = "M3", use: str = "screw", profile: dict | None = None) -> dict:
@@ -113,7 +113,7 @@ def set_fastener(region: int, up, size: str | None = "M3", use: str = "screw", p
     plan = fastener_plan(s.mesh, feats[region], size, use, up, Profile.from_dict(profile))
     s.fasteners[region] = {"size": size, "use": use}
     s.fits.pop(region, None)  # one size per hole: the fastener's
-    return {"region": region, **plan, "explanation": plan["explanation"] + _coarse_note(region)}
+    return {"region": region, **plan, **_told(plan["explanation_messages"] + _coarse_note(region))}
 
 
 def fastener_suggestions(up, profile: dict | None = None) -> dict:
@@ -168,7 +168,12 @@ def round_features(up, profile: dict | None = None) -> dict:
     return {"features": out, "tolerance": _check.tolerance(profile)}
 
 
-def _coarse_note(region: int) -> str:
+def _told(messages: list[dict]) -> dict:
+    """``explanation`` and its whole-sentence ``explanation_messages`` (T-643)."""
+    return {"explanation": story(messages), "explanation_messages": messages}
+
+
+def _coarse_note(region: int) -> list[dict]:
     """A warning to add when the hole / post ``region`` was exported with too few facets (coarse_facets):
     its measured size, and so the advice, is off by about the facets' error."""
     from ..checks import coarse_surfaces
@@ -180,9 +185,8 @@ def _coarse_note(region: int) -> str:
     for c in s.coarse:
         lo, hi = np.array(c["bbox"]) + [[-0.01], [0.01]]
         if len(pts) and np.all((pts >= lo) & (pts <= hi)):
-            return (f" This curve was exported with few facets (up to {c['error_mm']:.2f} mm off round), so the size measured here "
-                    "can be off by about that much: export a finer STL or use the STEP file.")
-    return ""
+            return [{"key": "fit.coarse_facets", "params": {"error": round(c["error_mm"], 2)}}]
+    return []
 
 
 def split(profile: dict | None = None, joint: str = "pins", purpose: str = "fit", loads: list[dict] | None = None) -> dict:
@@ -217,12 +221,15 @@ def split(profile: dict | None = None, joint: str = "pins", purpose: str = "fit"
     plan = split_plan(s.mesh, p.printer["bed"], weak, gap, joint, force=(cut["axis"], [cut["cut"]]))
     for i, (piece, up) in enumerate(zip(plan["pieces"], cut["ups"])):
         piece["rotation"] = print_rotation(_half(s.mesh, cut["axis"], cut["cut"], i == 0), up, p.printer["bed"], _orient._moving(p))[0].tolist()
-    note, rest = plan["explanation"].split("Cut ", 1)
-    plan["explanation"] = (note + f"Cut in two so each piece prints its own best way with much less support: about "
-                           f"{cut['pieces_mm3'] / 1000:.1f} cm³ of support instead of {cut['whole_mm3'] / 1000:.1f} cm³. "
-                           + rest.split(" pieces that each fit the bed. ", 1)[-1])
+    _why_cut(plan, {"key": "split.supports", "params": {"pieces": round(cut["pieces_mm3"] / 1000, 1), "whole": round(cut["whole_mm3"] / 1000, 1)}})
     plan["support_mm3"] = {"whole": round(cut["whole_mm3"]), "pieces": round(cut["pieces_mm3"])}
     return plan
+
+
+def _why_cut(plan: dict, why: dict) -> None:
+    """Say why a part that fits is cut, in place of the "cut so the pieces fit the bed" sentence."""
+    plan["explanation_messages"] = [why if m["key"] == "split.cut" else m for m in plan["explanation_messages"]]
+    plan["explanation"] = story(plan["explanation_messages"])
 
 
 def _strength_split(s: _S.Session, p: Profile, gap, joint: str, weak, loads: list[dict] | None) -> dict:
@@ -237,12 +244,7 @@ def _strength_split(s: _S.Session, p: Profile, gap, joint: str, weak, loads: lis
     plan = split_plan(s.mesh, p.printer["bed"], weak, gap, joint, force=(cut["axis"], [cut["cut"]]))
     for i, (piece, up) in enumerate(zip(plan["pieces"], cut["ups"])):
         piece["rotation"] = print_rotation(_half(s.mesh, cut["axis"], cut["cut"], i == 0), up, p.printer["bed"], _orient._moving(p))[0].tolist()
-    note, rest = plan["explanation"].split("Cut ", 1)
-    plan["explanation"] = (note + f"Cut in two so each piece prints with its layers along its own load: together "
-                           f"{_strength._format_safety(cut['safety'])} instead of {_strength._format_safety(cut['whole_safety'])} in one piece "
-                           f"(rough, from one solve). The glued face sits where little load crosses it "
-                           f"({_strength._format_safety(cut['joint_safety'])} there, taking glue as strong as the layers). "
-                           + rest.split(" pieces that each fit the bed. ", 1)[-1])
+    _why_cut(plan, {"key": "split.strength", "params": {k: _strength._safety_message(cut[k]) for k in ("safety", "whole_safety", "joint_safety")}})
     plan["safety"] = {k: round(float(cut[k]), 2) for k in ("whole_safety", "safety", "joint_safety")}
     return plan
 
@@ -253,7 +255,7 @@ def set_gap(face_a: int, face_b: int, up, partner_mm: float | None = None, fit: 
     the slot the tab goes into) and ``fit``: the size to model and why; design() then offers moving both
     faces as an edit. If a warping simulation ran for this orientation, how much the gap closes as the
     part curls is added. ``partner_mm`` None only measures (and forgets a size given before)."""
-    from ..features import flat_pair, gap_size
+    from ..features import flat_pair, gap_size_messages
     from ..regions import find_regions
 
     s = _S._require()
@@ -266,9 +268,9 @@ def set_gap(face_a: int, face_b: int, up, partner_mm: float | None = None, fit: 
         s.gaps.pop((a, b), None)
         return out
     closing = _warp_closing_pair(pair, a, b, up)
-    size, why = gap_size(pair, float(partner_mm), fit, up, Profile.from_dict(profile), closing)
+    size, told = gap_size_messages(pair, float(partner_mm), fit, up, Profile.from_dict(profile), closing)
     s.gaps[(a, b)] = {"partner_mm": float(partner_mm), "fit": fit, "warp_mm": closing}
-    return {**out, "suggested_mm": round(size, 2), "explanation": why, "warp_mm": round(closing, 3)}
+    return {**out, "suggested_mm": round(size, 2), **_told(told), "warp_mm": round(closing, 3)}
 
 
 def _warp_points(up):
