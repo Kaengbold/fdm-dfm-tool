@@ -105,15 +105,20 @@ def _chain_rings(segs: np.ndarray, normals: np.ndarray) -> np.ndarray | None:
     Each segment is turned so the solid lies on its left (from the triangle's outward normal);
     then every point starts exactly one segment and "next segment" is a permutation whose
     cycles are the loops. Loop membership and order come from pointer jumping (log n passes)."""
-    n = len(segs)
-    if n < 3:
+    if len(segs) < 3:
         return None
     d = segs[:, 1] - segs[:, 0]
     flip = d[:, 0] * -normals[:, 1] + d[:, 1] * normals[:, 0] < 0
-    segs = np.where(flip[:, None, None], segs[:, ::-1], segs)
-    pts = np.ascontiguousarray(segs.reshape(-1, 2))
-    _, ids = np.unique(pts.view(np.dtype((np.void, 16))).ravel(), return_inverse=True)
-    ids = ids.reshape(-1, 2)
+    return directed_rings(np.where(flip[:, None, None], segs[:, ::-1], segs))
+
+
+def directed_rings(segs: np.ndarray, ids: np.ndarray | None = None) -> np.ndarray | None:
+    """Polygons from directed segments (N, 2, 2) that each end where the next starts; None unless every point
+    starts exactly one segment and ends one. ``ids``: point ids (N, 2) if known."""
+    n = len(segs)
+    if n < 3:
+        return None
+    ids = _point_ids(segs.reshape(-1, 2)).reshape(-1, 2) if ids is None else ids
     start, end = ids[:, 0], ids[:, 1]
     first = np.full(ids.max() + 1, -1)
     first[start] = np.arange(n)
@@ -134,15 +139,33 @@ def _chain_rings(segs: np.ndarray, normals: np.ndarray) -> np.ndarray | None:
     for _ in range(rounds):
         dist = dist + dist[step]
         step = step[step]
-    order = np.lexsort((-dist, label))
+    # By loop, then along it: one int64 sort (Pyodide is 32-bit, where label * n would overflow).
+    order = np.argsort(label.astype(np.int64) * (n + 1) + (n - dist))
     lab = label[order]
     keep = np.bincount(lab)[lab] >= 3
     order, lab = order[keep], lab[keep]
     if len(order) == 0:
         return np.array([], dtype=object)
-    _, ring_index = np.unique(lab, return_inverse=True)
-    rings = shapely.linearrings(segs[order, 0], indices=ring_index.ravel())
+    ring_index = np.cumsum(np.r_[False, lab[1:] != lab[:-1]])  # lab is sorted: 0, 1, … per loop
+    rings = shapely.linearrings(segs[order, 0], indices=ring_index)
     return np.asarray(shapely.polygons(rings))
+
+
+def _point_ids(pts: np.ndarray) -> np.ndarray:
+    """Same id for bit-identical points. One uint64 hash per point sorts several times faster than np.unique on
+    16-byte records (huge parts cut hundreds of thousands of edges per layer, T-004). Two points sharing a hash
+    would make one point start two segments, which _chain_rings already rejects: the slower merge takes over."""
+    bits = np.ascontiguousarray(pts, dtype=np.float64).view(np.uint64)
+    y = bits[:, 1] * np.uint64(0xC2B2AE3D27D4EB4F)
+    key = (bits[:, 0] * np.uint64(0x9E3779B97F4A7C15)) ^ ((y >> np.uint64(29)) | (y << np.uint64(35)))
+    order = np.argsort(key)
+    sorted_key = key[order]
+    new = np.empty(len(key), bool)
+    new[:1] = True
+    new[1:] = sorted_key[1:] != sorted_key[:-1]
+    ids = np.empty(len(key), np.intp)  # numpy's index type (32-bit in Pyodide: bincount refuses int64 there)
+    ids[order] = np.cumsum(new) - 1
+    return ids
 
 
 def _merge_rings(segs: np.ndarray) -> np.ndarray:

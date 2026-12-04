@@ -16,7 +16,7 @@ import { registerStep } from "../shell.js";
 import { Cancelled } from "../engine.js";
 import { fieldColor } from "../viewport/stage.js";
 import { t } from "../i18n.js";
-import { markedFaces, optimizeArgs, targetSlicer } from "./args.js";
+import { markedFaces, optimizeArgs, printShells, targetSlicer } from "./args.js";
 import { formatSafety } from "./format.js";
 
 export const DEPENDS = ["model", "option"];
@@ -173,10 +173,11 @@ export async function runSimulations(store, services) {
     }
     const detailed = Boolean(gcode);
     setStage("warp");
+    const shells = printShells(s); // the option's walls, infill and zones, as the strength check uses them (T-640)
     const warp = await engine.call("warping", { up: o.up, profile, detailed, settings: o.settings,
-      slicer: targetSlicer(), excluded_settings: s.exportOff ?? [] });
+      slicer: targetSlicer(), excluded_settings: s.exportOff ?? [], ...shells });
     setStage("check");
-    const check = await engine.call("check", { up: o.up, profile, detailed, faces: markedFaces(s) });
+    const check = await engine.call("check", { up: o.up, profile, detailed, faces: markedFaces(s), ...shells });
     const more = [];
     for (const sim of extra) {
       setStage(sim.stage ?? run.stage);

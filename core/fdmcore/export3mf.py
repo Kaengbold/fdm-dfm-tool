@@ -19,11 +19,19 @@ from __future__ import annotations
 
 import io
 import zipfile
-from xml.sax.saxutils import quoteattr
 
 import numpy as np
 
 from .mesh import Mesh
+
+
+def quoteattr(value: str) -> str:
+    """xml.sax.saxutils.quoteattr, imported when a 3MF is written: it pulls in urllib, http and email, ~0.17 s of
+    every engine boot in the browser (T-647)."""
+    from xml.sax.saxutils import quoteattr as quote
+
+    return quote(value)
+
 
 CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">

@@ -170,7 +170,8 @@ def check_new_ui(browser, port: int) -> str:
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
         page.goto(f"http://127.0.0.1:{port}/web/")
-        page.wait_for_selector("body[data-ready]")
+        # The first check loads with an empty browser cache: three.js and the other libraries come from the CDN.
+        page.wait_for_selector("body[data-ready]", timeout=90_000)
         # Header Help dialog (T-631): opens and closes cleanly.
         page.locator(".app-header").get_by_role("button", name="Help", exact=True).click()
         help_dlg = page.locator("dialog.help-modal")
@@ -1799,6 +1800,18 @@ def check_journey(browser, port: int, viewport=(1280, 720)) -> str:
     title = lambda: page.locator("#step-title").inner_text()  # noqa: E731
     wait_step = lambda name, t=240_000: page.wait_for_function("(n) => document.getElementById('step-title')?.textContent === n", arg=name, timeout=t)  # noqa: E731
     nxt = lambda: page.locator(".panel-foot .ui-btn--primary").click()  # noqa: E731
+
+    def next_to(name: str):
+        """Next on Setup or Environment, on to ``name``. Coming back from a later step with results out of date,
+        each of these asks "Settings changed" first (T-610), and it may open a moment after the click: Not now."""
+        nxt()
+        page.wait_for_function("(n) => document.getElementById('step-title')?.textContent === n || "
+                               "document.querySelector('dialog.ui-modal[open]')", arg=name, timeout=240_000)
+        modal = page.locator("dialog.ui-modal[open]")
+        if modal.count():
+            modal.get_by_role("button", name="Not now").click()
+        wait_step(name)
+
     done = []
     try:
         page.goto(f"http://127.0.0.1:{port}/web/")
@@ -1811,12 +1824,8 @@ def check_journey(browser, port: int, viewport=(1280, 720)) -> str:
         page.get_by_role("button", name="Printer").click()
         page.locator(".ui-select__pop:not([hidden]) .ui-select__search").fill("P1S")
         page.locator(".ui-select__pop:not([hidden]) .ui-select__option", has_text="Bambu Lab P1S").click()
-        nxt()
-        if page.locator("dialog.ui-modal").count():  # T-610 asks to re-run after changing goal on Setup
-            page.locator("dialog.ui-modal").get_by_role("button", name="Not now").click()
-        wait_step("Environment")
-        nxt()
-        wait_step("Holds")
+        next_to("Environment")
+        next_to("Holds")
         page.wait_for_function("() => fdmUI.services.picker.enabled && fdmUI.services.picker.data", timeout=120_000)
         held, x, y = _face_on_screen(page)
         page.mouse.click(x, y)
@@ -1923,12 +1932,8 @@ def check_journey(browser, port: int, viewport=(1280, 720)) -> str:
         page.get_by_role("radio", name=re.compile("Quality")).click()
         rail = page.locator(".ui-rail").inner_text()
         assert not any(x in rail for x in ("Holds", "Loads", "Load details")), rail
-        nxt()
-        if page.locator("dialog.ui-modal").count():  # T-610 asks to re-run after changing goal on Setup
-            page.locator("dialog.ui-modal").get_by_role("button", name="Not now").click()
-        wait_step("Environment")
-        nxt()
-        wait_step("Analyse")  # straight from Environment: Quality has no holds or loads
+        next_to("Environment")
+        next_to("Analyse")  # straight from Environment: Quality has no holds or loads
         assert page.get_by_role("radio", name=re.compile("Complete")).count() == 0, "Complete offered for Quality"
         page.wait_for_selector(".showfaces")  # the faces people see: guessed, tinted on the part
         done.append("Quality path")
