@@ -1524,7 +1524,7 @@ Gemini 4 Neon, headless Edge at 1440×900 (software WebGL, which makes stage wor
   - Do: colour the replay by the same verdict (fine / too hot / too cold to bond) and call the below-Tg band what it is ("set, normal"). Validate the engine on parts with known problems sliced by OrcaSlicer (thin spire: top too hot; big slab: fine; cone; hook; mushroom; cable clip; PLA and PETG) and keep the generated ones as a test.
   - Also found (validation, 2026-12-04): OrcaSlicer's scarf seam (on by default for Bambu printers) climbs from the layer below while it prints; `gcode._layers` made every step of the ramp a layer (a 30 mm cone: 3,673 layers instead of 147), which broke the cooling times (negative seconds, 0 °C covers) and gave a 442-row G-code plan.
   - Done when: replay, window view, summary and plan agree on every validation part.
-- [ ] **T-653 P2** [FB4] Say that the simulations re-run after design changes. · files: `web/steps/problems.js`, `web/messages/en.js` · owner: —
+- [~] **T-653 P2** [FB4] Say that the simulations re-run after design changes. · files: `web/steps/problems.js`, `web/messages/en.js` · owner: Claude (`task/T-653-rerun-dialog`)
   - Seen: Confirm all changes re-checks inside the panel only (a line of text), and the Simulation step's results quietly go stale.
   - Do: a dialog while it re-runs ("Re-running the checks on the changed model": print checks, strength) with progress, ending in what changed and that warping / heat need Run simulations again (button to go there).
   - Done when: confirming a design change shows the dialog; e2e smoke passes.

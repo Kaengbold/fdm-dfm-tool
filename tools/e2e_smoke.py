@@ -1126,6 +1126,8 @@ def check_new_ui_problems(browser, site: str) -> str:
         vol0 = page.evaluate("() => fdmUI.store.get().part.volume")
         page.get_by_role("button", name="Confirm all changes").click()
         page.wait_for_selector(".prob-batch", timeout=240_000)
+        rerun = close_rerun_dialog(page)
+        assert "Print checks" in rerun and "Strength with your loads" in rerun and "Re-checked:" in rerun, rerun
         card = page.locator(".prob-batch").inner_text().replace("\n", " ")
         assert "Re-checked:" in card and "Strength: ×" in card, card
         s = page.evaluate("""() => { const s = fdmUI.store.get(); return { name: s.part.name, volume: s.part.volume, holds: s.holds.length,
@@ -1142,6 +1144,18 @@ def check_new_ui_problems(browser, site: str) -> str:
         return f"groups {groups}, {rows} rows, framed: {moved}; teardrop + bridge fix → {card[:120]}; undo restored the part"
     finally:
         page.close()
+
+
+def close_rerun_dialog(page) -> str:
+    """Confirm all changes opens a dialog while the checks re-run (T-653); once done it says what changed and has a
+    Close button. Returns its text."""
+    dlg = page.locator("dialog.ui-modal", has_text="Re-running the checks")
+    close = dlg.locator(".prob-rerun__actions").get_by_role("button", name="Close")
+    close.wait_for(timeout=60_000)
+    text = dlg.inner_text()
+    close.click()
+    dlg.wait_for(state="detached", timeout=10_000)
+    return text
 
 
 def check_new_ui_done(browser, site: str) -> str:
@@ -1336,6 +1350,7 @@ def check_new_ui_tolerances(browser, site: str) -> str:
         vol0 = page.evaluate("() => fdmUI.store.get().part.volume")
         page.get_by_role("button", name="Confirm all changes").click()
         page.wait_for_selector(".prob-batch", timeout=300_000)
+        close_rerun_dialog(page)
         vol1 = page.evaluate("() => fdmUI.store.get().part.volume")
         assert vol1 != vol0 and page.evaluate("() => fdmUI.store.get().design.length") == 1, (vol0, vol1)
         assert page.evaluate("() => fdmUI.services.stage.part.group.getObjectByName('tol-mate')") is None
@@ -1928,6 +1943,7 @@ def check_journey(browser, site: str, viewport=(1280, 720)) -> str:
             if page.locator(".ui-pending").count():
                 page.get_by_role("button", name="Confirm all changes").click()
                 page.wait_for_selector(".prob-batch", timeout=300_000)
+                close_rerun_dialog(page)
                 done.append("a slicer fix confirmed and re-checked")
             nxt()
             wait_step("Done")
