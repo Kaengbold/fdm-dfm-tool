@@ -97,8 +97,10 @@ def warping(up, profile: dict | None = None, detailed: bool = False, ranges: boo
         try:
             s.warp = initial
             with stage(0.45, 0.5):
-                # The same inputs as the page's own check right after, so that one reuses this slicing (T-645).
-                recommendation = _check.check(up, profile, detailed=detailed)
+                # The same inputs as the page's own check right after, so that one reuses this slicing (T-645),
+                # and the same shells, so it finds this run (T-640).
+                recommendation = _check.check(up, profile, detailed=detailed, walls=walls, infill=infill, top=top,
+                                              bottom=bottom, zones=zones)
         finally:
             s.warp = previous
         chosen = recommendation["print_risk"]["hold"]

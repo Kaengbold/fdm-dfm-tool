@@ -14,7 +14,7 @@ import { openModal } from "../ui/overlay.js";
 import { registerStep } from "../shell.js";
 import { Cancelled } from "../engine.js";
 import { t } from "../i18n.js";
-import { holdToEngine, loadToEngine, markedFaces } from "./args.js";
+import { holdToEngine, loadToEngine, markedFaces, printShells } from "./args.js";
 import { setupLine, simProfile } from "./simulate.js";
 import { trianglesOf } from "./part.js";
 import * as F from "./fixes.js";
@@ -52,7 +52,7 @@ function slimDesign(design) {
 
 async function checkAndDesign(engine, s, given = null) {
   const profile = profileOf(s);
-  const check = given ?? await engine.call("check", { up: s.option.up, profile, faces: markedFaces(s) });
+  const check = given ?? await engine.call("check", { up: s.option.up, profile, faces: markedFaces(s), ...printShells(s) });
   const design = await engine.call("design", { up: s.option.up, profile, findings: check.findings });
   return { check, design: slimDesign(design) };
 }
@@ -158,7 +158,7 @@ async function confirmBatch(store, services, recheck) {
       const out = await checkAndDesign(engine, next);
       const loads = strengthLoads(next);
       if (loads) {
-        const st = await engine.call("strength", { up: o.up, loads, profile: profileOf(next), walls: option.walls, infill: option.infill, top: option.top, bottom: option.bottom });
+        const st = await engine.call("strength", { up: o.up, loads, profile: profileOf(next), ...printShells(next) });
         summary.safety = Math.round(st.safety_factor * 10) / 10;
         summary.gridCheck = st.grid_check;
         summary.geometryChecks = st.geometry_checks;
