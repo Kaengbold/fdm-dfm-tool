@@ -13,6 +13,9 @@ export const TEMP_TIERS = {
 
 export const TOUCH_IDS = ["water", "food", "outdoors", "abrasion", "oil_fuel", "solvent", "skin"];
 
+/** Temperature tiers that mean standing in the sun: the UV rating counts too (T-654, optimizer.py env "sun"). */
+export const SUN_TIERS = ["sun", "car"];
+
 export const SLICERS = ["orca", "bambu", "prusa", "cura"];
 export const SLICER_KEY = "fdm-target-slicer";
 
@@ -77,6 +80,7 @@ export function evaluateMaterials(catalog, profile, environment) {
   const touches = (environment?.touches ?? []).filter((x) => TOUCH_IDS.includes(x));
   const ownedSet = new Set(Array.isArray(catalog?.owned) ? catalog.owned : []);
   const hasFood = touches.includes("food");
+  const checks = SUN_TIERS.includes(environment?.temp) && !touches.includes("outdoors") ? [...touches, "sun"] : touches;
 
   function check(id, m) {
     const reasons = [];
@@ -87,14 +91,15 @@ export function evaluateMaterials(catalog, profile, environment) {
     if ((m.abrasive || (m.fibre && m.fibre !== "none")) && printer && !printer.hardened_nozzle) {
       reasons.push({ kind: "hardened" });
     }
-    for (const touch of touches) {
+    for (const touch of checks) {
       if (touch === "food") continue;
-      const rating = touch === "outdoors" ? m.uv_resistance : m[touch];
+      const rating = touch === "outdoors" || touch === "sun" ? m.uv_resistance : m[touch];
       if (rating === "poor") reasons.push({ kind: "poor", touch });
       else if (rating == null) unverified.push(touch);
     }
     const warpWarn = Boolean(m.warp_risk === "high" && printer && printer.enclosure === "none");
-    return { id, name: m.name ?? id, owned: ownedSet.has(id), reasons, unverified, verified: unverified.length === 0, warpWarn };
+    const price = m.price_per_kg != null && Number.isFinite(Number(m.price_per_kg)) ? Number(m.price_per_kg) : null;
+    return { id, name: m.name ?? id, owned: ownedSet.has(id), reasons, unverified, verified: unverified.length === 0, warpWarn, price };
   }
 
   const suitable = [];
@@ -121,6 +126,27 @@ export function evaluateMaterials(catalog, profile, environment) {
     hasVerified: suitable.some((m) => m.verified),
     hasFood,
   };
+}
+
+/**
+ * Every material with whether it is considered (T-654): ticked when it fits, unless the user unticked it; a material
+ * that doesn't fit only when the user ticked it anyway (``environment.picks``: id -> true / false, the user's changes to
+ * the suggestion). Returns { rows: [{...evaluateMaterials row, fits, ticked}] in catalog order, ``materials``: the ticked ids (null while nothing was changed: all that fit), ``keep``: ticked
+ * ones that don't fit (the optimizer keeps them, with their problems as cons) }.
+ */
+export function materialPicks(catalog, profile, environment) {
+  const res = evaluateMaterials(catalog, profile, environment);
+  const picks = environment?.picks && typeof environment.picks === "object" ? environment.picks : {};
+  const fit = new Map(res.suitable.map((m) => [m.id, m]));
+  const bad = new Map(res.skipped.map((m) => [m.id, m]));
+  const rows = Object.keys(catalog?.materials ?? {}).map((id) => {
+    const m = fit.get(id) ?? bad.get(id);
+    const fits = fit.has(id);
+    return { ...m, fits, ticked: picks[id] ?? fits };
+  });
+  const changed = Object.keys(picks).some((id) => id in (catalog?.materials ?? {}));
+  const ticked = rows.filter((r) => r.ticked).map((r) => r.id);
+  return { rows, materials: changed ? ticked : null, keep: rows.filter((r) => r.ticked && !r.fits).map((r) => r.id), eval: res };
 }
 
 /**
@@ -210,7 +236,10 @@ export function optimizeArgs(state) {
   }
 
   const owned = Array.isArray(state?.catalog?.owned) ? [...state.catalog.owned] : [];
-  const materials = Array.isArray(state?.materials) && state.materials.length ? [...state.materials] : null;
+  const sun = SUN_TIERS.includes(env.temp) && !touches.includes("outdoors"); // "Sun and rain" already counts UV
+  const picked = state?.catalog?.materials ? materialPicks(state.catalog, prof, env) : null;
+  const materials = picked?.materials ?? null;
+  const keep = picked?.keep ?? [];
   const rawLoads = [...(state?.holds ?? []).map(holdToEngine), ...(state?.loads ?? []).map(loadToEngine)];
   const loads = skipStrength || !rawLoads.length ? null : rawLoads;
 
@@ -222,7 +251,7 @@ export function optimizeArgs(state) {
     owned,
     materials,
     nozzles,
-    environment: { temp_c: tempC, touches },
+    environment: { temp_c: tempC, touches, ...(sun ? { sun: true } : {}), ...(keep.length ? { keep } : {}) },
     constraints,
     change,
     faces: facesArg(state),

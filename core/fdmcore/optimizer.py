@@ -53,7 +53,7 @@ CHANGES = ("slicer", "design", "both")
 # What the "What will it touch?" chips check in the material data (T-520 fields; outdoors = UV).
 TOUCH_FIELD = {"water": "water", "abrasion": "abrasion", "oil_fuel": "oil_fuel", "solvent": "solvent", "skin": "skin"}
 TOUCH_WORDS = {"water": "water", "abrasion": "scraping", "oil_fuel": "oil and fuel", "solvent": "cleaners", "skin": "skin",
-               "outdoors": "sun and rain", "food": "food"}
+               "outdoors": "sun and rain", "food": "food", "sun": "sunlight"}
 
 # Complete / design-only reinforcement sizing and gates.
 REINF_MIN_SAFETY_GAIN = 0.08  # reinforced option must be ≥ 8 % stronger to claim a strength win
@@ -101,11 +101,16 @@ def pose_label(up) -> str:
 def allowed_materials(base: Profile, env: dict, lock: str | None, allowed: list[str] | None) -> tuple[list[str], list[dict], dict[str, list[str]]]:
     """Materials that fit the environment and the printer: (ids, skipped [{material, why}], cons per id).
     Unknown suitability stays allowed with a con ("not verified"); a poor rating or too little heat resistance
-    drops it. A locked material is kept whatever (the user chose it), with its problems as cons."""
+    drops it. A locked material is kept whatever (the user chose it), with its problems as cons, and so are the
+    ones in ``env["keep"]`` (ticked on the Environment step although they don't fit, T-654). ``env["sun"]``: it
+    stands in the sun (Outdoors, sun / Hot car), so the UV rating counts as for "outdoors"."""
     mats = presets()["materials"]
     printer = base.printer
     temp = env.get("temp_c")
-    touches = env.get("touches") or []
+    touches = list(env.get("touches") or [])
+    if env.get("sun") and "outdoors" not in touches:
+        touches.append("sun")
+    keep_anyway = set(env.get("keep") or []) | ({lock} if lock else set())
     ids = [lock] if lock else [m for m in (allowed or mats) if m in mats]
     keep, skipped, cons = [], [], {}
     for mid in ids:
@@ -116,7 +121,7 @@ def allowed_materials(base: Profile, env: dict, lock: str | None, allowed: list[
         if (m.get("abrasive") or m.get("fibre", "none") != "none") and not printer.get("hardened_nozzle", False):
             why.append("needs a hardened nozzle")
         for touch in touches:
-            if touch == "outdoors":
+            if touch in ("outdoors", "sun"):
                 rating = m.get("uv_resistance")
             elif touch == "food":
                 con.append("Food: needs a certified spool and a coating")
@@ -125,9 +130,9 @@ def allowed_materials(base: Profile, env: dict, lock: str | None, allowed: list[
                 rating = m.get(TOUCH_FIELD.get(touch, ""), None)
             if rating == "poor":
                 why.append(f"poor with {TOUCH_WORDS.get(touch, touch)}")
-            elif rating is None and touch in TOUCH_FIELD:
+            elif rating is None and (touch in TOUCH_FIELD or touch == "sun"):
                 con.append(f"Not verified for {TOUCH_WORDS[touch]}")
-        if why and mid != lock:
+        if why and mid not in keep_anyway:
             skipped.append({"material": mid, "why": "; ".join(why)})
             continue
         if why:

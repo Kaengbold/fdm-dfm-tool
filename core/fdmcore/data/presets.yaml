@@ -140,6 +140,10 @@ materials:
   # turn brittle / yellow; PETG, PC, nylon and TPU are in between. General polymer knowledge, approximate (G-3).
   # Environment fields (T-520): water, abrasion, oil_fuel, solvent, skin (good | fair | poor | null), and
   # food_notes (plain-language string | null). Unknown or brand-dependent values stay null rather than guessed.
+  # price_per_kg: a typical list price of a 1 kg spool in US$ (official stores, 2026-12): what makes PLA and PETG the
+  # sensible default and PC / nylon worth it only when needed. Your own price under My materials replaces it (any
+  # currency). Bambu Lab US store https://us.store.bambulab.com/en/collections/bambu-lab-3d-printer-filament;
+  # Prusament via MatterHackers https://www.matterhackers.com/store/c/3d-printer-filament/prusa-prusament-3d-printer-filament-spools
   # Primary sources:
   # - Prusament chemical resistance study: https://prusament.com/chemical-resistance-of-3d-printing-materials/
   # - Prusa food-safe FDM guide: https://help.prusa3d.com/article/food-safe-fdm-printing_112313
@@ -168,6 +172,7 @@ materials:
     softening_c: 45       # Orca's temperature_vitrification
     heat_limit_c: 60      # loses most stiffness here (glass transition; approx., see note above materials)
     uv_resistance: poor     # outdoors in sunlight: good | fair | poor (see note above materials)
+    price_per_kg: 20       # US$, typical 1 kg spool: Bambu Lab PLA Basic 1 kg from $19.99 (see note above materials)
     water: fair             # Prusament chem study: slight tensile drop in water immersion
     food_notes: "Not food-safe straight off the printer: layer gaps hold bacteria. Even with a food-contact certified PLA spool, use a food-safe coating or liner, and keep it out of hot water or dishwashers."
     abrasion: null          # unverified across standard PLA datasheets
@@ -194,6 +199,7 @@ materials:
     softening_c: 70       # Orca's temperature_vitrification
     heat_limit_c: 80      # loses most stiffness here (glass transition; approx., see note above materials)
     uv_resistance: fair     # outdoors in sunlight: good | fair | poor (see note above materials)
+    price_per_kg: 25       # US$, typical 1 kg spool: generic PETG 1 kg ~$20-25; Bambu PETG HF $38.99 (see note above materials)
     water: good             # Prusament chem study (toughness unchanged in water) & Prusament PETG (low water absorption)
     food_notes: "Not food-safe straight off the printer: layer gaps hold bacteria. PETG handles warm washes better than PLA, but still needs a food-contact certified spool plus a food-safe coating or liner."
     abrasion: null          # unverified across standard PETG datasheets
@@ -220,6 +226,7 @@ materials:
     softening_c: 110       # Orca's temperature_vitrification
     heat_limit_c: 105      # loses most stiffness here (glass transition; approx., see note above materials)
     uv_resistance: poor     # outdoors in sunlight: good | fair | poor (see note above materials)
+    price_per_kg: 20       # US$, typical 1 kg spool: Bambu Lab ABS 1 kg from $19.99 (see note above materials)
     water: null             # not in Prusament's immersion test; left unknown until a primary TDS is cited
     food_notes: "Not for food or drinks: ABS contains styrene and layer gaps trap bacteria. Use a food-contact certified material with a food-safe coating or liner instead."
     abrasion: null          # unverified across standard ABS datasheets
@@ -247,6 +254,7 @@ materials:
     softening_c: 108       # Orca's temperature_vitrification
     heat_limit_c: 120      # loses most stiffness here (glass transition; approx., see note above materials)
     uv_resistance: fair     # outdoors in sunlight: good | fair | poor (see note above materials)
+    price_per_kg: 70       # US$, typical 1 kg spool: Bambu PAHT-CF from $49.99; Prusament PA11 CF ~$165 / 800 g (see note above materials)
     water: fair             # CNC Kitchen PA6 vs PA12 & Bambu PAHT-CF guide: PA6-CF softens heavily when wet, PA12/PA11 less so
     food_notes: "Do not use with food or drinks: carbon-fibre nylon is not food-contact grade and loose surface fibres can shed."
     abrasion: good          # Prusament PA11 CF: abrasion resistant, low coefficient of friction
@@ -275,6 +283,7 @@ materials:
     softening_c: 45       # Orca's temperature_vitrification
     heat_limit_c: 60      # loses most stiffness here (glass transition; approx., see note above materials)
     uv_resistance: poor     # outdoors in sunlight: good | fair | poor (see note above materials)
+    price_per_kg: 22       # US$, typical 1 kg spool: generic PLA+ 1 kg ~$20-25 (see note above materials)
     water: null             # proprietary PLA+ modifiers vary by brand
     food_notes: "Not food-safe straight off the printer: layer gaps hold bacteria, and PLA+ blends add unlisted modifiers. Use a food-contact certified spool with a food-safe coating or liner instead."
     abrasion: null          # proprietary blends vary by brand
@@ -301,6 +310,7 @@ materials:
     softening_c: 110       # Orca's temperature_vitrification
     heat_limit_c: 100      # Polymaker PolyLite ASA: glass transition 97.8 °C, HDT 100 °C at 1.8 MPa
     uv_resistance: good     # outdoors in sunlight: good | fair | poor (see note above materials)
+    price_per_kg: 30       # US$, typical 1 kg spool: Bambu Lab ASA 1 kg $29.99 (see note above materials)
     water: good             # Prusament chem study: resistant to water even during prolonged immersion
     food_notes: "Not for food or drinks: ASA contains styrene and layer gaps trap bacteria. Use a food-contact certified material with a food-safe coating or liner instead."
     abrasion: good          # Prusament ASA: high impact and wear resistance
@@ -327,6 +337,7 @@ materials:
     softening_c: 120       # Orca's temperature_vitrification
     heat_limit_c: 145      # loses most stiffness here (glass transition; approx., see note above materials)
     uv_resistance: fair     # outdoors in sunlight: good | fair | poor (see note above materials)
+    price_per_kg: 40       # US$, typical 1 kg spool: Bambu Lab PC 1 kg $39.99 (see note above materials)
     water: good             # Prusament chem study: PC Blend tensile & impact strength stable in room-temp water
     food_notes: "Not for food or drinks: standard PC filaments are not food-contact certified and layer gaps trap bacteria. Use a certified material with a food-safe coating or liner instead."
     abrasion: null          # unverified across standard PC filament datasheets
@@ -353,6 +364,7 @@ materials:
     softening_c: 30       # Orca's temperature_vitrification
     heat_limit_c: 70      # loses most stiffness here (glass transition; approx., see note above materials)
     uv_resistance: fair     # outdoors in sunlight: good | fair | poor (see note above materials)
+    price_per_kg: 42       # US$, typical 1 kg spool: Bambu Lab TPU 95A HF 1 kg $41.99 (see note above materials)
     water: fair             # Prusament TPU 95A: ether-diol resists hydrolysis well, while most ester-diol TPUs are less resistant
     food_notes: "Not food-safe straight off the printer: layer gaps hold bacteria, standard TPU spools are not food-contact certified, and rigid food-safe coatings crack when it flexes."
     abrasion: good          # Prusament TPU 95A: extreme wear resistance
