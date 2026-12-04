@@ -5,6 +5,10 @@ the best print orientation, the right slicer settings, warnings about what will 
 a rough "will it hold?" strength check, and suggested design fixes — all in the
 browser, no install, your files never leave your computer.
 
+**Open it: <https://kaengbold.github.io/fdm-dfm-tool/>** (in a desktop browser). In Edge or Chrome
+you can install it as an app: the install icon at the end of the address bar, or the menu → "Install FDM Check".
+It then opens in its own window and works offline after the first visit.
+
 > **Status: pre-alpha.** See [PLAN.md](PLAN.md) for the roadmap.
 
 ## What it does
@@ -27,7 +31,7 @@ see (the outer ones) and keeps support off them; you can mark the face that matt
 `guess_visible_faces`, then `faces` in `optimize_print`).
 
 **Settings & calibration** (from the header at any time): your printers and materials, imported slicer profiles, and
-small test prints that measure your printer (layer strength, warping, fits, overhang angle, bridges).
+small test prints that measure your printer (layer strength, warping, fits, overhang angle, bridges, support gap).
 
 **AI agents:** no AI inside the app. Your own agent (Claude Code, Codex, Claude Desktop) operates the same engine
 through the MCP server with *your own* subscription, including the app's optimizer (`optimize_print`), and can write
@@ -59,8 +63,9 @@ python -m http.server 8000
 
 Then open <http://localhost:8000/web/>. What it downloads on the first visit: see [Where it runs](#where-it-runs-and-what-it-costs).
 
-To publish it, enable GitHub Pages with source "GitHub Actions": `.github/workflows/pages.yml`
-deploys `web/` and the engine on every push to `main`.
+The published copy is <https://kaengbold.github.io/fdm-dfm-tool/>: GitHub Pages with source "GitHub Actions",
+`.github/workflows/pages.yml` deploys `web/` and the engine on every push to `main` that changes them.
+`python tools/e2e_smoke.py --quick --url https://kaengbold.github.io/fdm-dfm-tool/` runs the browser test against it.
 
 ## Use it from an AI agent (local mode)
 

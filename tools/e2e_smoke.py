@@ -1,9 +1,10 @@
 """Browser smoke test of the web app (headless Edge/Chrome via Playwright).
 
     pip install playwright
-    python tools/e2e_smoke.py [--quick] [--headed] [--browser chrome|chromium] [--gemini-review]
+    python tools/e2e_smoke.py [--quick] [--headed] [--browser chrome|chromium] [--gemini-review] [--url URL]
 
-Starts its own static server, drives the app (web/index.html) like a user, and prints one line per check plus every
+Starts its own static server (or, with --url, uses a published copy such as https://kaengbold.github.io/fdm-dfm-tool/),
+drives the app (web/index.html) like a user, and prints one line per check plus every
 console error. Screenshots go to ./e2e-output/ (the page as each check left it). Exit code 1 on failure.
 Without --quick it also walks the whole app as one user journey at 1280×720 and 1440×900 (T-581).
 With --gemini-review, the Gemini CLI looks at each screenshot for visual problems and writes its notes to
@@ -13,6 +14,7 @@ e2e-output/gemini-review.md (it only gets the image, no shell access).
 from __future__ import annotations
 
 import argparse
+import base64
 import functools
 import http.server
 import re
@@ -93,14 +95,14 @@ class SharedUi:
     the browser cache after the first check instead of downloading again per check, which made later checks time
     out on slow runs. Each page still starts clean: this site's storage is wiped before it is handed out."""
 
-    def __init__(self, browser, port: int):
-        self.port = port
+    def __init__(self, browser, site: str):
+        self.site = site
         self.ctx = browser.new_context(viewport={"width": 1280, "height": 720}, accept_downloads=True)
         self.shot = None  # where the next closed page's screenshot goes (Run.step sets it)
 
     def _clean_page(self):
         page = self.ctx.new_page()
-        page.goto(f"http://127.0.0.1:{self.port}/web/samples/loaded_hook.json")
+        page.goto(f"{self.site}web/samples/loaded_hook.json")
         page.evaluate("""async () => {
           try { localStorage.clear(); sessionStorage.clear(); } catch {}
           for (const db of (await indexedDB.databases?.()) ?? []) await new Promise((r) => { const q = indexedDB.deleteDatabase(db.name); q.onsuccess = q.onerror = q.onblocked = r; });
@@ -162,14 +164,14 @@ def _scaled_stl(path: Path, factor: float) -> bytes:
     return bytes(data)
 
 
-def check_new_ui(browser, port: int) -> str:
+def check_new_ui(browser, site: str) -> str:
     """The new UI (web/index.html, T-531): Start → Part → a sample lands on Setup with the part shown; a STEP file
     does too; nothing but the format line and Sample parts sits under the drop zone."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         # The first check loads with an empty browser cache: three.js and the other libraries come from the CDN.
         page.wait_for_selector("body[data-ready]", timeout=90_000)
         # Header Help dialog (T-631): opens and closes cleanly.
@@ -278,14 +280,14 @@ def check_new_ui(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_picker(browser, port: int) -> str:
+def check_new_ui_picker(browser, site: str) -> str:
     """The new UI's hover picker (T-540): a face shows its badge, an inside corner wins near its line, the keyboard
     list finds and picks a hole, and the GPU pick stays fast on a 500k-triangle part."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -364,7 +366,7 @@ def check_new_ui_picker(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_settings(browser, port: int) -> str:
+def check_new_ui_settings(browser, site: str) -> str:
     """The new UI's Settings & calibration hub with the live Python engine (T-533): calibration STL download,
     calibration results pushed to custom_presets and used by api.tolerance, reload persistence into the engine,
     and Back returning to the part intact."""
@@ -373,7 +375,7 @@ def check_new_ui_settings(browser, port: int) -> str:
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.wait_for_function("() => Boolean(fdmUI.services.settings?.isEngineSynced?.())", timeout=240_000)
 
@@ -493,14 +495,14 @@ def check_new_ui_settings(browser, port: int) -> str:
         ctx.close()
 
 
-def check_new_ui_gizmo(browser, port: int) -> str:
+def check_new_ui_gizmo(browser, site: str) -> str:
     """The new UI's direction gizmo (T-542): Push in / ±Z by one click (a second click flips the sign), a ring drag
     snaps to 15° with the angle shown, arrow keys nudge, Esc cancels."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -543,14 +545,14 @@ def check_new_ui_gizmo(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_holds(browser, port: int) -> str:
+def check_new_ui_holds(browser, site: str) -> str:
     """The new UI's Holds step (T-541): click a face → radial menu → hold; click the inside corner → hold the corner;
     the holds map to the strength engine's format; "No loads" warns for Balanced and switching to Fast jumps on."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -599,14 +601,14 @@ def check_new_ui_holds(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_loads(browser, port: int) -> str:
+def check_new_ui_loads(browser, site: str) -> str:
     """The new UI's Loads and Load details steps (T-543): a load in N (Enter), one in MPa (× face area), MPa off on an
     inside corner, then Load details' three questions and on to Analyse with the loads in the engine's format."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -680,7 +682,7 @@ def check_new_ui_loads(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_analyse(browser, port: int) -> str:
+def check_new_ui_analyse(browser, site: str) -> str:
     """The new UI's Analyse step (T-550): depth cards with estimates, a Quality run lands on Options with a result,
     a changed input marks it stale (Next waits), and a long run shows its stages. T-552: Stop & show best so far comes
     on with the first partial result and lands on Options with those options ("Stopped early" + Continue); Continue
@@ -689,7 +691,7 @@ def check_new_ui_analyse(browser, port: int) -> str:
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -761,7 +763,7 @@ def show_comparison_row(page, key: str):
     return row
 
 
-def check_new_ui_options(browser, port: int) -> str:
+def check_new_ui_options(browser, site: str) -> str:
     """The new UI's Options step (T-551): aligned columns from a real optimizer run; pin PLA, re-optimize, every new
     column uses PLA; an option below the target warns before it can be used. T-553: walls edited inside a column
     become a chip, that column needs a re-check (no Use), Esc cancels an edit, and re-optimize uses the value."""
@@ -769,7 +771,7 @@ def check_new_ui_options(browser, port: int) -> str:
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -869,7 +871,7 @@ def check_new_ui_options(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_simulation(browser, port: int) -> str:
+def check_new_ui_simulation(browser, site: str) -> str:
     """The new UI's Simulation step (T-560): the chosen option is sliced in the background (browser OrcaSlicer when
     it's there, else our own slicer, said so), Run simulations gives the status lines, the overlay switch shows heat,
     warping (true size and exaggerated), internal stress and overhangs, Next names the problems, leaving clears the view."""
@@ -877,7 +879,7 @@ def check_new_ui_simulation(browser, port: int) -> str:
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -925,7 +927,7 @@ def check_new_ui_simulation(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_heat(browser, port: int) -> str:
+def check_new_ui_heat(browser, site: str) -> str:
     """The heat model in the new UI's Simulation step (T-478): a real OrcaSlicer G-code of the test fixture, picked as
     "Have a sliced file?", goes through Run simulations. The status list has the cooling plan, its summary counts the
     spots fixed, the window map turns red spots green between As sliced and With the plan, a clicked spot says why,
@@ -940,12 +942,13 @@ def check_new_ui_heat(browser, port: int) -> str:
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
-        page.evaluate("""async () => {
-          const bytes = new Uint8Array(await (await fetch('../core/tests/gcode/part.stl')).arrayBuffer());
-          await fdmUI.services.loadPart('part.stl', bytes); }""")
+        # From the checkout, not fetched: a published site (--url) has no test files.
+        page.evaluate("""async (b64) => {
+          const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+          await fdmUI.services.loadPart('part.stl', bytes); }""", base64.b64encode((fixture / "part.stl").read_bytes()).decode())
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
         page.evaluate("""() => {
           fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s' }, noLoads: true,
@@ -1021,7 +1024,7 @@ def check_new_ui_heat(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_quality(browser, port: int) -> str:
+def check_new_ui_quality(browser, site: str) -> str:
     """The new UI's Quality path (T-563, plan §14): no Holds / Loads / Load details in the rail, Analyse offers Fast and
     Extended only and tints the faces people see (our guess); a click marks a show face, which the optimizer gets;
     Options shows no Strength row."""
@@ -1029,7 +1032,7 @@ def check_new_ui_quality(browser, port: int) -> str:
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -1073,7 +1076,7 @@ def check_new_ui_quality(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_problems(browser, port: int) -> str:
+def check_new_ui_problems(browser, site: str) -> str:
     """The new UI's Problems & fixes step (T-561): grouped rows; opening one frames it and shows its fixes; a teardrop
     (design, with the one-time "changes your model" confirm) and a slicer fix go into one pending batch with a ghost;
     Confirm all changes applies them, carries the hold and load over, re-checks (strength too) and shows the result;
@@ -1082,7 +1085,7 @@ def check_new_ui_problems(browser, port: int) -> str:
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -1141,7 +1144,7 @@ def check_new_ui_problems(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_done(browser, port: int) -> str:
+def check_new_ui_done(browser, site: str) -> str:
     """The new UI's Done step (T-562): summary of the chosen option, slicer changes with ticks (an unticked one stays out
     of the export), Export 3MF for the remembered slicer, Save project, Share report, Download G-code from the browser
     OrcaSlicer, and the header's Export 3MF saying what goes out."""
@@ -1153,9 +1156,14 @@ def check_new_ui_done(browser, port: int) -> str:
     errors: list[str] = []
     manifest_reqs: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.on("request", lambda r: manifest_reqs.append(r.url) if "muon3d-slicer-engine@" in r.url and r.url.endswith("/manifest.json") else None)
+    # What the browser really sends: Playwright's "request" event reports a request the service worker answers from
+    # the network twice (seen on the Pages site, the first visit's slicer manifest).
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Network.enable")
+    cdp.on("Network.requestWillBeSent", lambda e: manifest_reqs.append(e["request"]["url"])
+           if "muon3d-slicer-engine@" in e["request"]["url"] and e["request"]["url"].endswith("/manifest.json") else None)
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -1204,7 +1212,7 @@ def check_new_ui_done(browser, port: int) -> str:
         report = open(dl.value.path(), encoding="utf-8").read()
         assert "Print check: hole_block.stl" in report and "fdm-check-project" in report
         # The browser OrcaSlicer is there only after tools/vendor.py (local runs, the Pages build), not in CI.
-        if any((ROOT / "vendor").glob("muon3d-slicer-engine@*/engine-st.mjs")):
+        if not site.startswith("http://127.0.0.1:") or any((ROOT / "vendor").glob("muon3d-slicer-engine@*/engine-st.mjs")):
             with page.expect_download(timeout=300_000) as dl:
                 page.get_by_role("button", name="Download G-code").click()
             gcode = open(dl.value.path(), "rb").read()
@@ -1253,7 +1261,7 @@ def check_new_ui_done(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_tolerances(browser, port: int) -> str:
+def check_new_ui_tolerances(browser, site: str) -> str:
     """Tolerances & fits (T-570), from Done's card: the electronics box's round holes and pegs are listed; heat-set
     inserts in all four screw holes (a ghost goes in, the hole is resized) go into Problems' batch through the
     one-time "changes your model" confirm; a snug fit on a peg with a Ø7 hole jams (red), and the printed-size overlay
@@ -1262,7 +1270,7 @@ def check_new_ui_tolerances(browser, port: int) -> str:
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -1337,7 +1345,7 @@ def check_new_ui_tolerances(browser, port: int) -> str:
         page.close()
 
 
-def check_new_ui_lighter_tuned(browser, port: int) -> str:
+def check_new_ui_lighter_tuned(browser, site: str) -> str:
     """Make it lighter and Tuned settings (T-571), from Done's cards. Lighter: settings that still reach the option's
     target sit beside it and are used after a confirm; the lighter-shape guide shows on the part and downloads.
     Tuned: from a sliced G-code (the test fixture, as "Have a sliced file?"), the cooling plan's slicer part goes into
@@ -1349,7 +1357,7 @@ def check_new_ui_lighter_tuned(browser, port: int) -> str:
     page.on("pageerror", lambda e: errors.append(str(e)))
     done = []
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -1390,7 +1398,7 @@ def check_new_ui_lighter_tuned(browser, port: int) -> str:
         page.get_by_role("button", name="Slower hot layers").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tuned settings'")
         assert "needs the G-code" in page.locator(".panel").inner_text()
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         part = ROOT / "core" / "tests" / "gcode"
@@ -1435,7 +1443,7 @@ def _bar_stl(x: float, y: float, z: float) -> bytes:
     return bytes(out)
 
 
-def check_new_ui_tools(browser, port: int) -> str:
+def check_new_ui_tools(browser, site: str) -> str:
     """Done's More tools (T-564). On the electronics box: a stronger zone and a hidden gap from clicks (ghosts, kept for
     the 3MF), copies on the plate (the bed view, Done says so, the 3MF has them), the box heat (verdict and the walls
     coloured) and two versions compared. Then a 300 mm bar: Problems' "Too big" offers Split it, which opens the split
@@ -1449,7 +1457,7 @@ def check_new_ui_tools(browser, port: int) -> str:
     done = []
     title = "() => document.getElementById('step-title')?.textContent"
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -1528,7 +1536,7 @@ def check_new_ui_tools(browser, port: int) -> str:
         assert not errors, errors
 
         # A part too big for the bed: Problems' Split it.
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.set_input_files(".drop-wrap input[type=file]", files=[{"name": "long_bar.stl", "mimeType": "model/stl", "buffer": _bar_stl(300, 30, 20)}])
@@ -1569,7 +1577,7 @@ def _sliced_tower() -> bytes:
     return "\n".join(out).encode()
 
 
-def check_new_ui_quality_calibration(browser, port: int) -> str:
+def check_new_ui_quality_calibration(browser, site: str) -> str:
     """Quality settings and tests (T-572): the temperature tower downloads, a sliced tower comes back with each block's
     temperature set, the best block is saved as the material's temperature; the ironing test downloads as a 3MF with
     the flows set, the smoothest is saved; the engine has both. Then a Quality part's Done list has the looks settings
@@ -1583,7 +1591,7 @@ def check_new_ui_quality_calibration(browser, port: int) -> str:
     page.on("pageerror", lambda e: errors.append(str(e)))
     done = []
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.wait_for_function("() => Boolean(fdmUI.services.settings?.isEngineSynced?.())", timeout=240_000)
         page.locator(".app-header").get_by_role("button", name="Settings & calibration", exact=True).click()
@@ -1656,7 +1664,7 @@ def _extras_parts() -> tuple[bytes, bytes]:
     return (fixtures / "slot_plate.stl").read_bytes(), (fixtures / "slot_plate_peg.stl").read_bytes()
 
 
-def check_new_ui_later_extras(browser, port: int) -> str:
+def check_new_ui_later_extras(browser, site: str) -> str:
     """T-573: Tolerances' Flat gaps (two slot walls clicked: 3 mm measured, a blade slides in; a 3 mm part jams red, a
     2.5 mm one fits; the change goes into Problems' batch) and Mating part (a peg from the same assembly: the gap painted
     on the part, the tightest spot marked, snug); and the Holds brush (paint by dragging over the top: one painted hold,
@@ -1668,7 +1676,7 @@ def check_new_ui_later_extras(browser, port: int) -> str:
     title = "() => document.getElementById('step-title')?.textContent"
     plate, peg = _extras_parts()
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.set_input_files(".drop-wrap input[type=file]", files=[{"name": "slot_plate.stl", "mimeType": "model/stl", "buffer": plate}])
@@ -1746,7 +1754,7 @@ def check_new_ui_later_extras(browser, port: int) -> str:
         page.close()
 
 
-def check_old_project(browser, port: int) -> str:
+def check_old_project(browser, site: str) -> str:
     """Projects from before the cut-over (T-580) still open: an old-style project (goal "strength", a load in kg
     pointing "down") and a shared report with a project inside land on Setup with the part, its holds and loads."""
     sys.path.insert(0, str(ROOT / "core"))
@@ -1764,7 +1772,7 @@ def check_old_project(browser, port: int) -> str:
     try:
         seen = []
         for name, body in (("hook_project.json", text), ("hook_report.html", report)):
-            page.goto(f"http://127.0.0.1:{port}/web/")
+            page.goto(f"{site}web/")
             page.wait_for_selector("body[data-ready]")
             page.get_by_role("button", name="Optimize your print").click()
             page.set_input_files(".drop-wrap input[type=file]", files=[{"name": name, "mimeType": "text/plain", "buffer": body.encode()}])
@@ -1798,7 +1806,7 @@ def _face_on_screen(page, exclude=()) -> tuple[int, float, float]:
     raise AssertionError(f"no face to click among {cands}")
 
 
-def check_journey(browser, port: int, viewport=(1280, 720)) -> str:
+def check_journey(browser, site: str, viewport=(1280, 720)) -> str:
     """The whole app like a user (T-581): Start → sample → Setup (printer) → Environment → Holds (a face and the inside
     corner) → Loads (N, then MPa) → Load details → Analyse (Cancel, then Fast) → Options (pin PLA, re-optimize, use)
     → Simulation → Problems (a slicer fix, Confirm all changes) → Done (Export 3MF, Tolerances) → Settings and back →
@@ -1824,7 +1832,7 @@ def check_journey(browser, port: int, viewport=(1280, 720)) -> str:
 
     done = []
     try:
-        page.goto(f"http://127.0.0.1:{port}/web/")
+        page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
         page.get_by_role("button", name="Optimize your print").click()
         page.get_by_role("button", name="Sample parts").click()
@@ -1983,18 +1991,18 @@ CHECKS = [
 ]
 
 
-def _run_suite(port: int, args) -> Run:
+def _run_suite(site: str, args) -> Run:
     with sync_playwright() as p:
         channel = None if args.browser == "chromium" else args.browser
         browser = p.chromium.launch(channel=channel, headless=not args.headed)
-        ui = SharedUi(browser, port)
+        ui = SharedUi(browser, site)
         run = Run(ui)
         try:
             for name, fn in CHECKS:
-                run.step(name, lambda fn=fn: globals()[fn](ui, port))
+                run.step(name, lambda fn=fn: globals()[fn](ui, site))
             if not args.quick:  # the whole journey, at both desktop sizes the plan designs for (§1.1)
                 for size in ((1280, 720), (1440, 900)):
-                    run.step(f"journey {size[0]}x{size[1]}", lambda size=size: check_journey(ui, port, size))
+                    run.step(f"journey {size[0]}x{size[1]}", lambda size=size: check_journey(ui, site, size))
         finally:
             ui.close()
             browser.close()
@@ -2009,12 +2017,14 @@ def main():
     ap.add_argument("--browser", default="msedge", choices=["msedge", "chrome", "chromium"],
                     help="chromium = Playwright's own build (CI: playwright install chromium)")
     ap.add_argument("--gemini-review", action="store_true", help="have the Gemini CLI review the screenshots")
+    ap.add_argument("--url", help="test a published site instead of this checkout (the folder that holds web/), "
+                    "e.g. https://kaengbold.github.io/fdm-dfm-tool/")
     ap.add_argument("--gemini-bin", default=str(Path.home() / ".gemini" / "bin" / "agy.exe"))
     args = ap.parse_args()
     started = time.monotonic()
     OUT.mkdir(exist_ok=True)
-    port = serve()
-    run = _run_suite(port, args)
+    site = args.url.rstrip("/") + "/" if args.url else f"http://127.0.0.1:{serve()}/"
+    run = _run_suite(site, args)
     if args.gemini_review:
         gemini_review(args.gemini_bin)
     print(f"\n{len(run.failures)} failure(s) in {time.monotonic() - started:.1f}s; screenshots in {OUT}")

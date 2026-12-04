@@ -33,5 +33,6 @@ package-dir = { "fdmcore" = "core/fdmcore", "fdmdfm_web" = "web", "fdmdfm_agents
 
 [tool.setuptools.package-data]
 fdmcore = ["data/*.yaml", "data/*.json", "data/*.json.gz", "manifest.json"]
-fdmdfm_web = ["*.html", "*.js", "*.css", "fonts/*", "img/**/*", "messages/*", "samples/*"]
+# Every file the page loads, in every folder (test_local_mode checks it against git).
+fdmdfm_web = ["**/*.html", "**/*.js", "**/*.css", "*.webmanifest", "fonts/*", "img/**/*", "messages/*", "samples/*"]
 fdmdfm_agents = ["*.md", "fdm-check/*"]
