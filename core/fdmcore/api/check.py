@@ -56,7 +56,13 @@ def _check_for_design(up, profile: dict | None = None) -> tuple[list[dict], np.n
     oriented = orient(s.mesh, rotation)
     coarse = s.kind == "organic" and s.mesh.face_count >= _orient.DENSE_ORGANIC_FACES and not s.cad_checks
     layers = slice_mesh(oriented, p.layer_height, 80 if coarse else 160)
-    result = run_checks(oriented, p, cad_checks=s.cad_checks, coarse=coarse, layers=layers)
+    hit = s.checked
+    if not coarse and hit is not None and hit[0] is s.mesh and hit[1] is None and hit[2] == _checks_key(rotation, p, s.cad_checks, coarse):
+        # Problems runs the check, then the design suggestions on the same setup: its run_checks result is the same
+        # (coarse checks differ: check() slices those at 160 layers, this at 80).
+        result = copy.deepcopy(hit[3])
+    else:
+        result = run_checks(oriented, p, cad_checks=s.cad_checks, coarse=coarse, layers=layers)
     findings, _ = _finish_check_findings(s, oriented, rotation, up, p, fit, result, mode="print", faces=None, spots=None)
     return findings, rotation, layers
 
@@ -145,8 +151,7 @@ def _sliced_checks(s: _S.Session, oriented: Mesh, rotation: np.ndarray, p: Profi
     twice (warping's brim recommendation, then the page; seconds each on big parts in the browser), so the last one
     is kept, keyed by everything it reads: mesh, G-code, placement, profile with its presets, part kind. Callers get
     copies, since check() adds findings to the result."""
-    key = (rotation.round(9).tobytes(), p, json.dumps([p.printer, p.material, presets()["nozzles"][p.nozzle]],
-                                                     sort_keys=True, default=str), s.cad_checks, coarse)
+    key = _checks_key(rotation, p, s.cad_checks, coarse)
     gcode = s.gcode if sliced is not None else None
     hit = s.checked
     if hit is None or hit[0] is not s.mesh or hit[1] is not gcode or hit[2] != key:
@@ -156,6 +161,12 @@ def _sliced_checks(s: _S.Session, oriented: Mesh, rotation: np.ndarray, p: Profi
         spots = _heat_mod._spot_heat(rotation, p) if sliced is not None else None
         s.checked = hit = (s.mesh, gcode, key, result, spots)
     return copy.deepcopy(hit[3]), copy.deepcopy(hit[4])
+
+
+def _checks_key(rotation: np.ndarray, p: Profile, cad_checks: bool, coarse: bool) -> tuple:
+    """What run_checks reads besides the mesh and G-code: placement, profile with its presets, part kind."""
+    return (rotation.round(9).tobytes(), p, json.dumps([p.printer, p.material, presets()["nozzles"][p.nozzle]],
+                                                     sort_keys=True, default=str), cad_checks, coarse)
 
 
 def _grip_findings(name: str) -> list[dict]:
