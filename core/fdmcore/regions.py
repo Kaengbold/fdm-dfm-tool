@@ -47,6 +47,12 @@ def weld(mesh: Mesh, decimals: int = 5) -> np.ndarray:
     return inverse.reshape(-1, 3)
 
 
+def edge_neighbours(mesh: Mesh) -> np.ndarray:
+    """``face_adjacency`` of the welded mesh, once per part and its turned copies (Mesh.connectivity). Shared:
+    don't change it in place."""
+    return mesh.connectivity("edge_neighbours", lambda m: face_adjacency(weld(m)))
+
+
 def face_adjacency(faces: np.ndarray) -> np.ndarray:
     """Pairs of triangles sharing an edge (K, 2)."""
     if len(faces) == 0:
@@ -67,7 +73,7 @@ def find_regions(mesh: Mesh, planar_deg: float = 0.5, smooth_deg: float = 20.0, 
     times wider and at least ``wide_mm`` wide (a flat side next to fillet strips; the floor keeps a
     thin seam strip in a hole wall), or when one curves outward and the other inward."""
     normals, areas = mesh.normals_and_areas()
-    adj = face_adjacency(weld(mesh))
+    adj = edge_neighbours(mesh)
     cos = np.einsum("ij,ij->i", normals[adj[:, 0]], normals[adj[:, 1]])
     n = mesh.face_count
 
@@ -107,7 +113,7 @@ def planar_share(mesh: Mesh, planar_deg: float = 0.05, max_faces: int = 150_000)
         upto = order[: int(np.searchsorted(np.cumsum(counts[order]), max_faces)) + 1]
         mesh = Mesh(mesh.triangles[np.isin(key, upto)])
     normals, areas = mesh.normals_and_areas()
-    adj = face_adjacency(weld(mesh))
+    adj = edge_neighbours(mesh)
     cos = np.einsum("ij,ij->i", normals[adj[:, 0]], normals[adj[:, 1]])
     pair = adj[cos > np.cos(np.radians(planar_deg))]  # sharing an edge, so the same direction is the same plane
     shared = np.zeros(mesh.face_count, bool)

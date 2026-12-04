@@ -199,7 +199,7 @@ def _mesh_triangles(mesh_el: ET.Element) -> np.ndarray:
 def split_bodies(mesh: Mesh, min_fraction: float = 0.002) -> list[Mesh]:
     """Connected pieces of the mesh, largest first. Inner shells (cavities) stay with the
     body around them, and crumbs below ``min_fraction`` of the total volume are dropped."""
-    labels = _components(mesh.triangles)
+    labels = mesh.connectivity("shells", lambda m: _components(m.triangles))
     n = labels.max() + 1
     if n == 1:
         return [mesh]
