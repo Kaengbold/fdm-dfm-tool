@@ -21,6 +21,7 @@ from shapely.geometry import Point, Polygon, box
 from .additions import extrude
 from .features import _edit
 from .mesh import Mesh
+from .messages import story
 from .profile import load_data
 from .slicer import section
 
@@ -356,14 +357,14 @@ def split_plan(mesh: Mesh, bed, weak_spot=None, fit_gap_mm: float | None = None,
     far_lo, far_hi = lo - OVERSHOOT, hi + OVERSHOOT
     edges = [None, *cuts, None]
     spans = [(edges[i] if edges[i] is not None else lo[k], edges[i + 1] if edges[i + 1] is not None else hi[k]) for i in range(len(cuts) + 1)]
-    note = ""
+    told = []
     tails = [_dovetail(_section(mesh, k, c), k) for c in cuts] if joint == "dovetail" else []
     if tails and not all(tails):
-        note, tails = "A cut face has no room for a dovetail, so the pieces get pins. ", []
+        told, tails = [{"key": "split.note.no_dovetail_room", "params": {}}], []
     if tails:  # each piece below a cut is longer by its tongue: it must still fit
         grown = [np.where(np.arange(3) == k, s1 - s0 + (tails[i][5] if i < len(cuts) else 0), size) for i, (s0, s1) in enumerate(spans)]
         if not all(_fits(g, bed) for g in grown):
-            note, tails = "With a dovetail the pieces would no longer fit the bed, so they get pins. ", []
+            told, tails = [{"key": "split.note.dovetail_too_big", "params": {}}], []
     holes, spots_per_cut = [], []
     for c in [] if tails else cuts:
         spots = _pin_spots(_section(mesh, k, c), gap)
@@ -390,16 +391,16 @@ def split_plan(mesh: Mesh, bed, weak_spot=None, fit_gap_mm: float | None = None,
     pin = extrude(Point(0, 0).buffer(PIN_D / 2, 32), 0, pin_len)
     count = sum(spots_per_cut)
     name = "xyz"[k]
-    text = note + (f"Cut {len(cuts)}× across its {name} side (at {', '.join(f'{c:.0f}' for c in cuts)} mm) into {len(pieces)} "
-                   f"pieces that each fit the bed. ")
+    # Whole sentences (T-643): split(purpose=...) swaps the "split.cut" one for why it cuts.
+    told.append({"key": "split.cut", "params": {"count": len(cuts), "axis": name, "at": [round(c) for c in cuts], "pieces": len(pieces)}})
     if tails:
-        slide = "xyz"[int(np.argmax(np.abs(tails[0][0])))]
-        text += (f"Each cut has a dovetail: slide the pieces together along their {slide} side and glue them (the groove is "
-                 f"{gap:.2f} mm wider than the tongue).")
+        told.append({"key": "split.dovetail", "params": {"axis": "xyz"[int(np.argmax(np.abs(tails[0][0])))], "gap": round(gap, 2)}})
+    elif count:
+        told.append({"key": "split.pins", "params": {"count": count, "d": PIN_D, "length": pin_len, "hole": round(PIN_D + gap, 2),
+                                                     "depth": PIN_DEPTH}})
     else:
-        text += (f"Print {count} pins (Ø{PIN_D:g} × {pin_len:g} mm, standing up) and glue the pieces together on them; the "
-                 f"holes are Ø{PIN_D + gap:.2f} mm, {PIN_DEPTH:g} mm deep on each side." if count else
-                 "The cut face is too thin for pins: glue the pieces flat (super glue for PLA, or a solvent for ABS / ASA).")
-    return {"axis": k, "cuts": [round(c, 2) for c in cuts], "joint": "dovetail" if tails else "pins", "pieces": pieces, "explanation": text,
+        told.append({"key": "split.glue_flat", "params": {}})
+    return {"axis": k, "cuts": [round(c, 2) for c in cuts], "joint": "dovetail" if tails else "pins", "pieces": pieces, "explanation": story(told),
+            "explanation_messages": told,
             "pin": {"stl_triangles": pin.astype("<f4").tobytes(), "count": count, "diameter_mm": PIN_D, "length_mm": pin_len,
                     "hole_mm": round(PIN_D + gap, 2)}}

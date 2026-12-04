@@ -43,7 +43,7 @@ export function optionRows(o, constraints = {}) {
   const safety = range ? t("ranges.safety", { nominal, ...range }) : nominal;
   return [
     cell("orientation", o.orientation, "up", o.up),
-    cell("material", `${o.material_name ?? o.material}${o.owned ? ` · ${t("options.owned")}` : ""}`, "material", o.material),
+    cell("material", o.owned ? t("options.materialOwned", { material: o.material_name ?? o.material }) : o.material_name ?? o.material, "material", o.material),
     cell("nozzle", `${o.nozzle} mm`, "nozzle", o.nozzle),
     cell("layer", `${formatLayerHeight(o.layer_height)} mm`, "layer_height", o.layer_height),
     cell("walls", String(o.walls), "walls", o.walls),

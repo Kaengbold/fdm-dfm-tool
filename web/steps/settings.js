@@ -1130,7 +1130,7 @@ function renderProfilesTab() {
     const pr = view.profilePreview;
     parts.push(h("section", { class: "set-card set-card--editor" },
       h("div", { class: "set-card-head" },
-        h("h2", { class: "set-card-title" }, `${t("settings.profiles.preview")}: ${pr.name}`),
+        h("h2", { class: "set-card-title" }, t("settings.profiles.preview", { name: pr.name })),
         h("span", { class: "set-badge set-badge--imported" }, t("settings.profiles.valuesCount", { count: Object.keys(pr.values).length }))),
       pr.missingParent ? h("p", { class: "set-note set-note--warn" }, t("settings.profiles.missingParent", { parent: pr.missingParent })) : null,
       h("div", { class: "prof-lists" },
@@ -1758,7 +1758,7 @@ function renderCalibrationDetail() {
     type: "button",
     class: "ui-link",
     onclick: () => { view.calTest = null; ctx?.services?.rerender?.(); },
-  }, `← ${t("settings.cal.backAll")}`);
+  }, t("settings.cal.backAll"));
 
   const dlBtn = Button({
     label: view.downloading === testDef.id ? t("settings.cal.downloading") : t("settings.cal.download"),

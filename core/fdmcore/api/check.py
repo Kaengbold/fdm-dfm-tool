@@ -8,7 +8,7 @@ import numpy as np
 from ..checks import RULE_IMPACT, orient, run_checks, slice_mesh
 from ..formats import read_bodies
 from ..mesh import Mesh
-from ..messages import summarize_finding
+from ..messages import story, summarize_finding
 from ..orientation import classify_faces
 from ..placement import print_rotation
 from ..profile import Profile, load_data, presets
@@ -254,10 +254,6 @@ def diagnose(symptom: str | None = None, up=None, profile: dict | None = None, f
                               "detail": f.get("detail", ""), "severity": f.get("severity")} for f in mine]}
 
 
-FIT_WORDS = {"press": "press together tightly", "snug": "push together snugly", "sliding": "slide and turn",
-             "loose": "move freely with some play"}
-
-
 CLEARANCE_MAP_MM = 1.0  # the heat map's range: touching (red) to this far apart (cool)
 
 
@@ -300,23 +296,14 @@ def clearance(data: bytes, profile: dict | None = None) -> dict:
     mate = Mesh(np.concatenate([m.triangles for _, m in read_bodies(data)]))
     gaps = {**load_data("thresholds")["fits"]["gap_mm"], **(p.material.get("fit_gap_mm") or {})}
     r = measure(s.mesh, mate, gaps)
-    side = r["per_side_mm"]
-    g = r["gap_mm"]
-    if r["verdict"] == "overlap":
-        text = f"The parts overlap by {-g:.2f} mm: they won't go together. Leave about {side['sliding']:.2f} mm per side for a sliding fit."
-    elif r["verdict"] == "free":
-        text = "The parts don't come closer than 1 mm anywhere: no fit between them to check."
-    elif r["verdict"] == "too tight":
-        text = (f"The closest gap is {g:.2f} mm per side: printed, that fuses or needs force. Leave {side['snug']:.2f} mm to push "
-                f"together snugly, {side['sliding']:.2f} mm to slide and turn.")
-    else:
-        nxt = {"press": "snug", "snug": "sliding", "sliding": "loose"}.get(r["verdict"])
-        text = f"The closest gap is {g:.2f} mm per side: the parts will {FIT_WORDS[r['verdict']]}."
-        if nxt:
-            text += f" For them to {FIT_WORDS[nxt]}, leave {side[nxt]:.2f} mm."
-    measured = bool(p.material.get("fit_gap_mm"))
-    text += " (Gaps from your fit test print.)" if measured else " (Typical gaps: “Settings & calibration” gives your printer's with one test print.)"
-    return {**r, "explanation": text}
+    side = {k: round(v, 2) for k, v in r["per_side_mm"].items()}
+    g, verdict = round(r["gap_mm"], 2), r["verdict"]
+    told = [{"key": f"fit.clearance.{verdict.replace(' ', '_')}", "params": {"gap": abs(g), **side}}]
+    nxt = {"press": "snug", "snug": "sliding", "sliding": "loose"}.get(verdict)
+    if nxt:
+        told.append({"key": f"fit.clearance.next_{nxt}", "params": {"gap": side[nxt]}})
+    told.append({"key": "fit.gaps.measured" if p.material.get("fit_gap_mm") else "fit.gaps.typical", "params": {}})
+    return {**r, "explanation": story(told), "explanation_messages": told}
 
 
 HOLE_COMP_MAX_MM = 0.3  # more than this per side points at a printer problem, not something to compensate

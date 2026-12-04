@@ -84,6 +84,12 @@ def format_message(key_or_msg: str | dict[str, Any], params: dict[str, Any] | No
     )
 
 
+def story(messages: list[dict[str, Any]]) -> str:
+    """Whole-sentence messages as one paragraph (T-643). Each message is a complete sentence or more, so a
+    translation only reorders words inside a key, never across them."""
+    return " ".join(format_message(m) for m in messages)
+
+
 def _msg(key: str, **params: Any) -> dict[str, Any]:
     return {"key": key, "params": params}
 

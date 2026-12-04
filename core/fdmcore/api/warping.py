@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ..checks import orient, slice_mesh
-from ..messages import format_message
+from ..messages import format_message, story
 from ..placement import print_rotation
 from ..profile import Profile
 from ..progress import stage
@@ -158,8 +158,7 @@ def warping(up, profile: dict | None = None, detailed: bool = False, ranges: boo
     out["stress_value"] = surface_values(model, vm, fine @ turn.T).astype(np.float32).tobytes()
     out["stress_max"] = round(float(np.percentile(vm, 99)), 2) if len(vm) else 0.0
     out["stress_share"] = round(out["stress_max"] / r["material"].strength_z, 2)
-    out["explanation"] = _warp_story(out, p)
-    return out
+    return _strength._explain(out, _warp_story_list(out, p))
 
 
 def _warm_layers(up, p: Profile, sliced: dict, climate: dict) -> tuple:
@@ -214,38 +213,42 @@ def _adhesion_finding(s: _S.Session, w: dict, rotation: np.ndarray) -> dict:
             "metrics": metrics, "detail": format_message(message), "message": message}
 
 
-def _warp_story(r: dict, p: Profile) -> str:
-    ratio, ref, name = r["lift_ratio"], r["reference_mm"], p.material["name"]
-    where = f"{p.printer['name']}" + {"none": " (open)", "passive": " (enclosed)", "heated": " (heated chamber)"}[p.enclosure]
+def _msg(key: str, **params) -> dict:
+    return {"key": key, "params": params}
+
+
+def _warp_story_list(r: dict, p: Profile) -> list[dict]:
+    """The warping result in plain words, as whole-sentence messages (T-643)."""
+    ratio, ref = r["lift_ratio"], r["reference_mm"]
     if ratio is None:
-        return "No warping reference for this material and printer."
-    head = {
-        "fine": f"It should stay flat: the base pulls on the bed about like a {ratio * ref:.0f} mm bar, and in {name} on the {where} bars up to about {ref:.0f} mm stay down.",
-        "might lift": f"The corners might lift: the base pulls on the bed like a {ratio * ref:.0f} mm bar, and in {name} on the {where} bars longer than about {ref:.0f} mm tend to lift.",
-        "likely to lift": f"The corners will likely lift: the base pulls on the bed like a {ratio * ref:.0f} mm bar, past the {ref:.0f} mm that stays down in {name} on the {where}.",
-    }[r["verdict"]]
+        return [_msg("warp.story.no_reference")]
+    where = _msg(f"warp.where.{p.enclosure}", printer=p.printer["name"])
+    out = [_msg(f"warp.story.{r['verdict'].replace(' ', '_')}", bar=round(ratio * ref), ref=round(ref), material=p.material["name"], where=where)]
     brim = r.get("brim")
-    fix = ""
-    if r["verdict"] != "fine":
-        fix = (" A warmer bed or an enclosure, glue stick, or rounding the corners of the base can help."
-               if brim and brim["modeled"] else " A brim or mouse ears at the marked spots, a warmer bed or an enclosure, glue stick,"
-               " or rounding the corners of the base help.")
-        fix += " Upper layers shrinking onto the warm bottom cause it."
     if brim:
-        head += " " + brim["detail"]
+        out.append(brim["message"])
         if r.get("adhesion", {}).get("brim_lifts"):
-            head += " " + r["adhesion"]["detail"]
-    return head + fix + f" Off the bed it would curl up to {r['max_mm']:.2f} mm." + _stress_story(r)
+            out.append(r["adhesion"]["message"])
+    if r["verdict"] != "fine":
+        out += [_msg("warp.fix.with_brim" if brim and brim["modeled"] else "warp.fix.add_brim"), _msg("warp.fix.cause")]
+    return out + [_msg("warp.story.curl", mm=round(r["max_mm"], 2))] + _stress_story_list(r)
 
 
-def _stress_story(r: dict) -> str:
+def _warp_story(r: dict, p: Profile) -> str:
+    return story(_warp_story_list(r, p))
+
+
+def _stress_story_list(r: dict) -> list[dict]:
     """One sentence on the stress the shrinking leaves inside the part."""
     share = r.get("stress_share")
     if share is None:
-        return ""
+        return []
+    mpa = round(r["stress_max"])
     if share < 0.25:
-        return f" Little stress stays inside once it cools (up to about {r['stress_max']:.0f} MPa)."
-    tail = ("it can crack along a layer later, or bend when it gets warm. Rounded inside corners, an enclosure or annealing lower it."
-            if share >= 0.5 else "fine for most parts, but heat (a hot car) can let it bend a little.")
-    return (f" Shrinking leaves up to about {r['stress_max']:.0f} MPa of stress inside, {share:.0%} of what the layers hold "
-            f"(rough, real plastic relaxes some of it): {tail}")
+        return [_msg("warp.stress.little", mpa=mpa)]
+    return [_msg("warp.stress.crack" if share >= 0.5 else "warp.stress.bend", mpa=mpa, share=round(share * 100))]
+
+
+def _stress_story(r: dict) -> str:
+    out = story(_stress_story_list(r))
+    return f" {out}" if out else ""

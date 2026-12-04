@@ -5,7 +5,7 @@ import pytest
 from fdmcore.api import _dynamics_story, _format_safety, _optimise_story, _strength_band, _strength_story, _strength_story_parts
 
 
-@pytest.mark.parametrize(("value", "expected"), [(1, "about ×1.0"), (9.9, "about ×9.9"),
+@pytest.mark.parametrize(("value", "expected"), [(1, "about ×1"), (9.9, "about ×9.9"),
                                                   (9.99, "about ×10"), (10, "about ×10"), (17.7, "about ×18"),
                                                   (100, "about ×100"), (100.1, "over ×100"), (12540.1, "over ×100")])
 def test_safety_precision(value, expected):
@@ -31,7 +31,7 @@ def test_strength_story_does_not_promise_decimal_precision():
 
     api_strength = importlib.import_module("fdmcore.api.strength")
     result = {"safety_factor": 17.7, "critical_point_print": [0, 0, 2], "verdict": "fine", "mode": "material"}
-    with patch.object(api_strength, "_use_story", return_value=""), patch.object(api_strength, "required_safety", return_value=2):
+    with patch.object(api_strength, "_use_story_list", return_value=[]), patch.object(api_strength, "required_safety", return_value=2):
         story = _strength_story(None, None, result, None)
     assert story.startswith("Plenty of reserve. It should hold")
     assert "17.7" not in story
@@ -43,7 +43,7 @@ def test_strength_story_parts_match_full_explanation(mode):
 
     api_strength = importlib.import_module("fdmcore.api.strength")
     result = {"safety_factor": 1.5, "critical_point_print": [0, 0, 12], "verdict": "borderline", "mode": mode}
-    with patch.object(api_strength, "_use_story", return_value=""), patch.object(api_strength, "required_safety", return_value=2):
+    with patch.object(api_strength, "_use_story_list", return_value=[]), patch.object(api_strength, "required_safety", return_value=2):
         story = _strength_story(None, None, result, None)
     parts = _strength_story_parts(result)
     assert parts["weakest"] == "The weakest spot is about 12 mm above the bed."

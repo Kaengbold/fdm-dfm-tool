@@ -50,7 +50,7 @@ export function render({ body, stage, store, services }) {
         onChange: (n) => { if (n != null && n !== roomOf(s)) { ui.room = n; services.rerender(); } } }), "room")),
     SegmentedControl({ label: t("tools.box.cooling"), size: "small", value: ui.cooling, options: ["closed", "fan"].map((v) => ({ value: v, label: t(`tools.box.cooling.${v}`) })),
       onChange: (v) => { ui.cooling = v; services.rerender(); } }),
-    h("p", { class: "ui-hint" }, ui.point ? t("tools.box.at") : t("tools.box.pick"),
+    h("p", { class: "ui-hint" }, ui.point ? t("tools.box.at") : t("tools.box.pick"), ui.point ? " " : null,
       ui.point ? h("button", { type: "button", class: "ui-link", onclick: () => { ui.point = null; services.rerender(); } }, t("tools.box.middle")) : null),
     ...busyLine(ui, services));
   if (!ui.busy) body.append(Button({ label: t("tools.box.run"), variant: r ? "secondary" : "primary", onClick: () => run(ui, t("tools.box.running"), () => work(store, services), services) }));

@@ -37,7 +37,7 @@ def test_insert_hole_size_depth_and_a_clean_result():
     hole = _bracket_hole()
     r = api.set_fastener(hole, UP, "M3", "insert")
     assert r["target_mm"] == 4.0 and r["need_depth_mm"] == pytest.approx(6.2)
-    assert "only 5.0 mm long" in r["explanation"]  # the M3 insert is 5.7 mm long
+    assert "only 5 mm long" in r["explanation"]  # the M3 insert is 5.7 mm long
     edits, _, after = _applied()
     assert [e["op"] for e in edits] == ["add"]  # Ø6 → Ø4: plastic added
     assert _clean(after.triangles) == (0, 0)

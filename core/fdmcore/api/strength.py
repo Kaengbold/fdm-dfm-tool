@@ -8,7 +8,7 @@ import numpy as np
 from .. import progress
 from ..formats import read_bodies
 from ..mesh import Mesh, to_binary_stl
-from ..messages import format_message
+from ..messages import format_message, story
 from ..orientation import rotation_to_z
 from ..placement import print_rotation
 from ..profile import Profile, load_data, presets
@@ -38,21 +38,40 @@ STRENGTH_RATIO_WEIGHT = {"strength": 1.5, "balanced": 1.0, "speed": 0.4, "materi
 MAX_SCORE_GAP = 3.0  # options scoring this much worse than the best are not shown
 
 
-def _format_safety(value: float) -> str:
+def _msg(key: str, **params) -> dict:
+    return {"key": key, "params": params}
+
+
+def _explain(out: dict, messages: list[dict]) -> dict:
+    """Give a result its explanation as whole-sentence messages (for translation, T-643) and as English text."""
+    out["explanation_messages"] = messages
+    out["explanation"] = story(messages)
+    return out
+
+
+def _safety_message(value: float) -> dict:
     """Avoid implying more precision than the strength estimate supports."""
     if value > 100:
-        return "over ×100"
-    return f"about ×{value:.0f}" if value >= 10 or round(value, 1) >= 10 else f"about ×{value:.1f}"
+        return _msg("strength.safety.over", value=100)
+    return _msg("strength.safety.about", value=round(value) if value >= 10 or round(value, 1) >= 10 else round(value, 1))
+
+
+def _format_safety(value: float) -> str:
+    return format_message(_safety_message(value))
+
+
+def _band_message(value: float, need: float) -> dict:
+    if value >= 5:
+        return _msg("strength.band.plenty")
+    if value >= need:
+        return _msg("strength.band.enough")
+    if value >= 1:
+        return _msg("strength.band.marginal")
+    return _msg("strength.band.breaks")
 
 
 def _strength_band(value: float, need: float) -> str:
-    if value >= 5:
-        return "Plenty of reserve"
-    if value >= need:
-        return "Enough"
-    if value >= 1:
-        return "Marginal"
-    return "Likely to break"
+    return format_message(_band_message(value, need))
 
 
 def _strength_reason(sf: float, verdict: str, strongest: float | None = None) -> str:
@@ -64,63 +83,67 @@ def _strength_reason(sf: float, verdict: str, strongest: float | None = None) ->
     return out
 
 
+def _strength_story_messages(r: dict) -> dict:
+    """The parts of the strength explanation as whole-sentence messages (T-643)."""
+    z = max(round(r["critical_point_print"][2]), 0)
+    why = _msg("strength.geometry.buckling_fix" if r["mode"] == "buckling" else f"strength.why.{r['mode']}")
+    # Strong enough: don't nudge people to change a part that already holds (the why stays in the full story).
+    helps = _msg("strength.story.nothing_to_change") if r.get("verdict") == "fine" else why
+    return {"weakest": _msg("strength.story.weakest", z=z), "helps": helps, "why": why}
+
+
 def _strength_story_parts(r: dict) -> dict:
     """Short, independently usable parts of the strength explanation."""
-    z = r["critical_point_print"][2]
-    why = {
-        "layers": "There the layers get pulled or slid apart. The bond between layers is the weakest part of any print, so turning the part helps most.",
-        "material": "There the plastic itself is overloaded, not the bond between layers. More walls, more infill or a thicker design help most.",
-        "lines": ("There the printed lines lying side by side get pulled apart, like a screw tearing out through the walls."
-                  " More walls around that spot, more material there, or turning the part so the lines run along the pull help most."),
-        "buckling": format_message("strength.geometry.buckling_fix"),
-    }[r["mode"]]
-    # Strong enough: don't nudge people to change a part that already holds (the why stays in the full story).
-    helps = "Nothing needs to change for this load." if r.get("verdict") == "fine" else why
-    return {"weakest": f"The weakest spot is about {max(z, 0):.0f} mm above the bed.", "helps": helps, "why": why}
+    return {k: format_message(m) for k, m in _strength_story_messages(r).items()}
+
+
+def _strength_story_list(r: dict, p: Profile) -> list[dict]:
+    """The result in plain words: will it hold, where it gives way, and why there."""
+    sf = r["safety_factor"]
+    if not np.isfinite(sf):
+        return [_msg("strength.story.unstressed")]
+    if r["mode"] == "buckling":
+        head = _msg(f"strength.geometry.buckling_{'holds' if r['verdict'] == 'fine' else 'risk'}")
+    elif r["verdict"] == "likely to break":
+        head = (_msg("strength.residual.likely_to_break") if r.get("residual_stress", {}).get("included")
+                else _msg("strength.story.likely_to_break", share=round(sf * 100)))
+    else:
+        head = _msg(f"strength.story.{r['verdict']}")
+    parts = _strength_story_messages(r)
+    out = [_msg("strength.story.band", band=_band_message(sf, required_safety(p))), head,
+           _msg("strength.story.weakest_arrow", z=parts["weakest"]["params"]["z"]), parts["why"]]
+    if r.get("near_support"):
+        out.append(_msg("strength.story.near_support"))
+    return out + _use_story_list(p)
 
 
 def _strength_story(mesh: Mesh, up, r: dict, p: Profile) -> str:
-    """The result in plain words: will it hold, where it gives way, and why there."""
-    sf, z = r["safety_factor"], r["critical_point_print"][2]
-    if not np.isfinite(sf):
-        return "Plenty of reserve. The load hardly stresses the part. It will hold."
-    head = {
-        "fine": "It should hold the load you set.",
-        "borderline": "It might break under the load you set; real prints vary.",
-        "likely to break": (format_message("strength.residual.likely_to_break") if r.get("residual_stress", {}).get("included")
-                            else f"It will most likely break: it holds only about {sf:.0%} of the load you set."),
-    }[r["verdict"]]
-    if r["mode"] == "buckling":
-        head = format_message(f"strength.geometry.buckling_{'holds' if r['verdict'] == 'fine' else 'risk'}")
-    why = _strength_story_parts(r)["why"]
-    near = (" It's right next to where the part is held: a real screw, clamp or glue spreads the load a bit,"
-            " so it is probably somewhat stronger there than shown.") if r.get("near_support") else ""
-    return f"{_strength_band(sf, required_safety(p))}. {head} The weakest spot is about {max(z, 0):.0f} mm above the bed (red arrow). {why}{near}{_use_story(p)}"
+    return story(_strength_story_list(r, p))
 
 
-def _use_story(p: Profile) -> str:
+def _use_story_list(p: Profile) -> list[dict]:
     """What heat and a load that stays on do to the result, in plain words."""
     from ..service import CONSTANT_LOAD_SAFETY, heat_factor, heat_limit
 
-    out = ""
+    out = []
     k = heat_factor(p)
     if k < 0.999:
-        name, limit, t = p.material["name"], heat_limit(p), p.use_temp_c
-        if t >= limit:
-            out += (f" At {t:.0f} °C {name} is past the point where it goes soft (about {limit:.0f} °C): it keeps only about {k:.0%} of"
-                    " its stiffness and strength and will sag or bend over time even under a small load. A material that takes more heat is the real fix.")
-        else:
-            out += f" At {t:.0f} °C {name} keeps only about {k:.0%} of its strength and stiffness (already included above)."
+        params = {"temp": round(p.use_temp_c), "material": p.material["name"], "share": round(k * 100)}
+        limit = heat_limit(p)
+        out.append(_msg("strength.use.soft", limit=round(limit), **params) if p.use_temp_c >= limit else _msg("strength.use.warm", **params))
     creep = creep_estimate(p)
     if creep:
-        out += (f" Your room-temperature creep test estimates {creep['factor']:.2f} times the initial sag after a year. "
-                f"The strength check uses a ×{required_safety(p):.2f} target based on that estimate.")
+        out.append(_msg("strength.use.creep", factor=round(creep["factor"], 2), target=round(required_safety(p), 2)))
         if creep["provisional"]:
-            out += " This early estimate may change as you add readings through four weeks."
+            out.append(_msg("strength.use.creep_early"))
     elif p.constant_load:
-        out += (f" The load stays on: the check asks for at least ×{CONSTANT_LOAD_SAFETY:.0f} because plastic slowly stretches"
-                " under a steady load (creep). Warmth makes creep much worse.")
+        out.append(_msg("strength.use.constant_load", target=round(CONSTANT_LOAD_SAFETY)))
     return out
+
+
+def _use_story(p: Profile) -> str:
+    out = story(_use_story_list(p))
+    return f" {out}" if out else ""
 
 
 OPT_TARGET = {"strength": 3.0}  # safety the optimiser aims for, by goal (default 2.0)
@@ -172,7 +195,7 @@ def optimise_strength(up, loads: list[dict], profile: dict | None = None, target
     best = min(plans, key=lambda q: (not q["met"], q["grams"] if q["met"] else -q["safety_factor"]))
     best["alternatives"] = [q for q in plans if q is not best]
     best["target"] = target
-    best["explanation"] = _optimise_story(best, target, len(plans) > 1)
+    _explain(best, _optimise_story_list(best, target, len(plans) > 1))
     if baseline:
         from ..strength import Shells, evaluate_cases
 
@@ -204,7 +227,7 @@ def optimise_strength(up, loads: list[dict], profile: dict | None = None, target
                 zoned["saves_grams"] = round(best["grams"] - zoned["grams"], 1)
                 zoned["saves_min"] = round(_grams_minutes(zoned["saves_grams"], p), 1)
                 zoned["zones_from"] = "strength result" if mine is not None else "light print"
-                zoned["explanation"] = _zoned_story(zoned, best, target)
+                _explain(zoned, _zoned_story_list(zoned, target))
                 best["zoned"] = zoned
     return best
 
@@ -279,18 +302,23 @@ def _grams_minutes(grams: float, p: Profile) -> float:
     return print_minutes(grams / p.material["density_g_cm3"] * 1000, p)
 
 
-def _zoned_story(zoned: dict, plain: dict, target: float) -> str:
+def _zoned_story_list(zoned: dict, target: float) -> list[dict]:
     z = zoned["zones"][0]
-    head = (f"Stronger only where it's needed: {len(zoned['zones'])} zone{'s' if len(zoned['zones']) > 1 else ''} with "
-            f"{z['infill']:.0%} infill and {z['walls']} walls, the rest {zoned['walls']} walls and {zoned['infill']:.0%} infill")
-    where = " The zones sit where your strength check found the stress." if zoned.get("zones_from") == "strength result" else ""
+    params = {"count": len(zoned["zones"]), "zone_infill": round(z["infill"] * 100), "zone_walls": z["walls"], "walls": zoned["walls"],
+              "infill": round(zoned["infill"] * 100), "safety": _safety_message(zoned["safety_factor"])}
     if not zoned["met"]:
-        return f"{head} only reach {_format_safety(zoned['safety_factor'])} (you need ×{target:.0f}).{where}"
-    if zoned["saves_grams"] > 0.5:
-        time = f" and about {zoned['saves_min']:.0f} min" if zoned.get("saves_min", 0) >= 1 else ""
-        return (f"{head}: {_format_safety(zoned['safety_factor'])} with {zoned['grams']:.0f} g — {zoned['saves_grams']:.0f} g{time} less than the same settings"
-                f" everywhere (checked again with the zones).{where}")
-    return f"{head}: {_format_safety(zoned['safety_factor'])}, but it saves almost nothing here — the load spreads through most of the part.{where}"
+        head = _msg("strength.zoned.short", target=round(target), **params)
+    elif zoned["saves_grams"] > 0.5:
+        saved = {"grams": round(zoned["grams"]), "saved": round(zoned["saves_grams"])}
+        head = (_msg("strength.zoned.saves_time", minutes=round(zoned["saves_min"]), **saved, **params) if zoned.get("saves_min", 0) >= 1
+                else _msg("strength.zoned.saves", **saved, **params))
+    else:
+        head = _msg("strength.zoned.no_saving", **params)
+    return [head, _msg("strength.zoned.where")] if zoned.get("zones_from") == "strength result" else [head]
+
+
+def _zoned_story(zoned: dict, plain: dict, target: float) -> str:
+    return story(_zoned_story_list(zoned, target))
 
 
 def _grams_minutes_of(model, up, sh, p: Profile, mesh: Mesh, volume_mm3: float | None = None) -> tuple[float, float]:
@@ -415,20 +443,22 @@ def _climb(cases, up, p: Profile, target: float, mesh: Mesh, zones: list | None 
     return out
 
 
+def _optimise_story_list(best: dict, target: float, compared: bool) -> list[dict]:
+    where = [_msg("strength.optimise.strongest")] if best["orientation"] == "strongest" else []
+    setting = _msg("strength.optimise.setting", walls=best["walls"], top=best["top"], bottom=best["bottom"], infill=round(best["infill"] * 100))
+    params = {"setting": setting, "target": round(target), "safety": _safety_message(best["safety_factor"])}
+    if not best["met"]:
+        return [_msg("strength.optimise.short", **params), *where, _msg("strength.optimise.settings_not_enough")]
+    grams = round(best["grams"])
+    out = [_msg("strength.optimise.far_above" if best["safety_factor"] > 100 else "strength.optimise.reach", grams=grams, **params), *where]
+    alt = best["alternatives"]
+    if compared and alt and alt[0]["met"]:
+        out.append(_msg("strength.optimise.other_orientation", grams=round(alt[0]["grams"])))
+    return out
+
+
 def _optimise_story(best: dict, target: float, compared: bool) -> str:
-    where = " Printed in the strongest orientation." if best["orientation"] == "strongest" else ""
-    setting = f"{best['walls']} walls, {best['top']} top / {best['bottom']} bottom layers and {best['infill']:.0%} infill"
-    if best["met"]:
-        if best["safety_factor"] > 100:
-            out = f"{setting} are far above the ×{target:.0f} target with about {best['grams']:.0f} g of plastic.{where}"
-        else:
-            out = f"{setting} reach {_format_safety(best['safety_factor'])} (you need ×{target:.0f}) with about {best['grams']:.0f} g of plastic.{where}"
-        alt = best["alternatives"]
-        if compared and alt and alt[0]["met"]:
-            out += f" The other orientation needs {alt[0]['grams']:.0f} g for the same."
-        return out
-    return (f"Even {setting} only reach {_format_safety(best['safety_factor'])} (you need ×{target:.0f}).{where} "
-            "Settings alone can't make it strong enough: make the weak spot thicker, round its corners, use a stronger material, or let it carry less.")
+    return story(_optimise_story_list(best, target, compared))
 
 
 def _resolve_loads(loads: list[dict]) -> list[dict]:
@@ -748,7 +778,7 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
     residual = dict(r.get("residual_stress", {"included": False}))
     r["residual_stress"] = residual
     r["story_parts"] = _strength_story_parts(r)
-    r["explanation"] = _strength_story(s.mesh, up, r, p)
+    told = _strength_story_list(r, p)
     if residual["included"]:
         before, after = residual["safety_factor_without"], r["safety_factor"]
         params = {}
@@ -760,14 +790,12 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
                 params = {"before": old, "after": new}
         residual["message"] = {"key": f"strength.residual.{status}", "params": params}
         residual["detail"] = format_message(residual["message"])
-        r["explanation"] += f" {residual['detail']}"
-    for check in r.get("geometry_checks", {}).values():
-        if "detail" in check:
-            r["explanation"] += f" {check['detail']}"
+        told.append(residual["message"])
+    told += [check["message"] for check in r.get("geometry_checks", {}).values() if "detail" in check]
     if "grid_check" in r:
         check = r["grid_check"]
-        r["explanation"] += f" {format_message(check['reason'])} {format_message(check['message'])}"
-    return r
+        told += [check["reason"], check["message"]]
+    return _explain(r, told)
 
 
 def _heat_strength(model, h, bond: np.ndarray, source: np.ndarray, r: dict, usual: float) -> dict:
@@ -908,26 +936,25 @@ def dynamics(up, loads: list[dict], profile: dict | None = None, drop_mm: float 
         sf = r["safety_factor"] if np.isfinite(r["safety_factor"]) else None
         out.update(sag_mm=round(sag, 3), impact_factor=round(hard, 2), impact_factor_soft=round(soft, 2), static_safety=r["safety_factor"],
                    impact_safety=None if sf is None else sf / hard, impact_safety_soft=None if sf is None else sf / soft)
-    out["explanation"] = _dynamics_story(out)
+    return _explain(out, _dynamics_story_list(out))
+
+
+def _dynamics_story_list(r: dict) -> list[dict]:
+    hz, out = r["frequency_hz"], []
+    if hz is not None:
+        out.append(_msg(f"strength.dynamics.{'low' if hz < 20 else 'mid' if hz < 200 else 'high'}", hz=round(hz)))
+    if r["drop_mm"] > 0 and r["impact_safety"] is not None:
+        hard, soft = r["impact_safety"], r["impact_safety_soft"]
+        verdict = "fine" if hard >= 2 else "breaks" if soft < 1 else "soft_fine" if soft >= 2 else "may_break"
+        out.append(_msg("strength.dynamics.drop", drop=round(r["drop_mm"]), soft=round(r["impact_factor_soft"]), hard=round(r["impact_factor"]),
+                        sag=round(r["sag_mm"], 2)))
+        out.append(_msg(f"strength.dynamics.safety_{verdict}", before=_safety_message(r["static_safety"]), low=_safety_message(hard),
+                        high=_safety_message(soft)))
     return out
 
 
 def _dynamics_story(r: dict) -> str:
-    hz, out = r["frequency_hz"], ""
-    if hz is not None:
-        where = ("very low: it sways visibly and anything shaking nearby can rock it" if hz < 20 else
-                 "in the range of motors, fans and printers (20–200 Hz): if something near it runs at that rate it can resonate and rattle loose"
-                 if hz < 200 else "high: everyday shaking won't make it resonate")
-        out = f"It vibrates naturally at about {hz:.0f} Hz — {where}. Shown: how it swings (exaggerated)."
-    if r["drop_mm"] > 0 and r["impact_safety"] is not None:
-        hard, soft = r["impact_safety"], r["impact_safety_soft"]
-        verdict = (": still fine." if hard >= 2 else ": it will likely break." if soft < 1
-                   else ": a soft thing is fine, a hard one may break it." if soft >= 2 else ": it may break when that happens.")
-        out += (f"{' ' if out else ''}If the load drops {r['drop_mm']:.0f} mm onto it, it hits about {r['impact_factor_soft']:.0f}–{r['impact_factor']:.0f}×"
-                f" as hard as when held still, depending on how hard the falling thing and the mount are (assumed: from something"
-                f" soft or rubber-footed to a hard object on a part screwed into wood; the part itself gives {r['sag_mm']:.2f} mm)."
-                f" The safety drops from {_format_safety(r['static_safety'])} to between {_format_safety(hard)} and {_format_safety(soft)}" + verdict)
-    return out
+    return story(_dynamics_story_list(r))
 
 
 STRONGER_TURN = 1.3  # another build direction is offered when it holds at least this much more

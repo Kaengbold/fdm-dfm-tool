@@ -20,7 +20,7 @@ from shapely.geometry import LineString
 
 from .checks import _join, _safe_overlay, orient
 from .mesh import Mesh
-from .messages import format_message
+from .messages import format_message, story
 from .orientation import rotation_to_z
 from .profile import load_data
 from .slicer import slice_mesh
@@ -825,12 +825,24 @@ def design_advice(mesh: Mesh, edits: list[dict], findings: list[dict], profile, 
     return _group_advice(advice)
 
 
-FIT_NAMES = {"press": "be pressed in (stays put)", "snug": "push in snugly", "sliding": "slide and turn freely", "loose": "drop in loosely"}
+def _m(key: str, **params) -> dict:
+    return {"key": key, "params": params}
+
+
+def _signed(key: str, change: float, **params) -> dict:
+    """``key`` + "_up" / "_down" with the size of ``change``: the sign is part of the sentence, not glued on."""
+    return _m(f"{key}_{'down' if round(change, 2) < 0 else 'up'}", change=abs(round(change, 2)), **params)
 
 
 def fit_size(feature: dict, partner_mm: float, fit: str, up, profile=None, warp_mm: float = 0.0) -> tuple[float, str]:
     """Diameter to model a hole (or round post) so a ``partner_mm`` part fits it the ``fit`` way,
     and why, in plain words. ``warp_mm``: how much the warping simulation says the fit tightens."""
+    size, told = fit_size_messages(feature, partner_mm, fit, up, profile, warp_mm)
+    return size, story(told)
+
+
+def fit_size_messages(feature: dict, partner_mm: float, fit: str, up, profile=None, warp_mm: float = 0.0) -> tuple[float, list[dict]]:
+    """fit_size's diameter and its why as whole-sentence messages (T-643)."""
     F = load_data("thresholds")["fits"]
     if fit not in F["gap_mm"]:
         raise ValueError(f"fit must be one of {tuple(F['gap_mm'])}")
@@ -840,19 +852,17 @@ def fit_size(feature: dict, partner_mm: float, fit: str, up, profile=None, warp_
     gap = measured.get(fit, F["gap_mm"][fit]) + (F["sideways_extra_mm"] if sideways else 0.0) + max(warp_mm, 0.0)
     hole = feature["type"] == "hole"
     size = partner_mm + gap if hole else partner_mm - gap
-    what = (f"For a Ø{partner_mm:g} mm part to {FIT_NAMES[fit]}, model this hole Ø{size:.2f} mm" if hole else
-            f"For this post to {FIT_NAMES[fit]} into a Ø{partner_mm:g} mm hole, model it Ø{size:.2f} mm")
-    why = f" (now Ø{feature['diameter']:.2f}: {size - feature['diameter']:+.2f} mm)."
+    told = [_signed(f"fit.size.{'hole' if hole else 'post'}", size - feature["diameter"], partner=partner_mm, how=_m(f"fit.how.{fit}"),
+                    size=round(size, 2), now=round(feature["diameter"], 2))]
     if sideways:
-        why += " It lies on its side when printed, so it comes out a little smaller at the top: that's included."
+        told.append(_m("fit.size.sideways"))
     if warp_mm > 0.02:
-        why += f" The warping simulation shows it squeezing by about {warp_mm:.2f} mm as the part curls (rough): added."
+        told.append(_m("fit.size.warp", mm=round(warp_mm, 2)))
     err = profile.material.get("hole_error_mm" if hole else "outer_error_mm") if profile is not None else None
-    note = (" Using the gaps from your fit test print." if measured.get(fit) is not None
-            else f" Your measured {'hole' if hole else 'outer size'} error ({err:+.2f} mm) is corrected by the "
-                 f"{'hole' if hole else 'outer size'} compensation in the 3MF: keep it on when you slice." if err
-            else " Printers differ by a tenth or two: the fit test print, or a hole you measured (“Settings & calibration”), gives your printer's numbers.")
-    return size, what + why + note
+    told.append(_m("fit.note.measured") if measured.get(fit) is not None
+                else _signed(f"fit.note.error_{'hole' if hole else 'outer'}", err) if err
+                else _m("fit.note.typical_hole"))
+    return size, told
 
 
 def _fit_edits(features: list[dict], fits: dict, up, profile=None) -> list[dict]:
@@ -2257,6 +2267,12 @@ def flat_pair(mesh: Mesh, region: np.ndarray, a: int, b: int) -> dict:
 def gap_size(pair: dict, partner_mm: float, fit: str, up, profile=None, warp_mm: float = 0.0) -> tuple[float, str]:
     """Width to model a slot (or thickness of a tab) so a ``partner_mm`` part fits the ``fit`` way,
     and why. ``warp_mm``: how much the warping simulation says the gap closes as the part curls."""
+    size, told = gap_size_messages(pair, partner_mm, fit, up, profile, warp_mm)
+    return size, story(told)
+
+
+def gap_size_messages(pair: dict, partner_mm: float, fit: str, up, profile=None, warp_mm: float = 0.0) -> tuple[float, list[dict]]:
+    """gap_size's width and its why as whole-sentence messages (T-643)."""
     F = load_data("thresholds")["fits"]
     if fit not in F["gap_mm"]:
         raise ValueError(f"fit must be one of {tuple(F['gap_mm'])}")
@@ -2269,17 +2285,14 @@ def gap_size(pair: dict, partner_mm: float, fit: str, up, profile=None, warp_mm:
         gap = max(gap, lh)
     slot = pair["kind"] == "slot"
     size = partner_mm + gap if slot else partner_mm - gap
-    what = (f"For a {partner_mm:g} mm thick part to {FIT_NAMES[fit]}, make this slot {size:.2f} mm wide" if slot else
-            f"For this tab to {FIT_NAMES[fit]} into a {partner_mm:g} mm slot, make it {size:.2f} mm thick")
-    why = f" (now {pair['distance_mm']:.2f}: {size - pair['distance_mm']:+.2f} mm, half on each face)."
+    told = [_signed(f"fit.gap.{'slot' if slot else 'tab'}", size - pair["distance_mm"], partner=partner_mm, how=_m(f"fit.how.{fit}"),
+                    size=round(size, 2), now=round(pair["distance_mm"], 2))]
     if across:
-        why += (" The faces lie flat when printed, so the gap runs across the layers: the upper face sags a little over it "
-                f"and the printer stops on whole layers ({lh} mm). That's included.")
+        told.append(_m("fit.gap.across", layer=lh))
     if warp_mm > 0.02:
-        why += f" The warping simulation shows the gap closing by about {warp_mm:.2f} mm as the part curls (rough): added."
-    note = (" Using the gaps from your fit test print." if measured.get(fit) is not None
-            else " Printers differ by a tenth or two: the fit test print (“Settings & calibration”) gives your printer's numbers.")
-    return size, what + why + note
+        told.append(_m("fit.gap.warp", mm=round(warp_mm, 2)))
+    told.append(_m("fit.note.measured") if measured.get(fit) is not None else _m("fit.note.typical_gap"))
+    return size, told
 
 
 def _gap_edits(mesh: Mesh, region: np.ndarray, gaps: dict, up, profile=None) -> list[dict]:
@@ -2502,25 +2515,21 @@ def fastener_plan(mesh: Mesh, f: dict, size: str, use: str, up, profile) -> dict
         target = s["clearance_normal_mm"] + shrink + (fits["sideways_extra_mm"] if sideways else 0.0)
     else:
         target = s["pilot_mm"] if use == "screw" else s["insert_hole_mm"]
-    lines = [f"For {FASTENER_USES[use]} ({size}), model this hole Ø{target:.2f} mm (now Ø{f['diameter']:.2f})."]
+    lines = [_m(f"fastener.hole.{use}", size=size, target=round(target, 2), now=round(f["diameter"], 2))]
     if passes and shrink:
-        lines.append("That includes the gap from your fit test print.")
+        lines.append(_m("fastener.fit_test_gap"))
     if passes and sideways:
-        lines.append("It lies on its side when printed, so it comes out a little smaller at the top: that's included.")
+        lines.append(_m("fit.size.sideways"))
     need_depth = None
     if use == "screw":
         need_depth = F["engage_d"] * s["d"]
-        lines.append(f"Let the screw bite at least {need_depth:g} mm deep (twice its diameter); screws made for "
-                     "plastic hold best. Don't overtighten: the thread is only plastic.")
+        lines.append(_m("fastener.screw_depth", depth=need_depth))
     elif use == "insert":
         need_depth = s["insert_length_mm"] + F["insert_extra_depth_mm"]
-        lines.append(f"Make the hole at least {need_depth:.1f} mm deep (the {size} insert is {s['insert_length_mm']:g} mm "
-                     "long), with a small chamfer at the top to start the insert straight. Press it in with the "
-                     "soldering iron at the insert maker's temperature. Printed standing up, the insert pulls across "
-                     "the layers instead of between them, which holds best.")
+        lines.append(_m("fastener.insert_depth", depth=round(need_depth, 1), size=size, length=s["insert_length_mm"]))
     depth = float(f["length"])
     if need_depth is not None and depth + 0.05 < need_depth:
-        lines.append(f"The hole is only {depth:.1f} mm long here: make it deeper or the boss taller.")
+        lines.append(_m("fastener.too_short", depth=round(depth, 1)))
     wall = hole_wall(mesh, f)
     need_wall = {"screw": s["d"], "insert": 2.0}.get(use, 0.0)
     walls = None
@@ -2529,26 +2538,22 @@ def fastener_plan(mesh: Mesh, f: dict, size: str, use: str, up, profile) -> dict
         if left < need_wall:
             lw = profile.line_width if profile is not None else 0.45
             walls = int(np.ceil(need_wall / lw))
-            lines.append(f"Only {max(left, 0):.1f} mm of plastic around it; aim for about {need_wall:g} mm. Add a boss "
-                         f"(offered below), or if the design can't change: print {walls} walls so it's solid plastic, "
-                         "not infill.")
+            lines.append(_m("fastener.thin_wall", left=round(max(left, 0), 1), need=need_wall, walls=walls))
     pocket = None
     if use == "nut_top":
         af, t = s["nut_af_mm"] + F["nut_clearance_mm"] + 0.1, s["nut_thickness_mm"] + 0.2
         pocket = {"kind": "top", "across_flats_mm": round(af, 2), "depth_mm": round(t, 2)}
-        lines.append(f"Nut pocket at the upper end: {af:.1f} mm across the flats, {t:.1f} mm deep (the nut is "
-                     f"{s['nut_af_mm']:g} × {s['nut_thickness_mm']:g} mm; printed pockets come out small).")
+        lines.append(_m("fastener.nut_top", flats=round(af, 1), depth=round(t, 1), nut_flats=s["nut_af_mm"], nut_thick=s["nut_thickness_mm"]))
     elif use == "nut_side":
         af, t = s["nut_af_mm"] + F["nut_slot_extra_mm"], s["nut_thickness_mm"] + F["nut_slot_extra_mm"]
         pocket = {"kind": "side", "across_flats_mm": round(af, 2), "depth_mm": round(t, 2)}
-        lines.append(f"Slot from the side for the nut: {af:.1f} mm wide, {t:.1f} mm high, from the outside to the "
-                     "middle of the hole. The nut slides in and lines up with the bolt.")
+        lines.append(_m("fastener.nut_side", width=round(af, 1), height=round(t, 1)))
     elif use == "bolt":
-        lines.append(f"Leave a flat face about Ø{s['washer_od_mm']:g} mm round the hole for the bolt head or washer.")
+        lines.append(_m("fastener.washer_face", d=s["washer_od_mm"]))
     return {"size": size, "use": use, "target_mm": round(target, 2), "modelled_mm": round(f["diameter"], 2),
             "depth_mm": round(depth, 2), "need_depth_mm": need_depth,
             "wall_mm": None if wall is None else round(wall, 2), "need_wall_mm": need_wall or None,
-            "walls": walls, "pocket": pocket, "explanation": " ".join(lines)}
+            "walls": walls, "pocket": pocket, "explanation": story(lines), "explanation_messages": lines}
 
 
 def _side_reach(geom, d: np.ndarray, far: float) -> float:
