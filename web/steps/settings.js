@@ -1478,6 +1478,7 @@ const CAL_TESTS = [
   { id: "fit", apiKind: "fit", steps: 4 },
   { id: "overhang", apiKind: "overhang", steps: 3 },
   { id: "bridge", apiKind: "bridge", steps: 3 },
+  { id: "support_gap", apiKind: "support_gap", steps: 3 },
   { id: "warping", apiKind: "warping", steps: 3 },
   { id: "layer_strength", apiKind: "layer_strength", steps: 3 },
   // Quality (T-572): the material's own temperature and ironing flow.
@@ -1491,6 +1492,7 @@ const CREEP_READINGS = [
 // The temperature tower's blocks against the material's usual temperature, bottom first (api.TEMP_TOWER_STEPS_C).
 const TEMP_TOWER_STEPS_C = [10, 5, 0, -5, -10, -15];
 const IRONING_TEST_PCT = [6, 9, 12, 15, 18]; // api.IRONING_TEST_PCT
+const SUPPORT_GAP_TEST_MM = [0.1, 0.15, 0.2, 0.25, 0.3]; // api.SUPPORT_GAP_TEST_MM
 const towerTemps = (mat) => TEMP_TOWER_STEPS_C.map((d) => Math.round((mat?.nozzle_temp_c ?? 220) + d));
 
 function testMeasuredInfo(testId, { matId, mat, spec, enc }) {
@@ -1524,6 +1526,10 @@ function testMeasuredInfo(testId, { matId, mat, spec, enc }) {
   }
   if (testId === "bridge") {
     if (spec?.max_bridge_mm != null) return { measured: true, summary: t("settings.cal.bridge.summary", { mm: mat.max_bridge_mm }) };
+    return { measured: false, summary: "" };
+  }
+  if (testId === "support_gap") {
+    if (spec?.support_gap_mm != null) return { measured: true, summary: t("settings.cal.support_gap.summary", { mm: spec.support_gap_mm }) };
     return { measured: false, summary: "" };
   }
   if (testId === "warping") {
@@ -1597,6 +1603,15 @@ function calDiagram(testId) {
       ["rect", { x: 132, y: 34, width: 14, height: 52, fill: "currentColor", opacity: 0.5 }],
       ["rect", { x: 14, y: 26, width: 132, height: 8, rx: 2, fill: "currentColor", opacity: 0.8 }],
       ["rect", { x: 14, y: 86, width: 172, height: 6, rx: 2, fill: "currentColor", opacity: 0.25 }],
+    ]);
+  }
+  if (testId === "support_gap") { // a table on its leg, supports under both wings, a thin gap above them
+    return makeSvg("0 0 200 100", [
+      ["rect", { x: 40, y: 30, width: 120, height: 12, rx: 2, fill: "currentColor", opacity: 0.8 }],
+      ["rect", { x: 86, y: 42, width: 28, height: 44, fill: "currentColor", opacity: 0.8 }],
+      ["rect", { x: 44, y: 47, width: 36, height: 39, fill: "currentColor", opacity: 0.3 }],
+      ["rect", { x: 120, y: 47, width: 36, height: 39, fill: "currentColor", opacity: 0.3 }],
+      ["rect", { x: 10, y: 86, width: 180, height: 6, rx: 2, fill: "currentColor", opacity: 0.25 }],
     ]);
   }
   if (testId === "fit") {
@@ -1686,6 +1701,8 @@ function openCalibrationTest(testId) {
     view.calDraft = { deg: spec?.max_overhang_deg ?? null };
   } else if (testId === "bridge") {
     view.calDraft = { mm: spec?.max_bridge_mm ?? null };
+  } else if (testId === "support_gap") {
+    view.calDraft = { mm: spec?.support_gap_mm ?? null };
   } else if (testId === "warping") {
     const oldLength = Math.round((spec?.warp_length_mm?.[enc] * 0.65) / 40) * 40;
     view.calDraft = { mm: spec?.bed_grip_calibration?.[enc]?.longest_flat_mm ?? (WARP_LENGTHS.includes(oldLength) ? oldLength : null) };
@@ -1721,7 +1738,8 @@ async function downloadCalibrationModel(testDef) {
   ctx?.services?.rerender?.();
   try {
     const part = await ctx.engine.call("calibration_part", { kind: testDef.apiKind, profile: { material: calContext().matId } });
-    // The ironing test comes as a 3MF: each step's ironing flow is set in it (OrcaSlicer, Bambu Studio, PrusaSlicer).
+    // The ironing and support gap tests come as a 3MF: each step's ironing flow, each table's support gap is set in it
+    // (OrcaSlicer, Bambu Studio, PrusaSlicer).
     const [bytes, name, mime] = part["3mf"] ? [part["3mf"], part.name_3mf, "model/3mf"] : [part.stl, part.name, "model/stl"];
     downloadBytes(new Uint8Array(bytes), name, mime);
     showToast({ message: t("settings.cal.downloaded", { name }), tone: "good" });
@@ -1801,6 +1819,20 @@ function renderCalibrationDetail() {
           h("span", { class: "cal-bridge-pillar" }),
           h("span", { class: "cal-bridge-span", style: { width: `${10 + o.value * 0.75}px` } }),
           h("span", { class: "cal-bridge-pillar" })),
+      })));
+  } else if (testDef.id === "support_gap") {
+    pickerBox.append(h("div", { class: "cal-picker-group" },
+      h("span", { class: "ui-label" }, t("settings.cal.support_gap.pick")),
+      visualRadioGroup({
+        label: t("settings.cal.support_gap.pick"),
+        value: view.calDraft.mm,
+        options: SUPPORT_GAP_TEST_MM.map((mm) => ({ value: mm, label: t("settings.active.mm", { v: mm }) })),
+        onChange: (val) => { view.calDraft.mm = Number(val); },
+        // The wing over its support, the gap between them drawn to scale (×40).
+        renderVisual: (o) => makeSvg("0 0 30 24", [
+          ["rect", { x: 2, y: 3, width: 26, height: 5, rx: 1, fill: "currentColor", opacity: 0.85 }],
+          ["rect", { x: 4, y: 8 + o.value * 40, width: 22, height: 14 - o.value * 40, fill: "currentColor", opacity: 0.3 }],
+        ]),
       })));
   } else if (testDef.id === "warping") {
     const grip = info.spec?.bed_grip_calibration?.[info.enc];
@@ -1976,6 +2008,9 @@ function renderCalibrationDetail() {
       } else if (testDef.id === "bridge") {
         if (view.calDraft.mm == null) return showToast({ message: t("settings.cal.pickFirst"), tone: "warn" });
         patch.max_bridge_mm = view.calDraft.mm;
+      } else if (testDef.id === "support_gap") {
+        if (view.calDraft.mm == null) return showToast({ message: t("settings.cal.pickFirst"), tone: "warn" });
+        patch.support_gap_mm = view.calDraft.mm;
       } else if (testDef.id === "warping") {
         if (view.calDraft.mm == null) return showToast({ message: t("settings.cal.pickFirst"), tone: "warn" });
         if (!engineReady) return showToast({ message: t("settings.cal.warping.needEngine"), tone: "warn" });
@@ -2047,6 +2082,7 @@ function renderCalibrationDetail() {
         fit: "fit_gap_mm",
         overhang: "max_overhang_deg",
         bridge: "max_bridge_mm",
+        support_gap: "support_gap_mm",
         warping: "warp_length_mm",
         layer_strength: "z_strength_factor",
         temp: "nozzle_temp_c",

@@ -131,6 +131,7 @@ MATERIAL_FIELDS = {
     # Quality calibration (T-572): the best block of the temperature tower and the best ironing flow (%).
     "nozzle_temp_c": (float, 150, 450),
     "ironing_flow_pct": (float, 2, 40),
+    "support_gap_mm": (float, 0.05, 0.6),  # support top gap that breaks off cleanly (the support gap test, T-170)
     "creep_readings": ("creep", 0.1, 25.0),  # [minutes since loading, drop from unloaded in mm]
 }
 ENCLOSURES = ("none", "passive", "heated")

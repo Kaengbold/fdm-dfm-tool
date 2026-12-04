@@ -9,7 +9,8 @@ and PrusaSlicer don't have them) and elephant-foot compensation (a smaller first
 per object in PrusaSlicer). A third, a 40 × 20 × 10 mm block at 10 % infill with a zone (modifier
 volume) at 100 % over one half, checks that each slicer fills the zone (T-150; the file layout
 differs per slicer, see export3mf.py). A 40 mm flat block checks ironing, brim ears (not PrusaSlicer:
-it has none) and the raft. Not measured (no clear trace in the G-code): precise outer wall, scarf seam,
+it has none) and the raft. The support gap test print (T-170) checks that each of its tables gets its own
+support gap. Not measured (no clear trace in the G-code): precise outer wall, scarf seam,
 "make overhangs printable".
 
 The advanced design checks (T-251) compare the G-code for a part with and without support boxes
@@ -530,6 +531,18 @@ def count_first_layer_parts(gcode: Path) -> int:
     return n
 
 
+def measure_support_gaps(gcode: Path) -> list[float]:
+    """The support gap test (T-170): per table (object, in the order sliced), how far below the 5 mm wing
+    underside its highest support line ends."""
+    tp = gc.parse(gcode.read_text(errors="replace"))
+    tops = {}
+    for i, name in enumerate(tp.objects):
+        sup = (tp.obj == i) & (tp.kind == gc.SUPPORT)
+        if sup.any():
+            tops[name] = round(5.0 - float(tp.p1[sup, 2].max()), 3)
+    return sorted(tops.values())
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keep", action="store_true")
@@ -646,6 +659,13 @@ def main():
         checks["cooling_tower"] = (*tower, tower[0] > tower[1] + 8)  # beside the thin pin up to 26 mm, gone above (Ø3 mm pin alone)
         lift = (flat["plain"]["wall_z"], flat["raft"]["wall_z"])
         checks["raft_layers"] = (*lift, None not in lift and lift[1] - lift[0] >= 0.5)  # three raft layers and the gap lift the part
+        # T-170: the support gap test, one object per gap; each table's support ends its own gap below it.
+        part = api.calibration_part("support_gap")
+        model = work / f"{name}_support_gap.3mf"
+        model.write_bytes(part["3mf"])
+        gaps = measure_support_gaps(slice_with(name, cfg, model, work / f"{name}_support_gap"))
+        checks["support_top_z_distance"] = (part["gaps"], gaps, len(gaps) == len(part["gaps"])
+                                            and all(abs(a - b) <= 0.011 for a, b in zip(gaps, part["gaps"])))
         for key, (va, vb, applied) in checks.items():
             ok &= applied
             print(f"{'PASS' if applied else 'FAIL'} {name} {key}: A={va} B={vb}")

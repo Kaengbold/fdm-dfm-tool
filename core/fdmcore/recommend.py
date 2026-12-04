@@ -312,6 +312,9 @@ def recommend_settings(profile: Profile, findings: list[dict], stats: dict | Non
         # Orca's threshold is measured from the horizontal; ours from vertical.
         put("support_threshold_angle", round(90 - mat["max_overhang_deg"]), "Support threshold",
             f"{mat['name']} handles overhangs up to about {mat['max_overhang_deg']}° from vertical", fixes=sup_fixes)
+        if mat.get("support_gap_mm") is not None and not profile.multi_material:  # a support filament may touch
+            put("support_top_z_distance", mat["support_gap_mm"], "Support gap",
+                "From your support gap test: the smallest gap whose support still breaks off cleanly", fixes=sup_fixes)
         if profile.multi_material:
             put("support_interface_pattern", "rectilinear_interlaced", "Support interface",
                 "Dense interface; print it in a material that doesn't bond to the part (e.g. PETG for PLA) for clean undersides",

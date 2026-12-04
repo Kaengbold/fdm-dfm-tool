@@ -75,6 +75,14 @@ def test_creep_calibration_tool_saves_the_print_and_instructions(tmp_path):
     assert result["creep_test"]["stress_mpa"] == 9.19
 
 
+def test_support_gap_test_saves_as_3mf(tmp_path):
+    import zipfile
+
+    out = m.calibration_part("support_gap", str(tmp_path / "gap.3mf"))
+    assert out["gaps"] == [0.1, 0.15, 0.2, 0.25, 0.3]
+    assert zipfile.ZipFile(tmp_path / "gap.3mf").read("Metadata/model_settings.config").count(b"support_top_z_distance") == 5
+
+
 def test_more_tools(tmp_path):
     m.load_part(str(SAMPLES / "l_bracket.stl"))
     up = [0.0, 0.0, 1.0]
