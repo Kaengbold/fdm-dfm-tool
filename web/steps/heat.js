@@ -13,7 +13,7 @@ import { t } from "../i18n.js";
 import { HeatView, heatColors } from "../viewport/heatview.js";
 import { optimizeArgs } from "./args.js";
 import { registerSimulation } from "./simulate.js";
-import { FADED_BELOW, WINDOW, byLayer, clock, decode, decodeReplay, explain, foundText, planText, problemLayers, series, snapAt, summary, tempAt, tempBand }
+import { FADED_BELOW, WINDOW, byLayer, clock, decode, decodeReplay, explain, foundText, planText, problemLayers, replayBand, series, snapAt, summary, tempAt }
   from "./heatlogic.js";
 
 const PLAY = "M8 5v14l11-7z";
@@ -129,15 +129,18 @@ function clearHeat(services) {
 }
 
 /** The replay's colours at the current layer limit: each bead by its spot's temperature when that layer was done
- * (T-588): dark blue set, green to yellow good to build on, orange to red too soft to build on. */
+ * (T-588): grey cooled (fine), green to yellow good to build on, orange to red too soft to build on; blue only where
+ * the verdict says too cold to bond (T-652, heatlogic.replayBand). */
 function paintReplay(hv) {
   const d = shown.decoded, rp = shown.replay, c = heatColors();
   const run = view.run === "after" ? 1 : 0, j = snapAt(rp, Number.isFinite(view.layer) ? view.layer : Infinity), tg = d.timeline.tg;
+  const win = d[view.run === "after" ? "after" : "before"].window;
   hv.colorPaths((_, s) => {
     const temp = s < 0 ? NaN : tempAt(rp, run, j, s);
     if (!Number.isFinite(temp)) return c.faded;
-    const { band, f } = tempBand(temp, tg, d.limit[s], rp.lo, rp.hi);
-    return band === "set" ? c.set.clone().lerp(c.cold, f) : band === "warm" ? c.ok.clone().lerp(c.warm, f) : c.warm.clone().lerp(c.hot, 0.5 + f / 2);
+    const { band, f } = replayBand(temp, tg, d.limit[s], rp.lo, rp.hi, win[s], d.importance[s]);
+    return band === "cooled" ? c.cooled.clone().lerp(c.set, 0.25 * (1 - f)) : band === "cold" ? c.cold
+      : band === "warm" ? c.ok.clone().lerp(c.warm, f) : c.warm.clone().lerp(c.hot, 0.5 + f / 2);
   }, true);
 }
 
@@ -149,7 +152,7 @@ function stopPlay() {
 // ---- the panel ----
 
 function legend(overlay) {
-  const items = overlay === "replay" ? [["set", "heat.legend.set"], ["ok", "heat.legend.warm"], ["hot", "heat.legend.soft"]]
+  const items = overlay === "replay" ? [["cooled", "heat.legend.cooled"], ["ok", "heat.legend.warm"], ["hot", "heat.legend.soft"], ["cold", "heat.legend.cold"]]
     : overlay === "importance" ? [["low", "heat.legend.low"], ["high", "heat.legend.high"]]
     : overlay === "lines" ? [["slower", "heat.legend.slower"], ["faster", "heat.legend.faster"], ["same", "heat.legend.same"], ["fan", "heat.legend.fan"]]
       : [["cold", "heat.legend.cold"], ["ok", "heat.legend.ok"], ["hot", "heat.legend.hot"], ["slow", "heat.legend.slow"], ["faded", "heat.legend.faded"]];
