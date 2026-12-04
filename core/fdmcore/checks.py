@@ -30,7 +30,7 @@ from .messages import summarize_finding
 from .profile import Profile, load_data
 from .progress import report
 from .recommend import goal_plan, shape_plan
-from .slicer import Layer, parts, section, slice_mesh
+from .slicer import Layer, _even_odd, _point_ids, directed_rings, parts, section, slice_mesh
 
 QUAD = 2  # buffer resolution; coarse is fine and much faster
 
@@ -150,7 +150,7 @@ def orient(mesh: Mesh, rotation: np.ndarray) -> Mesh:
     """Rotate into print orientation, centre on the bed origin, lowest point at z = 0."""
     t = mesh.triangles @ np.asarray(rotation).T
     lo, hi = t.reshape(-1, 3).min(axis=0), t.reshape(-1, 3).max(axis=0)
-    return Mesh(t - [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
+    return mesh.moved(t - [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
 
 
 def run_checks(mesh: Mesh, profile: Profile, max_layers: int = 160, sliced: dict | None = None,
@@ -1077,7 +1077,7 @@ def insert_pockets(mesh: Mesh, profile: Profile, T: dict | None = None) -> list[
 
     P = (T or load_data("thresholds"))["pauses"]
     t = mesh.triangles
-    labels = _components(t)
+    labels = mesh.connectivity("shells", lambda m: _components(m.triangles))
     n = int(labels.max()) + 1
     if n == 1:
         return []
@@ -1232,11 +1232,11 @@ def coarse_surfaces(mesh: Mesh, T: dict | None = None) -> list[dict]:
     strips that each turn a little from the next. Each: {"bbox", "strips", "turn_deg" (per strip, so about
     360 / turn strips per full circle), "width_mm", "error_mm" (how far a strip's middle sits inside the
     true curve), "area_mm2"}."""
-    from .regions import face_adjacency, weld
+    from .regions import edge_neighbours
 
     F = (T or load_data("thresholds"))["facets"]
     normals, areas = mesh.normals_and_areas()
-    adj = face_adjacency(weld(mesh))
+    adj = edge_neighbours(mesh)
     if not len(adj):
         return []
     cos = np.einsum("ij,ij->i", normals[adj[:, 0]], normals[adj[:, 1]])
@@ -1446,9 +1446,7 @@ def _side_relief_findings(mesh: Mesh, profile: Profile, T: dict) -> list[dict]:
         flat = np.stack([tris[sel] @ u, tris[sel][..., 2]], axis=-1)  # (along the face, height)
         planes = {}
         for o in np.unique(offset):
-            polys = shapely.polygons(flat[offset == o])
-            merged = shapely.union_all(shapely.make_valid(polys[shapely.area(polys) > 1e-9]), grid_size=1e-4)
-            planes[float(o)] = [p for p in parts(merged, 0.0) if p.area > 0.01]
+            planes[float(o)] = [p for p in parts(_merge_flat(flat[offset == o]), 0.0) if p.area > 0.01]
         offs = np.array(sorted(planes))
         for o1, pieces in planes.items():
             near = offs[(np.abs(offs - o1) > 1e-3) & (np.abs(offs - o1) <= R["side_max_offset_mm"])]
@@ -1647,6 +1645,40 @@ def shrink_line_findings(layers: list[Layer], profile: Profile, T: dict) -> list
     return out
 
 
+def _merge_flat(tri: np.ndarray):
+    """The area covered by the triangles (N, 3, 2) of one flat face. Fast path: the edges only one triangle uses,
+    chained into rings (CAD exports fill a flat face between round holes with long fans: a shapely union of
+    those took tens of seconds on big parts, T-004). It must come out valid with the triangles' own area;
+    anything else (overlaps, T-junctions, pinched corners) takes the shapely union as before."""
+    x, y = tri[..., 0], tri[..., 1]
+    doubled = (x[:, 1] - x[:, 0]) * (y[:, 2] - y[:, 0]) - (x[:, 2] - x[:, 0]) * (y[:, 1] - y[:, 0])
+    keep = np.abs(doubled) > 2e-9
+    tri, doubled = tri[keep], doubled[keep]
+    if not len(tri):
+        return Polygon()
+    tri = np.where((doubled < 0)[:, None, None], tri[:, ::-1], tri)  # all counter-clockwise: solid on the left
+    edges = np.stack([tri, np.roll(tri, -1, axis=1)], axis=2).reshape(-1, 2, 2)
+    ids = _point_ids(edges.reshape(-1, 2)).reshape(-1, 2)
+    m = np.int64(ids.max() + 1)
+    lo, hi = ids.min(axis=1), ids.max(axis=1)
+    _, inverse, count = np.unique(lo * m + hi, return_inverse=True, return_counts=True)
+    count = count[inverse.ravel()]
+    # Inside edges: two triangles, one each way round. A boundary edge has one.
+    forward = np.bincount(inverse.ravel(), ids[:, 0] < ids[:, 1])[inverse.ravel()]
+    merged = None
+    if count.max() <= 2 and np.all(forward[count == 2] == 1):
+        rings = directed_rings(edges[count == 1], ids[count == 1])
+        if rings is not None and len(rings):
+            merged = _even_odd(list(rings))
+            area = np.abs(doubled).sum() / 2
+            if not (merged.is_valid and abs(merged.area - area) <= 1e-9 * max(area, 1.0)):
+                merged = None
+    if merged is None:
+        polys = shapely.polygons(tri)
+        merged = shapely.union_all(shapely.make_valid(polys), grid_size=1e-4)
+    return merged
+
+
 def _relief_findings(mesh: Mesh, profile: Profile, T: dict) -> list[dict]:
     """Text and details raised from / sunk into an up-facing face by only a layer or two: a small flat
     patch a little above (raised) or below (engraved) a bigger flat face that surrounds it."""
@@ -1661,9 +1693,7 @@ def _relief_findings(mesh: Mesh, profile: Profile, T: dict) -> list[dict]:
     tris = mesh.triangles[up][..., :2]
     levels = {}
     for level in np.unique(z):
-        polys = shapely.polygons(tris[z == level])
-        merged = shapely.union_all(shapely.make_valid(polys[shapely.area(polys) > 1e-9]), grid_size=1e-4)
-        levels[float(level)] = [p for p in parts(merged, 0.0) if p.area > 0.01]
+        levels[float(level)] = [p for p in parts(_merge_flat(tris[z == level]), 0.0) if p.area > 0.01]
     found: dict[tuple, list] = {}
     zs = np.array(sorted(levels))
     for z1, pieces in levels.items():
