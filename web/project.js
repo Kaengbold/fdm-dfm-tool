@@ -62,7 +62,8 @@ export function stateToProject(state, { profile, up, loads, faces, settings, zon
     faces,
     settings,
     excluded_settings: [...new Set(state.exportOff ?? [])],
-    environment: { temp: env.temp ?? "indoors", temp_c: tempC, touches },
+    environment: { temp: env.temp ?? "indoors", temp_c: tempC, touches,
+      ...(env.picks && Object.keys(env.picks).length ? { picks: { ...env.picks } } : {}) },
     details,
     copies: Number.isInteger(state.copies) && state.copies > 1 ? state.copies : undefined,
     pauses: Array.isArray(state.pauses) && state.pauses.length ? state.pauses.map(Number).filter(Number.isFinite) : undefined,
@@ -81,7 +82,10 @@ export function projectToState(p, was = {}) {
     const tempC = p.environment.temp_c ?? p.environment.tempC ?? pr.use_temp_c ?? wasEnv.tempC;
     const tier = p.environment.temp ?? (Object.entries(TEMP_TIERS).find(([, v]) => v === tempC)?.[0] ?? "custom");
     const touches = Array.isArray(p.environment.touches) ? p.environment.touches.filter((x) => TOUCH_IDS.includes(x)) : [];
-    environment = { ...wasEnv, temp: tier, tempC, touches };
+    const raw = p.environment.picks;
+    const picks = raw && typeof raw === "object" ? Object.fromEntries(Object.entries(raw).filter(([, v]) => typeof v === "boolean")) : {};
+    environment = { ...wasEnv, temp: tier, tempC, touches, picks };
+    if (!Object.keys(picks).length) delete environment.picks; // older projects: the suggestion, as before
   } else if (pr.use_temp_c != null) {
     environment = { ...wasEnv, temp: "custom", tempC: pr.use_temp_c, touches: [] };
   }

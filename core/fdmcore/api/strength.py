@@ -244,7 +244,7 @@ def optimize(goal: str = "balanced", loads: list[dict] | None = None, depth: str
     ``profile``: printer, nozzle, use_temp_c, constant_load and repeated_load (fillet advice only).
     Lock a material with ``constraints``. ``owned``: materials on the user's shelf. ``materials`` / ``nozzles``: the only ones
     to consider (nozzles = the ticked sizes). ``environment``: {"temp_c", "touches": [water, food, outdoors,
-    abrasion, oil_fuel, solvent, skin]}. ``constraints`` ("Your choices", hard limits): material, nozzle,
+    abrasion, oil_fuel, solvent, skin], "sun": in the sun (UV counts), "keep": materials chosen although they don't fit}. ``constraints`` ("Your choices", hard limits): material, nozzle,
     layer_height, walls, top, bottom, infill, up. ``change``: slicer / design / both. ``faces`` as in orientations
     (``{"clean": "visible"}``: the guessed faces people see, the Quality goal's default): orientations that put
     support on them rank lower. ``budget_s``: a time budget in seconds; when it runs out the search stops and picks from
