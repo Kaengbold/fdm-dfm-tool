@@ -127,6 +127,8 @@ for (const file of files) {
     const hand = [
       ["hand_edge", { point: [0, 2.3, 10.8], up, size: 2, shape: "round" }],
       ["hand_gaps", { points: [[0, 15, 10.5]], up, normals: [[0, 0, 1]] }],
+      ["hand_gaps", { points: [[0, 15, 10.5]], up, normals: [[0, 0, 1]], size: 0.2 }],
+      ["hand_gaps", { points: [[-5, 10, 10.5], [5, 25, 10.5]], up, normals: [[0, 0, 1], [0, 0, 1]], row: true, size: 0.2, shape: "slots" }],
       ["hand_text", { point: [0, -2, 30], up, text: "AB 8", mode: "engrave", height: 8 }],
       ["hand_ledge", { point: [0, 15, 5.5], up, angle: 45 }],
       ["hand_hole", { point: [0, 20, 10.5], up, size: "M3", kind: "nut" }],

@@ -1121,13 +1121,15 @@ def round_edge(point: list[float], output_path: str, up: list[float], size: floa
 
 @server.tool()
 def add_strength_gaps(points: list[list[float]], output_path: str, up: list[float], normals: list[list[float]] | None = None,
-                      row: bool = False, printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
-    """The app's Tools mode Strength gaps: thin hidden pin holes inside the part at ``points`` (spots on its surface,
-    part coordinates; ``normals`` their faces' outward normals, e.g. from list_faces), or with ``row`` every few mm
-    from the first point to the second. The slicer prints walls round each hole, so the part gets solid ribs there
-    (stronger without changing its outside). Spots where the part is too thin come back in ``refused``. Saved as STL
-    at ``output_path`` and loaded as the part."""
-    edit = api.hand_gaps(points, up, normals, _profile(printer, material, nozzle), row)
+                      row: bool = False, size: float = 0.6, shape: str = "pins",
+                      printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Strength gaps: thin hidden pin holes (``shape`` "pins") or wall-like slits (``shape``
+    "slots") of width ``size`` mm (0.6 mm default, or 0.2 mm for Slant 3D's fused-wall gaps) inside the part at
+    ``points`` (spots on its surface, part coordinates; ``normals`` their faces' outward normals, e.g. from list_faces),
+    or with ``row`` / "slots" along the line from the first point to the second. The slicer prints walls round each gap,
+    so the part gets solid ribs there (stronger without changing its outside). Spots where the part is too thin come
+    back in ``refused``. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_gaps(points, up, normals, _profile(printer, material, nozzle), row, size, shape)
     return {"made": edit["title"], "description": edit["description"], "refused": edit.get("refused", []),
             **_save_and_load_edits(api._require().mesh, [edit], output_path)}
 

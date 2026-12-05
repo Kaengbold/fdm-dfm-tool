@@ -80,25 +80,48 @@ edgeTool.onPick = (hit, store, services) => {
 
 // ---------- Strength gaps ----------
 
-const gapState = { row: false, points: [], edit: null, error: null, busy: false };
+const gapState = { row: false, shape: "pins", size: 0.6, points: [], edit: null, error: null, busy: false };
+const gapsRow = () => gapState.shape === "slots" || gapState.row;
+const gapsReady = () => (gapsRow() ? gapState.points.length === 2 : gapState.points.length > 0);
 export const gapTool = makeTool("gaps", gapState,
-  (s, services) => call(services, "hand_gaps", { points: gapState.points, up: TOOLS_UP, profile: toolsProfile(s), row: gapState.row }),
+  (s, services) => call(services, "hand_gaps", { points: gapState.points, up: TOOLS_UP, profile: toolsProfile(s),
+    row: gapsRow(), size: gapState.size, shape: gapState.shape }),
   (tool, { body, store, services }) => {
     const st = tool.state;
+    const isRow = gapsRow();
+    const againOrClear = () => {
+      if (gapsReady()) tool.ask(store, services);
+      else { st.edit = null; st.error = null; services.rerender(); }
+    };
     body.append(h("p", { class: "ui-hint" }, t("hand.gaps.how")),
-      SegmentedControl({ label: t("hand.gaps.mode"), size: "small", value: st.row ? "row" : "spots", options: ["spots", "row"].map((v) => ({ value: v, label: t(`hand.gaps.${v}`) })),
+      SegmentedControl({ label: t("hand.gaps.shape"), size: "small", value: st.shape,
+        options: ["pins", "slots"].map((v) => ({ value: v, label: t(`hand.gaps.${v}`) })),
+        onChange: (v) => {
+          st.shape = v;
+          if (v === "slots" && st.points.length !== 2) st.points = [];
+          againOrClear();
+        } }),
+      SegmentedControl({ label: t("hand.gaps.size"), size: "small", value: String(st.size),
+        options: [{ value: "0.6", label: t("hand.gaps.size06") }, { value: "0.2", label: t("hand.gaps.size02") }],
+        onChange: (v) => { st.size = Number(v); againOrClear(); } }),
+      h("p", { class: "ui-hint" }, t(st.size <= 0.3 ? "hand.gaps.size02.line" : "hand.gaps.size06.line")));
+    if (st.shape === "pins") {
+      body.append(SegmentedControl({ label: t("hand.gaps.mode"), size: "small", value: st.row ? "row" : "spots",
+        options: ["spots", "row"].map((v) => ({ value: v, label: t(`hand.gaps.${v}`) })),
         onChange: (v) => { st.row = v === "row"; st.points = []; st.edit = null; st.error = null; services.rerender(); } }));
-    const pick = st.row ? t(st.points.length ? "hand.gaps.pickEnd" : "hand.gaps.pickStart") : t("hand.gaps.pickSpot");
-    status(tool, body, store, services, st.edit && !st.row ? t("hand.gaps.more") : st.edit ? null : pick);
+    }
+    const pick = isRow ? t(st.points.length ? "hand.gaps.pickEnd" : "hand.gaps.pickStart") : t("hand.gaps.pickSpot");
+    status(tool, body, store, services, st.edit && !isRow ? t("hand.gaps.more") : st.edit ? null : pick);
     if (st.edit?.refused?.length) body.append(h("p", { class: "is-warn" }, t("hand.gaps.left", { count: st.edit.refused.length, reason: st.edit.refused[0].reason })));
     if (st.points.length) body.append(Button({ label: t("hand.gaps.clear"), size: "small", variant: "ghost", onClick: () => { tool.reset(); services.rerender(); } }));
   });
 gapTool.fresh = () => ({ points: [] });
 gapTool.onPick = (hit, store, services) => {
   const st = gapState;
-  if (st.row && st.points.length >= 2) st.points = [];
+  const isRow = gapsRow();
+  if (isRow && st.points.length >= 2) st.points = [];
   st.points = [...st.points, hit.point];
-  if (st.row && st.points.length < 2) { services.rerender(); return; }
+  if (isRow && st.points.length < 2) { services.rerender(); return; }
   gapTool.ask(store, services);
 };
 

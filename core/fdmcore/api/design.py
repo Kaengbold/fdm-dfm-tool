@@ -106,24 +106,36 @@ def hand_edge(point, up, size: float = 1.0, shape: str = "round", profile: dict 
     return _hand(edit)
 
 
-def hand_gaps(points, up, normals=None, profile: dict | None = None, row: bool = False) -> dict:
-    """The Tools mode's Strength gaps (T-662): hidden upright pin holes inside the part at the clicked ``points``
-    (part coordinates, ``normals`` their faces' outward normals), or, with ``row``, every few millimetres from the
-    first point to the second. The slicer prints walls round each, so the part gets solid ribs there. One design edit
-    (cuts, exact cylinders for STEP); spots where the part is too thin come back in ``refused``."""
-    from ..handedits import gap_pins, row_points
+def hand_gaps(points, up, normals=None, profile: dict | None = None, row: bool = False,
+              size: float = 0.6, shape: str = "pins") -> dict:
+    """The Tools mode's Strength gaps (T-662, T-673): hidden upright pin holes (``shape`` "pins", default) or thin
+    wall-like slits (``shape`` "slots") of width ``size`` (0.6 mm default, or 0.2 mm for Slant 3D's fused-wall gaps)
+    inside the part at the clicked ``points`` (part coordinates, ``normals`` their faces' outward normals), or, with
+    ``row`` / "slots", along the line from the first point to the second. The slicer prints walls round each, so the
+    part gets solid ribs there. One design edit (cuts, exact cylinders or prisms for STEP); spots where the part is too
+    thin come back in ``refused``."""
+    from ..handedits import GAP_SHAPES, gap_pins, gap_slots, row_points
 
+    if shape not in GAP_SHAPES:
+        raise ValueError(f"shape must be one of {GAP_SHAPES}")
     s = _S._require()
     p = Profile.from_dict(profile)
     pts = [[float(v) for v in q] for q in points]
+    sz = float(size)
+    if shape == "slots":
+        if len(pts) != 2:
+            raise ValueError("A slot needs two spots")
+        edit = gap_slots(s.mesh, up, pts[0], pts[1], normals, size=sz,
+                         edit_id=_hand_id("gaps", [[round(v, 2) for v in q] for q in pts], round(sz, 2), shape))
+        return _hand(edit)
     if row:
         if len(pts) != 2:
             raise ValueError("A row needs two spots")
         n = normals[0] if normals else None
         pts = row_points(pts[0], pts[1])
         normals = [n] * len(pts)
-    edit = gap_pins(s.mesh, up, pts, normals, p.line_width,
-                    edit_id=_hand_id("gaps", [[round(v, 2) for v in q] for q in pts]))
+    edit = gap_pins(s.mesh, up, pts, normals, p.line_width, size=sz,
+                    edit_id=_hand_id("gaps", [[round(v, 2) for v in q] for q in pts], round(sz, 2), shape))
     return _hand(edit)
 
 

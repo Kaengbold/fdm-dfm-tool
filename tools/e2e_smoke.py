@@ -1567,6 +1567,20 @@ def check_new_ui_workshop(browser, site: str) -> str:
         gap_title = page.locator("[data-role=hand-preview] b").inner_text()
         assert gap_title == "1 hidden strength gap", gap_title
         page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        # Small 0.2 mm pin and a 0.2 mm hidden strength slot along a row (T-673).
+        page.get_by_role("radio", name="0.2 mm (Slant 3D)").click()
+        page.evaluate(pick, [(lo[0] + hi[0]) / 2 + 18, (lo[1] + hi[1]) / 2 + 8, lo[2] + 5])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        gap02_title = page.locator("[data-role=hand-preview] b").inner_text()
+        assert gap02_title == "1 hidden strength gap (0.2 mm)", gap02_title
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("radio", name="Slot along a row").click()
+        page.evaluate(pick, [(lo[0] + hi[0]) / 2 - 15, (lo[1] + hi[1]) / 2 - 8, lo[2] + 5])
+        page.evaluate(pick, [(lo[0] + hi[0]) / 2 + 20, (lo[1] + hi[1]) / 2 - 8, lo[2] + 5])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        slot_title = page.locator("[data-role=hand-preview] b").inner_text()
+        assert slot_title == "1 hidden strength slot (0.2 mm)", slot_title
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
         # Text (T-663): "V2" engraved upright on the wall's outside.
         page.get_by_role("button", name="All tools").click()
         page.locator("[data-tool=text]").click()
@@ -1578,13 +1592,13 @@ def check_new_ui_workshop(browser, site: str) -> str:
         assert text_title == 'Engrave "V2"' and page.locator("[data-role=hand-warning]").count() == 0, text_title
         page.screenshot(path=str(OUT / "workshop_text_1280x720.png"))
         page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
-        assert page.evaluate("() => fdmUI.store.get().pending.filter((p) => p.id.startsWith('hand:')).length") == 3
+        assert page.evaluate("() => fdmUI.store.get().pending.filter((p) => p.id.startsWith('hand:')).length") == 5
         page.get_by_role("button", name="All tools").click()
         vol2 = page.evaluate("() => fdmUI.store.get().part.volume")
         page.locator("[data-role=shop-batch]").get_by_role("button", name="Apply changes").click()
-        page.wait_for_function("() => fdmUI.store.get().design.length === 4", timeout=300_000)
+        page.wait_for_function("() => fdmUI.store.get().design.length === 6", timeout=300_000)
         vol3 = page.evaluate("() => fdmUI.store.get().part.volume")
-        assert vol3 < vol2 - 20, (vol2, vol3)  # a 1 mm chamfer along 30 mm takes ~15 mm³, the pin and the letters more
+        assert vol3 < vol2 - 40, (vol2, vol3)  # chamfer ~15 mm³, 0.2 mm slot ~21 mm³, pins + letters more
         with page.expect_download(timeout=120_000) as dl:
             page.get_by_role("button", name="Download STL").click()
         stl = open(dl.value.path(), "rb").read()
@@ -1598,7 +1612,8 @@ def check_new_ui_workshop(browser, site: str) -> str:
         page.screenshot(path=str(OUT / "workshop_1280x720.png"))
         assert not errors, errors
         return (f"STEP part on Tools; snug Ø6 fit applied (volume {vol0:.0f} → {vol1:.0f} mm³); round applied and undone; "
-                f"{edge_title} + {gap_title} + {text_title} ({vol2:.0f} → {vol3:.0f} mm³); STL {len(stl) // 1024} kB, STEP {len(step) // 1024} kB, every change exact")
+                f"{edge_title} + {gap_title} + {gap02_title} + {slot_title} + {text_title} ({vol2:.0f} → {vol3:.0f} mm³); "
+                f"STL {len(stl) // 1024} kB, STEP {len(step) // 1024} kB, every change exact")
     finally:
         page.close()
 
