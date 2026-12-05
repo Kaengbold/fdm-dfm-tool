@@ -57,3 +57,35 @@ def test_another_setup_or_part_checks_again_and_edits_to_a_result_dont_leak(monk
     _load_bar()
     api.check([0, 0, 1], ABS)
     assert len(calls) == 4
+
+
+def test_design_after_the_check_reuses_its_checks_and_slicing(monkeypatch):
+    """Problems runs the check, then the design suggestions: the second slicing and run_checks were ~30 s natively on
+    a 400k-face part (T-004). Same edits as design on its own."""
+    from fdmcore import slicer
+
+    _load_bar()
+    alone = api.design([0, 0, 1], ABS)
+    _load_bar()
+    calls = _counting(monkeypatch)
+    sliced = []
+    real = slicer._slice
+    monkeypatch.setattr(slicer, "_slice", lambda *a: sliced.append(a[2]) or real(*a))
+    api.check([0, 0, 1], ABS)
+    assert len(calls) == 1 and sorted(sliced) == [40, 160]  # the checks' layers, the support estimate's
+    after = api.design([0, 0, 1], ABS)
+    assert len(calls) == 1 and sorted(sliced) == [2, 40, 160]  # only the foot chamfer's first two layers are new
+    assert after == alone
+
+
+def test_kept_slicings_are_the_same_layers_and_lazy_ones_match():
+    from fdmcore import slicer
+
+    tris = extrude(box(0, 0, 30, 20).difference(box(10, 5, 20, 15)), 0, 6.0)
+    mesh = Mesh(tris)
+    first = slicer.slice_mesh(mesh, 0.2, 40)
+    again = slicer.slice_mesh(mesh.moved(tris.copy()), 0.2, 40)  # a turned copy with the same triangles
+    assert again == first and again is not first
+    lazy = slicer.LazyLayers(tris, 0.2, 40)
+    assert len(lazy) == len(first) and lazy[-1] == first[-1] and list(lazy) == first
+    assert slicer.slice_mesh(mesh, 0.2, 20) != first  # other settings slice again

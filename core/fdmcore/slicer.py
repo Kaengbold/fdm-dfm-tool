@@ -8,6 +8,7 @@ its lowest point at z = 0.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 
 import numpy as np
@@ -28,12 +29,16 @@ _Z_JITTER = 1.37e-4
 SIMPLIFY_MM = 0.025
 
 
-@dataclass
+@dataclass(frozen=True)  # slice_mesh hands the same layers to several callers
 class Layer:
     index: int  # index within the analysed layers
     z: float  # slice height (mm)
     dz: float  # distance to the previous analysed layer (first layer: its own height)
     geom: BaseGeometry  # solid cross-section (Polygon / MultiPolygon / empty)
+
+
+# Slicings kept per loaded part (each a list of shapely layers; a few MB on huge parts).
+SLICES_KEPT = 4
 
 
 def slice_mesh(mesh: Mesh, layer_height: float, max_layers: int = 160) -> list[Layer]:
@@ -42,37 +47,75 @@ def slice_mesh(mesh: Mesh, layer_height: float, max_layers: int = 160) -> list[L
     The first slice is always the middle of the first printed layer. When the part
     has more layers than ``max_layers``, the rest are sampled evenly; ``dz`` then
     spans several real layers.
+
+    The check and the design suggestions each turn the loaded part and slice it the same way: on a 400k-face
+    part that is ~15 s natively per slicing. The last few slicings are kept with the part (``Mesh.connectivity``,
+    shared by its turned copies), keyed by the exact triangles, so a second identical slicing is free.
     """
-    tris = mesh.triangles
-    height = float(tris[..., 2].max())
-    first = layer_height / 2
-    n = max(1, min(int(np.ceil(height / layer_height)), max_layers))
-    zs = np.linspace(first, max(first, height - layer_height / 2), n) + _Z_JITTER
-    zmin, zmax = tris[..., 2].min(axis=1), tris[..., 2].max(axis=1)
-    layers = []
-    for i, z in enumerate(zs):
-        dz = layer_height if i == 0 else float(z - zs[i - 1])
-        geom = section(tris[(zmin < z) & (zmax > z)], float(z))
-        layers.append(Layer(i, float(z), dz, geom))
-    return layers
+    tris = np.ascontiguousarray(mesh.triangles)
+    kept = mesh.connectivity("slices", lambda _: {})
+    key = (hashlib.blake2b(memoryview(tris).cast("B"), digest_size=16).digest(), tris.shape, float(layer_height), int(max_layers))
+    if key in kept:
+        kept[key] = kept.pop(key)  # most recently used last
+        return list(kept[key])
+    layers = _slice(tris, layer_height, max_layers)
+    kept[key] = layers
+    while len(kept) > SLICES_KEPT:
+        kept.pop(next(iter(kept)))
+    return list(layers)
+
+
+def _slice(tris: np.ndarray, layer_height: float, max_layers: int) -> list[Layer]:
+    return list(LazyLayers(tris, layer_height, max_layers))
+
+
+class LazyLayers:
+    """slice_mesh's layers, each sectioned when first read: for callers that walk up from the bed and stop early
+    (``_corner_height`` reads a corner's layers only up to where the corner ends). Same heights and outlines."""
+
+    def __init__(self, tris: np.ndarray, layer_height: float, max_layers: int = 160):
+        height = float(tris[..., 2].max())
+        first = layer_height / 2
+        n = max(1, min(int(np.ceil(height / layer_height)), max_layers))
+        self._zs = np.linspace(first, max(first, height - layer_height / 2), n) + _Z_JITTER
+        self._tris, self._lh = tris, layer_height
+        self._zmin, self._zmax = tris[..., 2].min(axis=1), tris[..., 2].max(axis=1)
+        self._done: dict[int, Layer] = {}
+
+    def __len__(self) -> int:
+        return len(self._zs)
+
+    def __getitem__(self, i: int) -> Layer:
+        if not -len(self) <= i < len(self):
+            raise IndexError(i)
+        i %= len(self)
+        if i not in self._done:
+            z = self._zs[i]
+            dz = self._lh if i == 0 else float(z - self._zs[i - 1])
+            self._done[i] = Layer(i, float(z), dz, section(self._tris[(self._zmin < z) & (self._zmax > z)], float(z)))
+        return self._done[i]
+
+    def __iter__(self):
+        return (self[i] for i in range(len(self)))
 
 
 def section(tris: np.ndarray, z: float) -> BaseGeometry:
     """Solid cross-section of a closed triangle soup at height z (even-odd fill)."""
     if len(tris) == 0:
         return Polygon()
-    a = tris
-    b = tris[:, [1, 2, 0]]
-    da, db = a[..., 2] - z, b[..., 2] - z
+    za = tris[..., 2]
+    da, db = za - z, za[:, [1, 2, 0]] - z  # edge k runs from corner k to corner k + 1
     crossing = da * db < 0  # (N, 3) edges that cross the plane
+    ok = crossing.sum(axis=1) == 2
+    # Only the crossing edges of triangles cut in two (huge parts: most edges of a layer's triangles don't cross).
+    row, k = np.nonzero(crossing & ok[:, None])  # by triangle, then edge: each triangle's segment stays together
+    a, b = tris[row, k], tris[row, (k + 1) % 3]
     # Order each edge low->high so the shared edge of two neighbouring triangles
     # yields bit-identical points; that keeps the segment loops connected.
-    swap = (da > db)[..., None]
+    swap = (da[row, k] > db[row, k])[:, None]
     lo, hi = np.where(swap, b, a), np.where(swap, a, b)
-    t = (z - lo[..., 2]) / (hi[..., 2] - lo[..., 2] + (~crossing))
-    pts = lo[..., :2] + t[..., None] * (hi[..., :2] - lo[..., :2])
-    ok = crossing.sum(axis=1) == 2
-    segs = pts[ok][crossing[ok]].reshape(-1, 2, 2)
+    t = (z - lo[:, 2]) / (hi[:, 2] - lo[:, 2])
+    segs = (lo[:, :2] + t[:, None] * (hi[:, :2] - lo[:, :2])).reshape(-1, 2, 2)
     t = tris[ok]
     normals = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])[:, :2]
     return _segments_to_solid(segs, normals)

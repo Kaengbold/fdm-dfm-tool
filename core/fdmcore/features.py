@@ -1324,9 +1324,10 @@ def _corner_chamfers(oriented: Mesh, to_part, profile, size: float = 3.0,
     from shapely.geometry.polygon import orient as orient_poly
 
     from .checks import _rect_sides, _sharp_corners
-    from .slicer import parts
+    from .slicer import LazyLayers, parts
 
-    layers = slice_mesh(oriented, profile.layer_height, max_layers=60)
+    # Only the first layer, and each kept corner's layers up to its top, are ever read.
+    layers = LazyLayers(np.ascontiguousarray(oriented.triangles), profile.layer_height, max_layers=60)
     first = layers[0].geom
     if first.is_empty:
         return []
