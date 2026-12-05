@@ -459,3 +459,89 @@ def test_magnet_pockets_on_sample_and_refusals():
         api.hand_magnet([0, 6.5, 10], UP, 6.0, 2.0, "slot")
     with pytest.raises(ValueError, match="surface"):
         api.hand_magnet([0, 0, 20], UP, 6.0, 2.0, "open")
+
+
+# ---------------------------------------------------------------- T-676 snap-fit clip
+
+
+def test_snap_clip_and_catch_volumes_orientation_and_pla_warning():
+    """Cantilever snap-fit clip and matching catch on a 40 × 20 × 10 mm block: arm lies flat along the bed (layers
+    run along its length), analytic volumes match, thin wall gets a through-window, PLA warns while PETG does not."""
+    from shapely.geometry import Point
+    from fdmcore.handshapes import CLIP_CLEARANCE_MM, CLIP_CREST_MM, CLIP_LEAD_RATIO
+    from fdmcore.slicer import section
+
+    part = _boxes(((-20, -10, 0), (20, 10, 10)))
+    L, th, w, hk = 12.0, 1.5, 6.0, 1.0
+    r_root = 0.5 * th
+    lead = CLIP_LEAD_RATIO * hk
+    # Analytic area outside the wall: beam + hook trapezoid + two quarter-circle root rounds.
+    area_clip = L * th + hk * (CLIP_CREST_MM + lead / 2) + 2 * (r_root ** 2) * (1.0 - np.pi / 4)
+
+    # PETG: no PLA brittleness warning; flush on bed (z = 0..6); arm sticks out along +X (horizontal).
+    clip_petg = api.hand_clip([20, 0, 3], UP, "clip", L, th, w, hk, profile={"material": "petg"})
+    assert clip_petg["title"] == "Snap-fit clip (12 × 6 mm)" and clip_petg["op"] == "add"
+    assert clip_petg["warnings"] == []
+    assert [s["kind"] for s in clip_petg["intent"]["shapes"]] == ["prism"]
+    assert abs(float(np.dot(clip_petg["arm_dir"], UP))) < 1e-6
+    assert clip_petg["root_radius_mm"] >= 0.5 * th - 1e-6
+    assert clip_petg["z_lo_mm"] == pytest.approx(0.0) and clip_petg["z_hi_mm"] == pytest.approx(w)
+    out_clip = _applied(part, clip_petg)
+    assert out_clip.volume() - part.volume() == pytest.approx(area_clip * w, rel=0.02)
+    lo, hi = out_clip.bounds()
+    assert hi[0] == pytest.approx(20.0 + L, abs=1e-3) and lo[2] == pytest.approx(0.0, abs=1e-3)
+    # Layers run along the arm: horizontal sections at z = 1 and z = 5 both contain beam + hook; z = 7 has no clip.
+    for z in (1.0, 5.0):
+        s = section(out_clip.triangles, z)
+        assert s.covers(Point(20.0 + L - 0.5, 0.0))
+        assert s.covers(Point(20.0 + L - lead - CLIP_CREST_MM / 2, th / 2 + hk - 0.1))
+    assert not section(out_clip.triangles, 7.0).covers(Point(21.0, 0.0))
+
+    # PLA (default) warns about brittleness.
+    clip_pla = api.hand_clip([20, 0, 3], UP, "clip", L, th, w, hk)
+    assert any("brittle" in msg for msg in clip_pla["warnings"])
+
+    # Clip placed high above the bed warns that its underside will need support.
+    clip_high = api.hand_clip([20, 0, 7], UP, "clip", L, th, w, hk, profile={"material": "petg"})
+    assert any("above the bed" in msg for msg in clip_high["warnings"])
+
+    # Matching catch on a thick wall: blind notch with 0.5 mm clearance all round the hook.
+    catch = api.hand_clip([-20, 0, 3], UP, "catch", L, th, w, hk, profile={"material": "petg"})
+    assert catch["op"] == "cut" and catch["through"] is False and catch["warnings"] == []
+    assert [s["kind"] for s in catch["intent"]["shapes"]] == ["prism"]
+    catch_len = CLIP_CREST_MM + lead + 2 * CLIP_CLEARANCE_MM
+    catch_w = w + 2 * CLIP_CLEARANCE_MM
+    catch_d = hk + CLIP_CLEARANCE_MM
+    out_catch = _applied(part, catch)
+    assert part.volume() - out_catch.volume() == pytest.approx(catch_len * catch_w * catch_d, rel=0.01)
+
+    # Matching catch on a thin 2 mm wall cuts a clean through-window.
+    thin = _boxes(((-1, -15, 0), (1, 15, 15)))
+    win = api.hand_clip([1, 0, 7], UP, "catch", L, th, w, hk, profile={"material": "petg"})
+    assert win["through"] is True
+    out_win = _applied(thin, win)
+    assert thin.volume() - out_win.volume() == pytest.approx(catch_len * catch_w * 2.0, rel=0.01)
+
+
+def test_snap_clip_on_sample_tilted_up_and_refusals():
+    """Clip on the L-bracket sample, tilted build direction keeps arm horizontal, horizontal faces & short arms refuse."""
+    part = _load("l_bracket")
+    clip = api.hand_clip([-30, 0, 3], UP, "clip", 12.0, 1.5, 6.0, 1.0, profile={"material": "petg"})
+    assert _applied(part, clip).volume() > part.volume() + 110
+    catch = api.hand_clip([-30, 0, 16], UP, "catch", 12.0, 1.5, 6.0, 1.0, profile={"material": "petg"})
+    assert _applied(part, catch).volume() < part.volume() - 35
+
+    # Horizontal faces (top / bottom) are refused in both standard and rotated build directions.
+    _boxes(((-20, -10, 0), (20, 10, 10)))
+    with pytest.raises(ValueError, match="side face"):
+        api.hand_clip([0, 0, 10], UP, "clip")
+    with pytest.raises(ValueError, match="side face"):
+        api.hand_clip([0, 0, 0], UP, "catch")
+    # Build direction along +Y: face x = 20 is a side face (arm along +X, perpendicular to +Y); face y = 10 is refused.
+    tilted = api.hand_clip([20, 0, 5], [0, 1, 0], "clip", 12.0, 1.5, 6.0, 1.0, profile={"material": "petg"})
+    assert abs(float(np.dot(tilted["arm_dir"], [0, 1, 0]))) < 1e-6
+    with pytest.raises(ValueError, match="side face"):
+        api.hand_clip([0, 10, 5], [0, 1, 0], "clip")
+    # Too short an arm for a thick root and tall hook is refused with a plain reason.
+    with pytest.raises(ValueError, match="too short"):
+        api.hand_clip([20, 0, 3], UP, "clip", length=5.0, thickness=4.0, width=6.0, hook=2.5)

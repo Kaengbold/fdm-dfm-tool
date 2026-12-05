@@ -299,14 +299,40 @@ def strength_cut(mesh: Mesh, cases, profile, shells) -> dict | None:
     return {**best, "whole_safety": whole}
 
 
+def _plane_rotation(k: int, angle_deg: float) -> np.ndarray:
+    """Right-handed rotation ``R`` (det +1) turning a plane angled ``angle_deg`` from axis ``k``
+    into an axis-aligned plane across ``k``: ``(p @ R.T)[k] == n · p`` where ``n = R[k]`` is the plane normal."""
+    r = np.eye(3)
+    if abs(angle_deg) < 1e-9:
+        return r
+    rad = np.radians(float(angle_deg))
+    c, s = float(np.cos(rad)), float(np.sin(rad))
+    i1 = (k + 1) % 3
+    r[k, k], r[k, i1] = c, s
+    r[i1, k], r[i1, i1] = -s, c
+    return r
+
+
+def _axis_index(axis) -> int:
+    """Accept 0/1/2 or 'x'/'y'/'z' for a cut axis."""
+    if isinstance(axis, str):
+        s = axis.strip().lower()
+        if s in ("x", "y", "z"):
+            return "xyz".index(s)
+    elif isinstance(axis, (int, np.integer)) and not isinstance(axis, bool) and int(axis) in (0, 1, 2):
+        return int(axis)
+    raise ValueError('axis must be 0, 1, 2 (or "x", "y", "z")')
+
+
 def split_plan(mesh: Mesh, bed, weak_spot=None, fit_gap_mm: float | None = None, joint: str = "pins",
-               force: tuple[int, list[float]] | None = None) -> dict:
+               force: tuple[int, list[float]] | None = None, check_bed: bool = True) -> dict:
     """Where to cut and what each piece is. ``bed`` [x, y, z] mm; ``weak_spot`` (part coordinates)
     keeps cuts away from where the part is weakest; ``joint`` "pins" or "dovetail" (pins where a cut
     face has no room for one). Returns axis, cut positions, ``joint``, each piece's edits, size and print
     ``rotation`` (part → printer, as checks.orient), the pin (STL, count, sizes) and a plain explanation;
     raises if the part already fits or no flat cut across its axes makes the pieces fit. ``force`` (axis, cut
-    positions): cut there instead (a part that fits, cut for another reason; see support_cut)."""
+    positions): cut there instead (a part that fits, cut for another reason; see support_cut and placed_split).
+    ``check_bed``: when False (a hand-placed cut), a dovetail is kept even if the piece is longer than the bed."""
     pts = mesh.triangles.reshape(-1, 3)
     lo, hi = pts.min(axis=0), pts.max(axis=0)
     size = hi - lo
@@ -314,7 +340,11 @@ def split_plan(mesh: Mesh, bed, weak_spot=None, fit_gap_mm: float | None = None,
     if force is None and _fits(size, bed):
         raise ValueError("The part already fits this printer: no need to split it")
     gap = fit_gap_mm if fit_gap_mm is not None else load_data("thresholds")["fits"]["gap_mm"]["snug"]
-    best = (int(force[0]), [float(c) for c in force[1]]) if force else None
+    best = (_axis_index(force[0]), [float(c) for c in force[1]]) if force else None
+    if best is not None:
+        fk, fcuts = best
+        if not fcuts or any(not (lo[fk] + 1e-3 < c < hi[fk] - 1e-3) or _section(mesh, fk, c).is_empty for c in fcuts):
+            raise ValueError("The cut plane misses the part: move it onto the part")
     for k in [] if force else np.argsort(-size):  # longest axis first
         for n in range(2, 7):
             length = size[k] / n
@@ -361,7 +391,7 @@ def split_plan(mesh: Mesh, bed, weak_spot=None, fit_gap_mm: float | None = None,
     tails = [_dovetail(_section(mesh, k, c), k) for c in cuts] if joint == "dovetail" else []
     if tails and not all(tails):
         told, tails = [{"key": "split.note.no_dovetail_room", "params": {}}], []
-    if tails:  # each piece below a cut is longer by its tongue: it must still fit
+    if tails and check_bed:  # each piece below a cut is longer by its tongue: it must still fit
         grown = [np.where(np.arange(3) == k, s1 - s0 + (tails[i][5] if i < len(cuts) else 0), size) for i, (s0, s1) in enumerate(spans)]
         if not all(_fits(g, bed) for g in grown):
             told, tails = [{"key": "split.note.dovetail_too_big", "params": {}}], []
@@ -400,7 +430,69 @@ def split_plan(mesh: Mesh, bed, weak_spot=None, fit_gap_mm: float | None = None,
                                                      "depth": PIN_DEPTH}})
     else:
         told.append({"key": "split.glue_flat", "params": {}})
-    return {"axis": k, "cuts": [round(c, 2) for c in cuts], "joint": "dovetail" if tails else "pins", "pieces": pieces, "explanation": story(told),
+    return {"axis": k, "angle": 0.0, "normal": np.eye(3)[k].tolist(), "cuts": [round(c, 2) for c in cuts],
+            "joint": "dovetail" if tails else "pins", "pieces": pieces, "explanation": story(told),
             "explanation_messages": told,
             "pin": {"stl_triangles": pin.astype("<f4").tobytes(), "count": count, "diameter_mm": PIN_D, "length_mm": pin_len,
                     "hole_mm": round(PIN_D + gap, 2)}}
+
+
+def placed_split(mesh: Mesh, bed, axis=0, at: float | None = None, point=None, angle: float = 0.0,
+                 fit_gap_mm: float | None = None, joint: str = "pins") -> dict:
+    """Split ``mesh`` along a user-placed flat plane (T-675): across ``axis`` (0/1/2 or 'x'/'y'/'z'),
+    optionally turned by ``angle`` degrees (e.g. 45°), passing through ``point`` (part coordinates) or at
+    signed distance ``at`` mm along the plane normal (default: the part's midpoint along that normal).
+    For a turned plane, rotates the mesh so the plane is axis-aligned, runs ``split_plan(..., force=...)``,
+    and rotates the cutter edits and piece print rotations back to part coordinates."""
+    k = _axis_index(axis)
+    ang = float(angle)
+    if not np.isfinite(ang) or abs(ang) > 89.0:
+        raise ValueError("angle must be between -89° and 89°")
+    r = _plane_rotation(k, ang)
+    n = r[k]
+    turned = abs(ang) >= 1e-9
+    rot_mesh = Mesh(mesh.triangles @ r.T) if turned else mesh
+    pts = rot_mesh.triangles.reshape(-1, 3)
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    if at is not None:
+        c = float(at)
+    elif point is not None:
+        c = float(np.dot(n, np.asarray(point, float)))
+    else:
+        c = float((lo[k] + hi[k]) / 2.0)
+    # A plane grazing mesh vertices/edges identically (e.g. a 45° diagonal through cube corners)
+    # can miss in section() and leave float32 edge slivers in the boolean; nudge by 0.01 mm off the edge.
+    if lo[k] + 1e-3 < c < hi[k] - 1e-3 and _section(rot_mesh, k, c).is_empty:
+        for eps in (0.01, -0.01):
+            if lo[k] + 1e-3 < c + eps < hi[k] - 1e-3 and not _section(rot_mesh, k, c + eps).is_empty:
+                c += eps
+                break
+    plan = split_plan(rot_mesh, bed, None, fit_gap_mm, joint, force=(k, [c]), check_bed=False)
+    if turned:
+        for piece in plan["pieces"]:
+            for e in piece["edits"]:
+                tris = np.frombuffer(e["mesh"], "<f4").reshape(-1, 3, 3) @ r
+                e["mesh"] = tris.astype("<f4").tobytes()
+            piece["rotation"] = (np.asarray(piece["rotation"], float) @ r).tolist()
+    name = "xyz"[k]
+    cut_msg = ({"key": "split.placed_turned", "params": {"axis": name, "angle": round(ang), "at": round(c, 1)}}
+               if turned else {"key": "split.placed", "params": {"axis": name, "at": round(c, 1)}})
+    msgs = []
+    for m in plan["explanation_messages"]:
+        if m["key"] == "split.cut":
+            msgs.append(cut_msg)
+        elif turned and m["key"] == "split.dovetail":
+            # Check if the dovetail slide axis in part coordinates is still axis-aligned; if tilted, say "along the cut".
+            run_rot = np.eye(3)["xyz".index(m["params"]["axis"])]
+            run_part = run_rot @ r
+            if float(np.max(np.abs(run_part))) > 0.999:
+                msgs.append({"key": "split.dovetail", "params": {"axis": "xyz"[int(np.argmax(np.abs(run_part)))], "gap": m["params"]["gap"]}})
+            else:
+                msgs.append({"key": "split.dovetail_turned", "params": {"gap": m["params"]["gap"]}})
+        else:
+            msgs.append(m)
+    plan["angle"] = round(ang, 1)
+    plan["normal"] = [round(float(x), 6) for x in n]
+    plan["explanation_messages"] = msgs
+    plan["explanation"] = story(msgs)
+    return plan

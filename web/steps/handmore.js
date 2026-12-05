@@ -7,6 +7,7 @@
 // Mouse ears (T-670): thin pads on the bed at a corner you click, or at every sharp corner.
 // Counterbore bridge (T-671): click a downward-facing stepped hole; add two bridge step layers or a one-layer cover.
 // Magnet pocket (T-672): click a flat face; an open pocket, a closed pause-drop pocket, or a snap-in side slot.
+// Snap-fit clip (T-676): click a side face; a cantilever clip flat along the bed (layers along the arm) or its catch.
 import { h } from "../ui/dom.js";
 import { SegmentedControl } from "../ui/choice.js";
 import { NumberField } from "../ui/numberfield.js";
@@ -158,4 +159,27 @@ export const magnetTool = makeTool("magnet", magnetState,
 magnetTool.fresh = () => ({ point: null });
 magnetTool.onPick = pickAt(magnetTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool };
+// ---------- Snap-fit clip ----------
+
+const clipState = { kind: "clip", length: 12, thickness: 1.5, width: 6, point: null, edit: null, error: null, busy: false };
+export const clipTool = makeTool("clip", clipState,
+  (s, services) => call(services, "hand_clip", { point: clipState.point, up: TOOLS_UP, kind: clipState.kind,
+    length: clipState.length, thickness: clipState.thickness, width: clipState.width, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const num = (key, label, opts) => NumberField({ label, value: st[key], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) { st[key] = v; again(tool, store, services); } } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.clip.how")),
+      SegmentedControl({ label: t("hand.clip.kind"), size: "small", value: st.kind, options: ["clip", "catch"].map((v) => ({ value: v, label: t(`hand.clip.${v}`) })),
+        onChange: (v) => { st.kind = v; again(tool, store, services); services.rerender(); } }),
+      h("p", { class: "ui-hint" }, t(`hand.clip.${st.kind}.line`)),
+      h("div", { class: "shop-fields" },
+        ...(st.kind === "clip" ? [num("length", t("hand.clip.length"), { min: 5, max: 40, units: [{ value: "mm", label: "mm" }] }),
+          num("thickness", t("hand.clip.thickness"), { min: 1, max: 5, units: [{ value: "mm", label: "mm" }] })] : []),
+        num("width", t("hand.clip.width"), { min: 3, max: 30, units: [{ value: "mm", label: "mm" }] })));
+    status(tool, body, store, services, st.point ? null : t("hand.clip.pick"));
+  });
+clipTool.fresh = () => ({ point: null });
+clipTool.onPick = pickAt(clipTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool };

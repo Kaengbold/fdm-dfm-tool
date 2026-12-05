@@ -1077,19 +1077,20 @@ def plan_plate(up: list[float], copies: int | None = None, printer: str = "bambu
 
 @server.tool()
 def split_part(output_folder: str, joint: str = "pins", purpose: str = "fit", printer: str = "bambu_p1s", material: str = "pla",
-               nozzle: str = "0.4", loads: list[dict] | None = None) -> dict:
+               nozzle: str = "0.4", loads: list[dict] | None = None, plane: dict | None = None) -> dict:
     """Cut a part that is too big for the printer flat into pieces that fit, with holes for alignment pins
     (``joint`` "pins") or a sliding dovetail ("dovetail"). Saves piece_1.stl, piece_2.stl, … (and pin.stl:
     print that many pins, standing up) into ``output_folder`` and says where it cut and how to put the pieces
     together. ``purpose`` "supports": cut a part that fits so each piece needs much less support (errors when no
     cut helps); "strength" (with ``loads`` as for check_strength): cut so each piece prints with its layers along its own
-    load and together they hold clearly more (errors when no cut does). ``rotations``: how to turn each piece to print
+    load and together they hold clearly more (errors when no cut does); "placed" (with ``plane``: {axis, at?, point?, angle?}):
+    cut along a plane you choose (across x/y/z or turned, e.g. 45°). ``rotations``: how to turn each piece to print
     it. The loaded part stays as it was."""
     from .booleans import apply_edits
     from .mesh import Mesh
     import numpy as np
 
-    plan = api.split(_profile(printer, material, nozzle), joint, purpose, loads)
+    plan = api.split(_profile(printer, material, nozzle), joint, purpose, loads, plane)
     folder = Path(output_folder).expanduser().resolve()
     paths = [_out(str(folder / f"piece_{i}.stl"), (".stl",), "piece") for i in range(1, len(plan["pieces"]) + 1)]
     pin = _out(str(folder / "pin.stl"), (".stl",), "pin")
@@ -1243,6 +1244,19 @@ def add_magnet_pocket(point: list[float], output_path: str, up: list[float], dia
     return out
 
 
+@server.tool()
+def add_snap_clip(point: list[float], output_path: str, up: list[float], kind: str = "clip", length: float = 12.0,
+                  thickness: float = 1.5, width: float = 6.0, hook: float = 1.0,
+                  printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Snap-fit clip: adds a cantilever clip lying flat along the bed (``kind="clip"``) or cuts
+    the matching catch window/notch with 0.5 mm clearance (``kind="catch"``) on the vertical side face at ``point``
+    (part coordinates) for build direction ``up``. Layers run along the arm's length so it bends without snapping
+    between layers; warns for brittle PLA. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_clip(point, up, kind, length, thickness, width, hook, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1330,6 +1344,7 @@ API_TOOLS = {
     "hand_ears": "add_mouse_ears",
     "hand_bridge": "add_counterbore_bridge",
     "hand_magnet": "add_magnet_pocket",
+    "hand_clip": "add_snap_clip",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP

@@ -97,3 +97,6 @@ def test_heat_fit_and_split_texts_use_whole_sentence_keys():
     for n in (1, 2, 3):
         text = format_message({"key": "split.cut", "params": {"count": n, "axis": "x", "at": list(range(n)), "pieces": n + 1}})
         assert ("once" in text) == (n == 1) and "{" not in text
+    _check([{"key": "split.placed", "params": {"axis": "x", "at": 12.5}}])
+    _check([{"key": "split.placed_turned", "params": {"axis": "y", "angle": 45, "at": 10.6}},
+            {"key": "split.dovetail_turned", "params": {"gap": 0.2}}])

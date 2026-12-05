@@ -271,6 +271,24 @@ def hand_magnet(point, up, diameter: float = 6.0, height: float = 2.0, kind: str
     return _hand(edit)
 
 
+def hand_clip(point, up, kind: str = "clip", length: float = 12.0, thickness: float = 1.5, width: float = 6.0,
+              hook: float = 1.0, profile: dict | None = None) -> dict:
+    """The Tools mode's Snap-fit clip (T-676): at the clicked vertical side face ``point`` (part coordinates) for build
+    direction ``up``: ``kind`` "clip" adds a cantilever arm lying flat along the bed (layers run along the arm) with a
+    lead-in hook and root rounds; "catch" cuts the matching rectangular notch or window with 0.5 mm clearance. Warns
+    for brittle PLA. One design edit with an exact prism for STEP."""
+    from ..handshapes import clip_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    edit = clip_edit(s.mesh, point, up, kind, float(length), float(thickness), float(width), float(hook),
+                     p.line_width, p.material_id, p.material.get("name", p.material_id), p.material.get("based_on"),
+                     edit_id=_hand_id("clip", [round(v, 2) for v in point], kind, round(float(length), 2),
+                                      round(float(thickness), 2), round(float(width), 2), round(float(hook), 2)))
+    return _hand(edit)
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()
@@ -391,7 +409,8 @@ def _coarse_note(region: int) -> list[dict]:
     return []
 
 
-def split(profile: dict | None = None, joint: str = "pins", purpose: str = "fit", loads: list[dict] | None = None) -> dict:
+def split(profile: dict | None = None, joint: str = "pins", purpose: str = "fit", loads: list[dict] | None = None,
+          plane: dict | None = None) -> dict:
     """A part too big for the printer, cut flat into pieces that fit (split.py), joined with alignment
     pins or (``joint`` "dovetail") a sliding dovetail: each piece's ``edits`` (cut the rest away, then
     the pin holes) to apply to the part and its print ``rotation``, the pin as triangles
@@ -400,8 +419,9 @@ def split(profile: dict | None = None, joint: str = "pins", purpose: str = "fit"
     "supports": cut a part that fits so each piece, turned its own best way, needs much less support
     (split.support_cut; each piece's ``rotation`` is then that way); raises when no cut helps enough.
     ``purpose`` "strength" (needs ``loads``, as for strength): cut so each piece prints its own strong way and
-    together they hold clearly more (split.strength_cut), the glued face where little load crosses it."""
-    from ..split import split_plan
+    together they hold clearly more (split.strength_cut), the glued face where little load crosses it.
+    ``purpose`` "placed" (T-675, needs ``plane``: {axis, at?, point?, angle?}): cut along a plane the user placed."""
+    from ..split import placed_split, split_plan
 
     s = _S._require()
     p = Profile.from_dict(profile)
@@ -411,10 +431,15 @@ def split(profile: dict | None = None, joint: str = "pins", purpose: str = "fit"
     weak = s.weak_spot[0] if s.weak_spot else None
     if purpose == "fit":
         return split_plan(s.mesh, p.printer["bed"], weak, gap, joint)
+    if purpose == "placed":
+        if not isinstance(plane, dict):
+            raise ValueError('purpose "placed" needs a plane (axis and position or point)')
+        return placed_split(s.mesh, p.printer["bed"], axis=plane.get("axis", 0), at=plane.get("at"),
+                            point=plane.get("point"), angle=float(plane.get("angle", 0.0)), fit_gap_mm=gap, joint=joint)
     if purpose == "strength":
         return _strength_split(s, p, gap, joint, weak, loads)
     if purpose != "supports":
-        raise ValueError('purpose is "fit", "supports" or "strength"')
+        raise ValueError('purpose is "fit", "supports", "strength" or "placed"')
     from ..split import _half, support_cut
 
     cut = support_cut(s.mesh, _orient.orientation_settings(p), p)
