@@ -1532,7 +1532,7 @@ Gemini 4 Neon, headless Edge at 1440×900 (software WebGL, which makes stage wor
   - Seen: Environment only shows "Suitable: PLA, PETG, …". Sun / hot car temperatures don't count the sun's UV; no prices; the user can't drop a material they don't want or add one we skipped (the engine already takes `materials`, the page never sets it).
   - Do: typical price per kg for each material (sourced, a date on it, editable under My materials); "Outdoors, sun" and "Hot car" also check UV. Show every material with its price, ticked when it fits; the user can untick, or tick a skipped one and gets the reason ("PLA in a hot car softens near 60 °C"). The ticked list goes to the optimizer.
   - Done when: the list, the warnings and the optimizer's material set agree; tests for args.js and the optimizer.
-- [ ] **T-655 P2** [FB4] Recommend by cost too, and point to design changes when settings can't reach the target. · files: `core/fdmcore/optimizer.py`, `web/steps/options.js`, `web/messages/en.js` · owner: —
+- [~] **T-655 P2** [FB4] Recommend by cost too, and point to design changes when settings can't reach the target. · files: `core/fdmcore/optimizer.py`, `web/steps/options.js`, `web/messages/en.js` · owner: Claude (`task/T-655-cost`)
   - Seen: the ranking counts time and grams, not money, so PC or nylon can win for a part PLA / PETG carry fine.
   - Do: cost = grams × price per kg in each option and in `goal_cost` (a costly material must earn its place); show the cost on the option cards. When no option reaches the target with settings alone, or only an expensive material does, say so and name the design changes worth trying (from the strength suggestions).
   - Done when: a light-duty part no longer gets PC / PA recommended over PLA / PETG; tests.

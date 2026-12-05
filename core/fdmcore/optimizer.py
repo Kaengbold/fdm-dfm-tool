@@ -47,6 +47,10 @@ DISTINCT_TIME, DISTINCT_GRAMS = 0.10, 0.15  # options must differ this much, or 
 MAX_OPTIONS = 4
 WARP_COST = {"high": 0.3, "medium": 0.1}  # harder-to-print materials need a real gain to be recommended
 OWNED_BONUS = 0.15
+# A material dearer than PLA must earn its place (T-655): the goal's weight × log2(price per kg / PLA's), so PC at
+# twice PLA's price costs balanced 0.4 (like 40 % more time) and nylon-CF at 3.5× about 0.7. Strong barely cares.
+PRICE_WEIGHT = {"balanced": 0.4, "fast": 0.15, "light": 0.3, "quality": 0.2, "strong": 0.03}
+COSTLY_PRICE = 1.5  # × PLA's price per kg: "an expensive material" for the design-change hint
 OWN_SEARCH_MATERIALS = 2  # Extended/Complete: materials (owned first, else PLA / PETG) that get their own recipe search
 SUPPORT_FILL = 0.25  # as api.SUPPORT_FILL: support is printed sparse
 CHANGES = ("slicer", "design", "both")
@@ -165,10 +169,24 @@ def _distinct(a: dict, b: dict) -> bool:
     return dt >= DISTINCT_TIME or dg >= DISTINCT_GRAMS
 
 
+def base_price() -> float:
+    """PLA's price per kg, what other materials' prices are weighed against (20 if it has none)."""
+    return float(presets()["materials"].get("pla", {}).get("price_per_kg") or 20.0)
+
+
+def price_premium(o: dict, goal: str) -> float:
+    """How much dearer the option's material is than PLA, weighted for the goal (0 without a price)."""
+    price = o.get("price_per_kg")
+    if not price:
+        return 0.0
+    return PRICE_WEIGHT.get(goal, PRICE_WEIGHT["balanced"]) * max(0.0, float(np.log2(float(price) / base_price())))
+
+
 def goal_cost(o: dict, goal: str, ref: dict) -> float:
     """Lower is better, among options that meet the target (§10.2 "then optimise for")."""
     t, g = o["minutes"] / max(ref["minutes"], 1e-6), o["total_g"] / max(ref["total_g"], 1e-6)
-    ease = WARP_COST.get(o.get("warp_risk"), 0.0) - (OWNED_BONUS if o.get("owned") else 0.0)
+    ease = (WARP_COST.get(o.get("warp_risk"), 0.0) - (OWNED_BONUS if o.get("owned") else 0.0)
+            + price_premium(o, goal))
     pose_ease = float(o.get("ease") or 0.0)
     sup = (o["support_g"] or 0.0) / max(ref["total_g"], 1e-6)
     sf = o["safety"] if o["safety"] is not None else 0.0
@@ -263,6 +281,26 @@ def ways_out(base_change: str, material_locked: bool, best_sf: float | None, tar
     if best_sf is not None:
         out.append({"id": "use_anyway", "label": f"Use ×{best_sf:.1f} anyway", "warning": f"Below the ×{target:g} target"})
     return out
+
+
+def design_hint(picks: list[dict], cands: list[dict], feasible: bool, change: str) -> dict | None:
+    """When settings alone don't do it well, point to design changes (T-655): ``{"reason": "infeasible"}`` when no
+    option reaches the target, ``{"reason": "costly", "material": name, "price_per_kg": p}`` when only materials over
+    COSTLY_PRICE × PLA's price reach it while a cheaper one was tried and fell short. None when design changes are
+    already on (``change`` design / both) or nothing needs them."""
+    if change != "slicer":
+        return None
+    if not feasible:
+        return {"reason": "infeasible"} if picks else None
+    rec = next((o for o in picks if o.get("recommended")), None)
+    limit = COSTLY_PRICE * base_price()
+    if rec is None or not rec.get("price_per_kg") or rec["price_per_kg"] < limit:
+        return None
+    if any(c["meets_target"] and (c.get("price_per_kg") or 0) < limit for c in cands):
+        return None  # a cheap material reaches it too: the ranking chose the dear one for another reason
+    if not any((c.get("price_per_kg") or limit) < limit for c in cands):
+        return None  # no cheap material was in the running (environment or the user's picks)
+    return {"reason": "costly", "material": rec.get("material_name", rec["material"]), "price_per_kg": rec["price_per_kg"]}
 
 
 def _shell_estimate(mesh, sh, p: Profile) -> tuple[float, float]:
@@ -571,6 +609,8 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
             "minutes": round(minutes, 1), "safety": None if sf is None else round(float(sf), 2), "target": need,
             "meets_target": need is None or (sf is not None and sf >= need), "ease": poses[i].ease,
             "owned": p.material_id in owned, "warp_risk": p.material.get("warp_risk"),
+            "price_per_kg": p.material.get("price_per_kg"),
+            "cost": round(total / 1000 * float(p.material["price_per_kg"]), 2) if p.material.get("price_per_kg") else None,
             "reinforced": reinforced, "reinforcement_kind": reinforcement_kind,
             "reinforcements": list(reinforcements or []), "zones": list(zones or []), "edits": list(edits or []),
         }
@@ -711,6 +751,9 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
         if ended_at:
             out["ended_early"] = True
             out["ended_at"] = ended_at[0]
+        hint = design_hint(picks, cands, feasible, change)
+        if hint:
+            out["design_hint"] = hint
         if not feasible:
             best = max(picks, key=lambda c: (c["safety"] or 0.0) / (c["target"] or 1.0), default=None)
             checked_target = target

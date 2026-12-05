@@ -21,7 +21,7 @@ import { formatLayerHeight, formatSafety, formatSafetyRange } from "./format.js"
 
 // Comparison order: [row key, label key].
 export const ROWS = [
-  ["safety", "options.row.safety"], ["time", "options.row.time"], ["total", "options.row.total"],
+  ["safety", "options.row.safety"], ["time", "options.row.time"], ["total", "options.row.total"], ["cost", "options.row.cost"],
   ["orientation", "options.row.orientation"], ["material", "options.row.material"], ["infill", "options.row.infill"],
   ["topBottom", "options.row.topBottom"], ["changes", "options.row.changes"], ["nozzle", "options.row.nozzle"],
   ["layer", "options.row.layer"], ["walls", "options.row.walls"], ["support", "options.row.support"],
@@ -52,6 +52,7 @@ export function optionRows(o, constraints = {}) {
     cell("infill", `${Math.round(o.infill * 100)} %`, "infill", o.infill),
     cell("support", grams(o.support_g), null),
     cell("total", grams(o.total_g), null),
+    cell("cost", o.cost == null ? t("options.unknown") : t("options.costValue", { cost: o.cost.toFixed(2), price: o.price_per_kg }), null),
     cell("time", minutes(o.minutes), null),
     cell("safety", safety, null, null, o.safety == null ? null : o.meets_target ? "good" : "warn"),
   ];
@@ -269,13 +270,23 @@ registerStep("options", {
       if (early && !ways.some((w) => w.id === "continue")) ways.unshift({ id: "continue", label: t("options.continue") });
       body.append(h("div", { class: "options-banner", role: "alert" },
         h("b", {}, early ? t(result.stopped ? "options.stoppedNone" : "options.endedNone") : result.explanation ?? t("options.notReached")),
+        !early && ways.some((w) => w.id === "allow_design") ? h("span", {}, t("options.hintDesign")) : null,
         h("div", { class: "row" }, ways.map((w) => Button({ label: w.id === "continue" ? t("options.continue") : w.label, variant: w.id === "continue" ? "primary" : "secondary", size: "small", onClick: () => {
           if (w.id === "continue") { goOn(); return; }
           if (w.id === "allow_materials") { const c = { ...constraints }; delete c.material; store.set({ constraints: c, profile: { ...s.profile, material: "" } }); }
           if (w.id === "allow_design") store.set({ change: "both" });
           go("analyse");
         } })))));
-    } else if (early) {
+    }
+    if (result.design_hint?.reason === "costly" && !early) {
+      const dh = result.design_hint;
+      body.append(h("div", { class: "options-banner is-hint", role: "status", dataset: { role: "design-hint" } },
+        h("b", {}, t("options.hintCostly", { material: dh.material, price: dh.price_per_kg })),
+        h("span", {}, t("options.hintDesign")),
+        h("div", { class: "row" }, Button({ label: t("options.hintAllow"), variant: "secondary", size: "small",
+          onClick: () => { store.set({ change: "both" }); go("analyse"); } }))));
+    }
+    if (result.feasible && early) {
       body.append(h("div", { class: "options-banner is-early", role: "status" }, h("b", {}, t(result.stopped ? "options.stopped" : "options.endedEarly")),
         h("div", { class: "row" }, Button({ label: t("options.continue"), variant: "secondary", size: "small", onClick: goOn }))));
     }
