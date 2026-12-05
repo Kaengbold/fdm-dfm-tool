@@ -1244,6 +1244,19 @@ def add_magnet_pocket(point: list[float], output_path: str, up: list[float], dia
     return out
 
 
+@server.tool()
+def add_snap_clip(point: list[float], output_path: str, up: list[float], kind: str = "clip", length: float = 12.0,
+                  thickness: float = 1.5, width: float = 6.0, hook: float = 1.0,
+                  printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Snap-fit clip: adds a cantilever clip lying flat along the bed (``kind="clip"``) or cuts
+    the matching catch window/notch with 0.5 mm clearance (``kind="catch"``) on the vertical side face at ``point``
+    (part coordinates) for build direction ``up``. Layers run along the arm's length so it bends without snapping
+    between layers; warns for brittle PLA. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_clip(point, up, kind, length, thickness, width, hook, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1331,6 +1344,7 @@ API_TOOLS = {
     "hand_ears": "add_mouse_ears",
     "hand_bridge": "add_counterbore_bridge",
     "hand_magnet": "add_magnet_pocket",
+    "hand_clip": "add_snap_clip",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP

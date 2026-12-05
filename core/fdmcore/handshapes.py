@@ -1132,3 +1132,154 @@ def magnet_edit(mesh: Mesh, point, up, diameter: float = 6.0, height: float = 2.
     edit["warnings"] = warnings
     edit.update(extra)
     return edit
+
+
+# ---------------------------------------------------------------- T-676 snap-fit clip
+
+CLIP_KINDS = ("clip", "catch")
+CLIP_LENGTH_RANGE = (5.0, 40.0)  # mm, cantilever arm length
+CLIP_THICKNESS_RANGE = (1.0, 5.0)  # mm, cantilever base >= 1 mm (Hubs)
+CLIP_WIDTH_RANGE = (3.0, 30.0)  # mm, arm width along the build direction
+CLIP_HOOK_RANGE = (1.0, 3.0)  # mm, hook overhang >= 1 mm (Hubs)
+CLIP_CLEARANCE_MM = 0.5  # mm, FDM snap-fit clearance (Hubs)
+CLIP_CREST_MM = 0.6  # mm, flat land at the top of the hook
+CLIP_LEAD_RATIO = 2.0  # lead-in ramp length = 2 × hook (~27° lead-in slope)
+CLIP_FILLET_SEGS = 5  # polygon segments per quarter-circle root round
+CLIP_CATCH_BACK_MM = 0.6  # minimum plastic behind a blind catch; thinner walls get a through-window
+
+
+def _is_pla(material_id: str, material_name: str = "", based_on: str | None = None) -> bool:
+    """True when the chosen filament is PLA / PLA+ (brittle for flex parts like snap clips and living hinges)."""
+    base = (based_on or material_id or "").lower()
+    name = (material_name or "").lower()
+    return base in ("pla", "pla_plus") or "pla" in name
+
+
+def clip_edit(mesh: Mesh, point, up, kind: str = "clip", length: float = 12.0, thickness: float = 1.5,
+              width: float = 6.0, hook: float = 1.0, line_width: float = 0.42, material_id: str = "pla",
+              material_name: str = "PLA", based_on: str | None = None, edit_id: str = "hand-clip") -> dict:
+    """Snap-fit cantilever clip or its matching catch on a clicked vertical side face (T-676).
+    The clip's profile lies flat in the build plate's XY plane (extruded along ``up`` by ``width``) so every layer
+    runs continuously along the arm and hook with zero overhangs. Base thickness >= 1 mm, hook >= 1 mm with a lead-in
+    slope, root fillet radius >= half the base thickness (Hubs). ``kind="catch"`` cuts the matching rectangular
+    window or notch with 0.5 mm clearance all round the hook into the clicked side face. Refuses horizontal faces
+    (where a clip would print upright and snap between layers) and warns for brittle PLA. Exact prism for STEP."""
+    from .features import _edit, _intent, _polygon_prism
+    from .handedits import _ear_clip, _ring_prism
+
+    if kind not in CLIP_KINDS:
+        raise ValueError(f"kind must be one of {CLIP_KINDS}")
+    L = float(np.clip(length, *CLIP_LENGTH_RANGE))
+    th = float(np.clip(thickness, *CLIP_THICKNESS_RANGE))
+    w = float(np.clip(width, *CLIP_WIDTH_RANGE))
+    hk = float(np.clip(hook, *CLIP_HOOK_RANGE))
+    r_root = max(0.5 * th, 0.5)
+    lead = CLIP_LEAD_RATIO * hk
+    crest = CLIP_CREST_MM
+
+    p, n = clicked_face(mesh, point, "snap-fit clip" if kind == "clip" else "snap-fit catch")
+    frame = PrintFrame(mesh, up)
+    p_pr = frame.to_print(p)
+    n_pr = n @ frame.r.T
+    if abs(n_pr[2]) > 0.3:
+        if kind == "clip":
+            raise ValueError("Click a side face so the clip sticks out flat along the bed: printing a clip upright "
+                             "makes it snap between layers")
+        raise ValueError("Click a side face where the clip locks in: the catch matches a clip printed flat along the bed")
+    d_arm = np.array([n_pr[0], n_pr[1], 0.0], float)
+    d_arm /= np.linalg.norm(d_arm)
+    flex = np.array([-d_arm[1], d_arm[0], 0.0], float)
+    z_axis = np.array([0.0, 0.0, 1.0], float)
+    o_xy = np.array([p_pr[0], p_pr[1], 0.0], float)
+    to_part = lambda pts: frame.to_part(o_xy + pts[..., :1] * d_arm + pts[..., 1:2] * flex + pts[..., 2:3] * z_axis)
+    t_wall = thickness_at(mesh, p, -n)
+    warnings: list[str] = []
+    if _is_pla(material_id, material_name, based_on):
+        warnings.append("PLA is brittle and tends to snap or lose its spring after a few bends: PETG, ABS or nylon "
+                        "holds up much better for snap-fit clips")
+
+    if kind == "clip":
+        if t_wall < 0.5:
+            raise ValueError("The wall is too thin here to anchor a snap-fit clip")
+        u_lock = L - lead - crest
+        if u_lock < r_root + 0.5 - 1e-6:
+            min_l = r_root + lead + crest + 0.5
+            raise ValueError(f"A {L:g} mm arm is too short for a {th:g} mm root and {hk:g} mm hook: "
+                             f"make it at least {min_l:.1f} mm long")
+        z_lo = p_pr[2] - w / 2
+        if z_lo < 0.5:
+            z_lo = 0.0
+        z_hi = z_lo + w
+        # Counter-clockwise 2D profile in (u along d_arm, v along flex): root rounds on both sides, beam, hook.
+        pts = [[-OUT_MM, -(th / 2 + r_root)], [0.0, -(th / 2 + r_root)]]
+        for k in range(1, CLIP_FILLET_SEGS + 1):
+            ang = np.pi - (np.pi / 2) * (k / CLIP_FILLET_SEGS)
+            pts.append([r_root + r_root * np.cos(ang), -(th / 2 + r_root) + r_root * np.sin(ang)])
+        pts += [[L, -th / 2], [L, th / 2], [L - lead, th / 2 + hk], [u_lock, th / 2 + hk], [u_lock, th / 2], [r_root, th / 2]]
+        for k in range(1, CLIP_FILLET_SEGS + 1):
+            ang = -np.pi / 2 - (np.pi / 2) * (k / CLIP_FILLET_SEGS)
+            pts.append([r_root + r_root * np.cos(ang), (th / 2 + r_root) + r_root * np.sin(ang)])
+        pts.append([-OUT_MM, th / 2 + r_root])
+        ring2d = np.array(pts, float)
+        caps = _ear_clip(ring2d)
+        if caps is None:
+            raise ValueError("Could not build the snap-fit clip shape there")
+        pieces = [to_part(_ring_prism(ring2d, caps, z_lo, z_hi))]
+        shapes = [_polygon_prism(Polygon(ring2d), to_part, z_lo, z_hi, add=True)]
+        if z_lo > 0.2:
+            warnings.append(f"The clip starts {z_lo:.1f} mm above the bed, so its underside will need support: "
+                            "click lower near the bed to print it flat on the plate")
+        if z_hi > frame.mesh.bounds()[1][2] + 0.1:
+            warnings.append("The clip is taller than this wall: reduce its width or click a taller side face")
+        if th < 2 * line_width - 1e-6:
+            warnings.append(f"Thinner than 2 nozzle lines ({2 * line_width:.2f} mm): the arm may print weak or hollow")
+        strain = 1.5 * th * hk / (u_lock ** 2)
+        if strain > 0.045:
+            warnings.append("This arm is short and thick for its hook: it may feel very stiff or snap when clipped. "
+                            "Make the arm longer or thinner")
+        hits = ray_hits(frame.mesh, np.array([p_pr[0], p_pr[1], (z_lo + z_hi) / 2]) + d_arm * 0.1, d_arm)
+        if hits and hits[0][0] < L:
+            warnings.append("Another part of the model sits in front of this clip: check that the arm has room to flex")
+        title = f"Snap-fit clip ({L:g} × {w:g} mm)"
+        desc = (f"Adds a {L:g} mm cantilever clip ({th:g} mm thick, {w:g} mm wide, {hk:g} mm hook with lead-in slope "
+                f"and {r_root:g} mm root rounds) flat along the bed so the layers run along the arm.")
+        op = "add"
+        params = {"kind": "clip", "length_mm": L, "thickness_mm": th, "width_mm": w, "hook_mm": hk, "root_radius_mm": r_root}
+        extra = {"arm_dir": frame.dir_to_part(d_arm).tolist(), "root_radius_mm": round(float(r_root), 3),
+                 "z_lo_mm": round(float(z_lo), 3), "z_hi_mm": round(float(z_hi), 3)}
+    else:
+        if t_wall < 0.8:
+            raise ValueError("The wall is too thin here for a snap-fit catch")
+        head_len = crest + lead
+        catch_len = head_len + 2 * CLIP_CLEARANCE_MM
+        catch_w = w + 2 * CLIP_CLEARANCE_MM
+        need_depth = hk + CLIP_CLEARANCE_MM
+        through = t_wall <= need_depth + CLIP_CATCH_BACK_MM + 1e-6
+        cut_depth = t_wall + OUT_MM if through else need_depth
+        z_lo = p_pr[2] - catch_w / 2
+        if z_lo < 0.5:
+            z_lo = 0.0
+        z_hi = z_lo + catch_w
+        ring2d = np.array([
+            [-cut_depth, -catch_len / 2], [OUT_MM, -catch_len / 2],
+            [OUT_MM, catch_len / 2], [-cut_depth, catch_len / 2],
+        ], float)
+        caps = _ear_clip(ring2d)
+        if caps is None:
+            raise ValueError("Could not build the snap-fit catch shape there")
+        pieces = [to_part(_ring_prism(ring2d, caps, z_lo, z_hi))]
+        shapes = [_polygon_prism(Polygon(ring2d), to_part, z_lo, z_hi, add=False)]
+        title = f"Snap-fit catch ({catch_len:.1f} × {catch_w:.1f} mm)"
+        kind_word = "window through this wall" if through else f"{need_depth:.1f} mm deep notch into this face"
+        desc = (f"Cuts a matching {catch_len:.1f} × {catch_w:.1f} mm {kind_word} "
+                f"(+{CLIP_CLEARANCE_MM:g} mm clearance all round the {hk:g} mm hook).")
+        op = "cut"
+        params = {"kind": "catch", "catch_length_mm": catch_len, "catch_width_mm": catch_w,
+                  "depth_mm": need_depth, "through": through}
+        extra = {"through": through, "depth_mm": round(float(t_wall if through else need_depth), 3)}
+
+    edit = _edit(edit_id, "hand_clip", title, desc, pieces, op=op, param=None,
+                 intent=_intent("slab" if op == "add" else "hole", params, shapes))
+    edit["warnings"] = warnings
+    edit.update(extra)
+    return edit

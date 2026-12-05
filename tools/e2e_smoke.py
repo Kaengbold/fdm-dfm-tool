@@ -1747,6 +1747,24 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"magnet open + closed (layer 23) + slot −{removed:.0f} mm³, exact in the STEP")
+        # Snap-fit clip & matching catch (T-676): clip flat on the bed on the L-bracket's back wall (warns for PLA),
+        # plus its matching catch higher up the same wall; both exact in the STEP.
+        page.locator("[data-tool=clip]").click()
+        page.wait_for_selector("[data-role=hand-clip]")
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-30, 0, 3])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        preview = page.locator("[data-role=hand-preview]").inner_text()
+        assert "Snap-fit clip (12 × 6 mm)" in preview and "brittle" in preview, preview
+        page.screenshot(path=str(OUT / "workshop_clip_1280x720.png"))
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        title_catch = _tools_place(page, "clip", [-30, 0, 16], lambda: page.get_by_role("radio", name="Matching catch").click())
+        assert title_catch.startswith("Snap-fit catch"), title_catch
+        net_clip = _tools_apply(page)
+        assert 65 < net_clip < 95, net_clip  # ≈ +119.1 (clip) − 37.8 (catch) mm³
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"snap-fit clip + catch +{net_clip:.0f} mm³ (PLA warning), exact in the STEP")
         # Counterbore bridge (T-671): two M3 counterbores opening at the bottom — 2-layer steps on the left,
         # 1-layer cover on the right, both exact in the STEP.
         page.evaluate("() => fdmUI.go('part')")

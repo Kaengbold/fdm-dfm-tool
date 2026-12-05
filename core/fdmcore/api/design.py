@@ -271,6 +271,24 @@ def hand_magnet(point, up, diameter: float = 6.0, height: float = 2.0, kind: str
     return _hand(edit)
 
 
+def hand_clip(point, up, kind: str = "clip", length: float = 12.0, thickness: float = 1.5, width: float = 6.0,
+              hook: float = 1.0, profile: dict | None = None) -> dict:
+    """The Tools mode's Snap-fit clip (T-676): at the clicked vertical side face ``point`` (part coordinates) for build
+    direction ``up``: ``kind`` "clip" adds a cantilever arm lying flat along the bed (layers run along the arm) with a
+    lead-in hook and root rounds; "catch" cuts the matching rectangular notch or window with 0.5 mm clearance. Warns
+    for brittle PLA. One design edit with an exact prism for STEP."""
+    from ..handshapes import clip_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    edit = clip_edit(s.mesh, point, up, kind, float(length), float(thickness), float(width), float(hook),
+                     p.line_width, p.material_id, p.material.get("name", p.material_id), p.material.get("based_on"),
+                     edit_id=_hand_id("clip", [round(v, 2) for v in point], kind, round(float(length), 2),
+                                      round(float(thickness), 2), round(float(width), 2), round(float(hook), 2)))
+    return _hand(edit)
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()

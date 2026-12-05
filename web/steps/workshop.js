@@ -40,6 +40,7 @@ export const TOOL_CARDS = [
   { id: "tolerances", group: "fit", open: (go) => go("tolerances") },
   { id: "hole", group: "fit", hand: "hole" },
   { id: "magnet", group: "fit", hand: "magnet" },
+  { id: "clip", group: "fit", hand: "clip" },
   { id: "split", group: "fit", hand: "split" },
   { id: "text", group: "label", hand: "text" },
 ];
