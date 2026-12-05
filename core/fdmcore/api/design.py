@@ -94,6 +94,7 @@ def hand_edge(point, up, size: float = 1.0, shape: str = "round", profile: dict 
     edit = edge_edit(s.mesh, point, float(size), shape, up, float(p.material["max_overhang_deg"]), np.asarray(s.regions),
                      edit_id=_hand_id("edge", [round(v, 2) for v in point], round(float(size), 2), shape))
     edit["source"] = "request"
+    edit["placed_by_user"] = True  # the user chose it: no "the part got bigger" refusal (an emboss does grow it)
     _load._cad_refs(edit["intent"])
     return edit
 
@@ -117,6 +118,26 @@ def hand_gaps(points, up, normals=None, profile: dict | None = None, row: bool =
     edit = gap_pins(s.mesh, up, pts, normals, p.line_width,
                     edit_id=_hand_id("gaps", [[round(v, 2) for v in q] for q in pts]))
     edit["source"] = "request"
+    edit["placed_by_user"] = True  # the user chose it: no "the part got bigger" refusal (an emboss does grow it)
+    _load._cad_refs(edit["intent"])
+    return edit
+
+
+def hand_text(point, up, text: str, mode: str = "engrave", height: float = 8.0, depth: float | None = None,
+              stroke: float | None = None, angle: float = 0.0, profile: dict | None = None) -> dict:
+    """The Tools mode's Text (T-663): ``text`` engraved into or embossed on the flat face clicked at ``point``,
+    capitals ``height`` mm tall, turned ``angle`` degrees. Sizes left out follow the nozzle and layer height (strokes
+    about 2 lines wide, at least 2 layers deep); ``warnings`` says in plain words what would print badly. One design
+    edit with exact prisms for the STEP write-back."""
+    from ..handedits import text_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    edit = text_edit(s.mesh, point, text, mode, up, float(height), depth, stroke, float(angle), p.line_width, float(p.layer_height),
+                     edit_id=_hand_id("text", [round(v, 2) for v in point], text, mode, height, depth, stroke, angle))
+    edit["source"] = "request"
+    edit["placed_by_user"] = True  # the user chose it: no "the part got bigger" refusal (an emboss does grow it)
     _load._cad_refs(edit["intent"])
     return edit
 
