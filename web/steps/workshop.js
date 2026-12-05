@@ -245,6 +245,13 @@ function openHand(id, services) {
   services.rerender();
 }
 
+/** Back to the tool list: what Back and "All tools" do while a tool is open (T-680). */
+function closeHand(services) {
+  if (active) TOOLS[active].reset(services);
+  active = null;
+  services.rerender();
+}
+
 function toolCards(go, services) {
   const card = (c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id }, onclick: () => (c.hand ? openHand(c.hand, services) : c.open(go)) },
     h("b", {}, t(`workshop.tool.${c.id}`)), h("span", {}, t(`workshop.tool.${c.id}.line`)));
@@ -382,7 +389,7 @@ registerStep("workshop", {
       workLine();
       const sec = h("section", { class: "shop-sec shop-hand", dataset: { role: `hand-${active}` } },
         h("div", { class: "shop-hand__head" }, h("h3", {}, t(`workshop.tool.${active}`)),
-          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => { TOOLS[active].reset(services); active = null; services.rerender(); } })));
+          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => closeHand(services) })));
       TOOLS[active].render({ body: sec, store, services });
       body.append(sec);
       const batch = batchBox(store, services);
@@ -402,6 +409,10 @@ registerStep("workshop", {
       showGhosts(store, services);
     }
     body.append(downloads(store, services));
+  },
+  // With a tool open, Back returns to the tool list instead of leaving for the Part step (owner, 2026-12-05).
+  back({ services }) {
+    return active ? () => closeHand(services) : null;
   },
   leave({ services }) {
     if (active) TOOLS[active].reset(services);

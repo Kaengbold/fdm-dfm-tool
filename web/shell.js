@@ -173,8 +173,11 @@ export function startShell(root, { store = createStore(), saving = autosave(stor
     // A step may name its own way on (Simulation: "Review problems (4)" or "All clear: Done"), still in Next's spot.
     const own = steps.get(s.step)?.next?.({ store, state: s });
     const next = own?.to ?? nextStep(s.step, s);
+    const ownBack = steps.get(s.step)?.back?.({ store, state: s, services }) ?? null;
     const foot = h("div", { class: "panel-foot" },
-      back ? Button({ label: t("shell.back"), variant: "ghost", onClick: () => go(back) }) : h("span"),
+      // A step may also take Back for itself first (Tools: an open tool closes back to the tool list, T-680).
+      ownBack ? Button({ label: t("shell.back"), variant: "ghost", onClick: ownBack })
+        : back ? Button({ label: t("shell.back"), variant: "ghost", onClick: () => go(back) }) : h("span"),
       next ? Button({ label: own?.label ?? t("shell.next"), variant: "primary", disabled: Boolean(blocked), title: blocked ? t(blocked) : null, onClick: () => (own?.confirm ? own.confirm(() => navigate(next)) : navigate(next)) }) : h("span"));
     const head = h("div", { class: "panel-head" }, title, h("p", { class: "hint" }, t(`step.${s.step}.purpose`)));
     (steps.get(s.step)?.render ?? (() => {}))({ body, stage: stageUi, store, go, openRoute, services });

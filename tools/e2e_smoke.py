@@ -1559,7 +1559,11 @@ def check_new_ui_workshop(browser, site: str) -> str:
         assert "chamfer" in edge_title and "hang" in page.locator("[data-role=hand-preview]").inner_text(), edge_title
         page.screenshot(path=str(OUT / "workshop_edge_1280x720.png"))
         page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
-        page.get_by_role("button", name="All tools").click()
+        # Back with a tool open returns to the tool list, not to the Part step (T-680).
+        page.locator(".panel-foot").get_by_role("button", name="Back").click()
+        page.wait_for_selector("[data-role=shop-tools]")
+        assert page.evaluate("() => fdmUI.store.get().step") == "workshop"
+        assert page.locator("[data-role=hand-edge]").count() == 0
         page.locator("[data-tool=gaps]").click()
         page.wait_for_selector("[data-role=hand-gaps]")
         page.evaluate(pick, [(lo[0] + hi[0]) / 2 - 5, (lo[1] + hi[1]) / 2, lo[2] + 5])
