@@ -1504,8 +1504,15 @@ def check_new_ui_workshop(browser, site: str) -> str:
         assert page.locator("#step-title").inner_text() == "Part"
         rail = page.locator(".ui-rail").inner_text()
         assert "Tools" in rail and "Setup" not in rail, rail
+        assert "STEP works best" in page.locator(".drop-wrap").inner_text()
+        # The samples open as STEP here (T-664).
+        page.get_by_role("button", name="Sample parts").click()
+        page.locator(".sample-card", has_text="Wall hook").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' && fdmUI.store.get().part?.name === 'hook.step'", timeout=240_000)
+        assert page.evaluate("() => fdmUI.services.getPart().stepBytes?.length > 0 && fdmUI.services.getPart().faceIds?.length > 0")
+        page.evaluate("() => fdmUI.go('part')")
         page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "l_bracket.step"))
-        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' && fdmUI.store.get().catalog", timeout=240_000)
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' && fdmUI.store.get().part?.name === 'l_bracket.step' && fdmUI.store.get().catalog", timeout=240_000)
         page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
         assert page.locator("[data-role=shop-tools] [data-tool=tolerances]").count() == 1
         assert page.locator(".app-header .workflow").inner_text() == "Tools for your design"
