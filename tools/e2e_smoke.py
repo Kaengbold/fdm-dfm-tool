@@ -763,6 +763,66 @@ def show_comparison_row(page, key: str):
     return row
 
 
+def check_new_ui_custom(browser, site: str) -> str:
+    """The Custom analysis (T-659): the fourth card opens a dialog filled with what Complete would use; changed values
+    are kept for the part (Change them shows them, Back to the defaults refills, Cancel keeps the saved ones) and the
+    run uses them (orientations, target, layer height)."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="Optimize your print").click()
+        page.get_by_role("button", name="Sample parts").click()
+        page.wait_for_function("() => document.querySelectorAll('.sample-thumb.is-loading').length === 0", timeout=30_000)
+        page.locator(".sample-card", has_text="Wall hook").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
+        page.evaluate("""async () => {
+          const e = fdmUI.services.engine;
+          await e.call('set_expert', { values: { 'analysis.strength_voxels': 2500 } });
+          const reg = (await e.call('regions')).regions;
+          const back = reg.reduce((a, r) => (r.normal[1] < a.normal[1] ? r : a)).id;
+          const top = reg.filter((r) => r.normal[2] > 0.99).reduce((a, r) => (r.area_mm2 > a.area_mm2 ? r : a)).id;
+          fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s', material: 'pla' }, goal: 'balanced',
+            holds: [{ region: back, type: 'clamped' }], loads: [{ region: top, newtons: 49, direction: [0, 0, -1] }] });
+          fdmUI.go('analyse'); }""")
+        page.get_by_role("radio", name=re.compile("^Custom")).click()
+        dialog = page.locator("[data-role=custom-dialog]")
+        dialog.wait_for(state="visible", timeout=60_000)
+        poses = dialog.get_by_label("Orientations to compare", exact=True)
+        assert poses.input_value() == "6", poses.input_value()
+        assert dialog.get_by_label("Strength target (×)").input_value() == "3"
+        assert dialog.get_by_label("Strength simulation detail (cubes)").input_value() == "2500"
+        poses.fill("2")
+        dialog.get_by_label("Strength target (×)").fill("4.5")
+        dialog.get_by_label("Layer heights to try (mm)").fill("0.28")
+        dialog.get_by_label("Print time", exact=True).fill("2")
+        page.screenshot(path=str(OUT / "custom_dialog_1280x720.png"))
+        page.get_by_role("button", name="Use these settings").click()
+        page.wait_for_selector("[data-role=custom-dialog]", state="detached")
+        saved = page.evaluate("async () => { const s = fdmUI.store.get(); const a = (await import('./steps/args.js')).optimizeArgs(s); return [s.depth, s.custom, a.depth, a.custom, a.weights]; }")
+        assert saved[0] == "custom" and saved[1]["poses"] == 2 and saved[1]["target"] == 4.5, saved
+        assert saved[2] == "complete" and saved[3]["poses"] == 2 and saved[3]["layer_heights"] == [0.28] and saved[4]["time"] == 2, saved
+        assert "Your own settings for this part" in page.locator(".panel-body").inner_text()
+        page.locator("[data-role=custom-edit]").click()
+        dialog.wait_for(state="visible", timeout=60_000)
+        assert dialog.get_by_label("Orientations to compare", exact=True).input_value() == "2"
+        dialog.get_by_role("button", name="Back to the defaults").click()
+        assert dialog.get_by_label("Orientations to compare", exact=True).input_value() == "6"
+        page.get_by_role("button", name="Cancel").click()
+        assert page.evaluate("() => fdmUI.store.get().custom.poses") == 2
+        page.get_by_role("button", name="Start optimization").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Options'", timeout=300_000)
+        r = page.evaluate("() => { const r = fdmUI.store.result('optimize'); return [r.options.map((o) => [o.layer_height, o.target]), new Set(r.more.map((o) => o.up.join())).size]; }")
+        assert all(lh == 0.28 and target == 4.5 for lh, target in r[0]), r
+        assert r[1] <= 2, r
+        assert not errors, errors
+        return f"dialog opened at Complete's values (6 orientations, ×3, 2500 cubes); custom 2 orientations, ×4.5, 0.28 mm kept and used: {r[0]}"
+    finally:
+        page.close()
+
+
 def check_new_ui_options(browser, site: str) -> str:
     """The new UI's Options step (T-551): aligned columns from a real optimizer run; pin PLA, re-optimize, every new
     column uses PLA; an option below the target warns before it can be used. T-553: walls edited inside a column
@@ -2062,6 +2122,7 @@ CHECKS = [
     ("hover picker", "check_new_ui_picker"),
     ("loads", "check_new_ui_loads"),
     ("analyse", "check_new_ui_analyse"),
+    ("custom analysis", "check_new_ui_custom"),
     ("options", "check_new_ui_options"),
     ("simulation", "check_new_ui_simulation"),
     ("simulation, heat", "check_new_ui_heat"),
