@@ -95,6 +95,12 @@ for (const file of files) {
   t = performance.now();
   const { edits } = call("design", { up: orientations[0].up, profile: { material: "abs" } });
   const design = secs(t);
+  // Problems runs the check and then the design suggestions for the same setup; the second reuses the first's work.
+  call("check", { up: orientations[0].up, profile: { material: "abs" } });
+  t = performance.now();
+  const again = call("design", { up: orientations[0].up, profile: { material: "abs" } }).edits.length;
+  const designAfter = secs(t);
+  if (again !== edits.length) throw new Error(`design after its check: ${again} edits, alone ${edits.length}`);
   t = performance.now();
   const lost = call("compare_nozzles", { up: orientations[0].up, profile: {} }).map((r) => r.lost_mm3);
   const nozzles = secs(t);
@@ -123,5 +129,5 @@ for (const file of files) {
   console.log(`ok ${name}: ${opt} in ${optSec} s`);
   console.log(`ok ${name}: ${info.faces} faces, ${reg.regions.length} regions (${reg.feature_edges.meta.length} feat/${reg.concave_edges.meta.length} conc edges), ` +
     `${orientations.length} orientations, findings ${counts.join("/")}, ${edits.length} edits, ` +
-    `lost detail ${lost.join("/")} mm³, gap notes ${gap} | load ${load} s, regions ${regionsSec} s, orient ${orient} s, check ${check} s each, design ${design} s, nozzles ${nozzles} s, box ${boxes} s`);
+    `lost detail ${lost.join("/")} mm³, gap notes ${gap} | load ${load} s, regions ${regionsSec} s, orient ${orient} s, check ${check} s each, design ${design} s (after its check ${designAfter} s), nozzles ${nozzles} s, box ${boxes} s`);
 }
