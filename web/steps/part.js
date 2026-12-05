@@ -7,6 +7,7 @@ import { Button } from "../ui/button.js";
 import { openModal, showToast } from "../ui/overlay.js";
 import { registerStep } from "../shell.js";
 import { t } from "../i18n.js";
+import { nextStep } from "../flow.js";
 import { parseStl, thumbnail } from "../viewport/stage.js";
 
 const UPLOAD = ["M12 15V3m0 0-4 4m4-4 4 4", "M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"];
@@ -82,7 +83,7 @@ export async function loadPart({ name, bytes, store, go, services, rerender }) {
       };
       showToast({ message: t("part.damaged"), tone: "warn", action: { label: t("ui.more"), onClick: () => openModal({ title: t("part.damagedTitle"), body: t("part.damagedMore", counts) }) } });
     }
-    go("setup");
+    go(nextStep("part", store.get()));
   } catch (err) {
     if (err?.name === "Cancelled" || err?.constructor?.name === "Cancelled") { set({ mode: "idle" }); return; }
     set({ mode: "error", message: err?.message ?? String(err) });
@@ -124,7 +125,7 @@ async function openProject({ name, bytes, store, go, services, set }) {
       holds, loads, noLoads: false,
     }, { undoable: false });
     view = { mode: "idle" };
-    go("setup");
+    go(nextStep("part", store.get()));
   } catch (err) {
     if (err?.name === "Cancelled") { set({ mode: "idle" }); return; }
     set({ mode: "error", message: err?.message ?? String(err) });

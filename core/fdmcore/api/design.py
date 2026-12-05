@@ -69,6 +69,79 @@ def design(up, profile: dict | None = None, params: dict | None = None, keep_cle
     }
 
 
+def _hand_id(kind: str, *values) -> str:
+    """A stable id for a hand-placed change: the same click and size give the same id (it replaces itself in the
+    app's batch), different ones don't clash."""
+    import hashlib
+    import json
+
+    return f"hand-{kind}-{hashlib.md5(json.dumps(values, default=float).encode()).hexdigest()[:8]}"
+
+
+def hand_edge(point, up, size: float = 1.0, shape: str = "round", profile: dict | None = None) -> dict:
+    """The Tools mode's Round / chamfer (T-662): a round or chamfer of ``size`` mm on the edge nearest ``point`` (a
+    click on the part, part coordinates). An inside corner gets plastic added, an outside edge is cut back; a round
+    that would hang over in this build direction (``up``) is a 45° chamfer there. One design edit (like design()'s,
+    with its CAD intent for the STEP write-back) plus ``edge_points`` along the chosen edge to show it."""
+    from ..handedits import edge_edit
+    from ..regions import find_regions
+
+    s = _S._require()
+    if s.regions is None:
+        s.regions = find_regions(s.mesh)
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    edit = edge_edit(s.mesh, point, float(size), shape, up, float(p.material["max_overhang_deg"]), np.asarray(s.regions),
+                     edit_id=_hand_id("edge", [round(v, 2) for v in point], round(float(size), 2), shape))
+    edit["source"] = "request"
+    edit["placed_by_user"] = True  # the user chose it: no "the part got bigger" refusal (an emboss does grow it)
+    _load._cad_refs(edit["intent"])
+    return edit
+
+
+def hand_gaps(points, up, normals=None, profile: dict | None = None, row: bool = False) -> dict:
+    """The Tools mode's Strength gaps (T-662): hidden upright pin holes inside the part at the clicked ``points``
+    (part coordinates, ``normals`` their faces' outward normals), or, with ``row``, every few millimetres from the
+    first point to the second. The slicer prints walls round each, so the part gets solid ribs there. One design edit
+    (cuts, exact cylinders for STEP); spots where the part is too thin come back in ``refused``."""
+    from ..handedits import gap_pins, row_points
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    pts = [[float(v) for v in q] for q in points]
+    if row:
+        if len(pts) != 2:
+            raise ValueError("A row needs two spots")
+        n = normals[0] if normals else None
+        pts = row_points(pts[0], pts[1])
+        normals = [n] * len(pts)
+    edit = gap_pins(s.mesh, up, pts, normals, p.line_width,
+                    edit_id=_hand_id("gaps", [[round(v, 2) for v in q] for q in pts]))
+    edit["source"] = "request"
+    edit["placed_by_user"] = True  # the user chose it: no "the part got bigger" refusal (an emboss does grow it)
+    _load._cad_refs(edit["intent"])
+    return edit
+
+
+def hand_text(point, up, text: str, mode: str = "engrave", height: float = 8.0, depth: float | None = None,
+              stroke: float | None = None, angle: float = 0.0, profile: dict | None = None) -> dict:
+    """The Tools mode's Text (T-663): ``text`` engraved into or embossed on the flat face clicked at ``point``,
+    capitals ``height`` mm tall, turned ``angle`` degrees. Sizes left out follow the nozzle and layer height (strokes
+    about 2 lines wide, at least 2 layers deep); ``warnings`` says in plain words what would print badly. One design
+    edit with exact prisms for the STEP write-back."""
+    from ..handedits import text_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    edit = text_edit(s.mesh, point, text, mode, up, float(height), depth, stroke, float(angle), p.line_width, float(p.layer_height),
+                     edit_id=_hand_id("text", [round(v, 2) for v in point], text, mode, height, depth, stroke, angle))
+    edit["source"] = "request"
+    edit["placed_by_user"] = True  # the user chose it: no "the part got bigger" refusal (an emboss does grow it)
+    _load._cad_refs(edit["intent"])
+    return edit
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()

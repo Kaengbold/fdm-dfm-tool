@@ -676,6 +676,8 @@ def optimize_print(
     change: str = "slicer",
     faces: dict | None = None,
     budget_seconds: float | None = None,
+    weights: dict | None = None,
+    custom: dict | None = None,
 ) -> dict:
     """The best 2–4 ways to print the loaded part for a goal (strong / balanced / fast / light / quality):
     orientation, material, nozzle, layer height, walls, top/bottom and infill, each checked for strength at its
@@ -688,10 +690,22 @@ def optimize_print(
     guess_visible_faces (what the app does for quality): orientations with support on them rank lower. Returns
     ``options`` (with ``settings`` to pass to export_3mf), ``feasible`` and, if nothing reaches the target, ``ways_out``.
     ``budget_seconds``: stop searching after about that long and pick from what was checked (``ended_early``; run it
-    again without a budget to search the rest)."""
+    again without a budget to search the rest). ``weights``: the goal's weights changed (time, plastic, support,
+    orientation, strength, warp, price). ``custom``: a Custom analysis, the user's own search settings for this run
+    (start from custom_analysis_defaults and change what they asked for)."""
     profile = {"printer": printer, "nozzle": nozzle, "use_temp_c": use_temp_c, "constant_load": constant_load}
     return _clean(api.optimize(goal, loads, depth, profile, owned, materials, nozzles, {"temp_c": use_temp_c, "touches": touches or []},
-                               constraints, change, faces, budget_seconds))
+                               constraints, change, faces, budget_seconds, weights, custom))
+
+
+@server.tool()
+def custom_analysis_defaults(goal: str = "balanced", depth: str = "complete", printer: str = "bambu_p1s", material: str = "pla",
+                             nozzle: str = "0.4", change: str = "both") -> dict:
+    """What optimize_print at ``depth`` would use (the app's Custom analysis starts from these): how many
+    orientations it tries and refines, materials, the strength target, layer heights, local reinforcement, the
+    strength grid, the goal's weights, and the allowed range of each number. Change the ones the user asks for and
+    pass them as ``custom`` (and ``weights``) to optimize_print."""
+    return _clean(api.search_defaults(goal, depth, _profile(printer, material, nozzle), change))
 
 
 @server.tool()
@@ -1093,6 +1107,45 @@ def split_part(output_folder: str, joint: str = "pins", purpose: str = "fit", pr
             "rotations": [p["rotation"] for p in plan["pieces"]], "explanation": plan["explanation"]}
 
 
+@server.tool()
+def round_edge(point: list[float], output_path: str, up: list[float], size: float = 1.0, shape: str = "round",
+               printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Round / chamfer: a round (``shape`` "round") or 45° chamfer ("chamfer") of ``size`` mm on
+    the sharp edge nearest ``point`` (part coordinates, within 3 mm), along that one edge line. An inside corner gets
+    plastic added (stronger), an outside edge is cut back; with build direction ``up`` a round that would hang over
+    becomes a chamfer and ``description`` says so. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_edge(point, up, size, shape, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_strength_gaps(points: list[list[float]], output_path: str, up: list[float], normals: list[list[float]] | None = None,
+                      row: bool = False, printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Strength gaps: thin hidden pin holes inside the part at ``points`` (spots on its surface,
+    part coordinates; ``normals`` their faces' outward normals, e.g. from list_faces), or with ``row`` every few mm
+    from the first point to the second. The slicer prints walls round each hole, so the part gets solid ribs there
+    (stronger without changing its outside). Spots where the part is too thin come back in ``refused``. Saved as STL
+    at ``output_path`` and loaded as the part."""
+    edit = api.hand_gaps(points, up, normals, _profile(printer, material, nozzle), row)
+    return {"made": edit["title"], "description": edit["description"], "refused": edit.get("refused", []),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_text(point: list[float], text: str, output_path: str, up: list[float], mode: str = "engrave", height: float = 8.0,
+             depth: float | None = None, stroke: float | None = None, angle: float = 0.0, printer: str = "bambu_p1s",
+             material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Text: ``text`` engraved into ("engrave") or raised on ("emboss") the flat face at
+    ``point`` (part coordinates), capitals ``height`` mm tall, turned ``angle`` degrees, in a single-stroke font
+    (A–Z, 0–9, common signs). ``depth`` and ``stroke`` (line width, mm) left out follow the nozzle and layer height.
+    ``warnings`` says in plain words what would print badly (too thin, too shallow, over the face's edge, missing
+    characters): pass them on. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_text(point, up, text, mode, height, depth, stroke, angle, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1169,6 +1222,10 @@ API_TOOLS = {
     "compare_nozzles": "compare_nozzles",
     "optimize": "optimize_print",
     "estimate_runtime": "estimate_optimize_runtime",
+    "search_defaults": "custom_analysis_defaults",
+    "hand_edge": "round_edge",
+    "hand_gaps": "add_strength_gaps",
+    "hand_text": "add_text",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP
