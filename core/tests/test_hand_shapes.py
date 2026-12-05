@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import shapely
 
 from fdmcore import api
 from fdmcore.api import session as S
@@ -230,3 +231,54 @@ def test_an_upright_corner_gets_no_gussets():
     _load("l_bracket")
     with pytest.raises(ValueError, match="No inside corner"):
         api.hand_gussets([29.9, 0, 4.9], UP)  # an outside edge
+
+
+# ---------------------------------------------------------------- T-670 mouse ears
+
+EAR_AREA = 0.5 * 64 * 5.0 ** 2 * np.sin(2 * np.pi / 64)  # a 10 mm ear (64-sided)
+
+
+def test_a_mouse_ear_at_the_clicked_corner_and_at_every_corner():
+    """A 40 × 20 mm block: a 10 mm ear centred on a corner shows three quarters of itself, one layer (0.2 mm) thick."""
+    from fdmcore.slicer import section
+
+    part = _boxes(((0, 0, 0), (40, 20, 10)))
+    one = api.hand_ears([1, 1, 5], UP)
+    assert one["title"] == "Mouse ear at this corner" and one["op"] == "add" and one["warnings"] == []
+    assert [s["kind"] for s in one["intent"]["shapes"]] == ["ring"]
+    out = _applied(part, one)
+    assert out.volume() - part.volume() == pytest.approx(0.75 * EAR_AREA * 0.2, rel=0.01)
+    assert out.bounds()[0] == pytest.approx([-5, -5, 0], abs=1e-4)  # at (0, 0), flush with the bed
+    assert api.hand_ears([3, 2, 1], UP)["id"] == one["id"]  # another click on the same corner: the same ear
+    every = api.hand_ears([20, 10, 10], UP, 10, 2, True)
+    assert every["title"] == "Mouse ears at 4 corners"
+    out = _applied(part, every)
+    assert out.volume() - part.volume() == pytest.approx(4 * 0.75 * EAR_AREA * 0.4, rel=0.01)
+    assert section(out.triangles, 0.5).area == pytest.approx(40 * 20, abs=0.01)  # two layers only
+
+
+def test_mouse_ears_stay_out_of_a_hole_in_the_first_layer():
+    """A square frame (30 mm, 3 mm walls): an ear at an outer corner would reach into the hole; it's cut back, the
+    hole's first layer stays open."""
+    from fdmcore.slicer import section
+
+    part = _boxes(((0, 0, 0), (30, 3, 8)), ((0, 27, 0), (30, 30, 8)), ((0, 0, 0), (3, 30, 8)), ((27, 0, 0), (30, 30, 8)))
+    edit = api.hand_ears([0, 0, 0], UP, every=True)
+    assert any("cut back" in w for w in edit["warnings"])
+    out = _applied(part, edit)
+    first = section(out.triangles, 0.1)
+    assert first.area < section(part.triangles, 0.1).area + 4 * 0.75 * EAR_AREA - 0.5
+    assert first.intersection(shapely.box(3.05, 3.05, 26.95, 26.95)).area < 1e-6
+
+
+def test_no_ears_away_from_a_corner_or_on_a_round_part():
+    _boxes(((0, 0, 0), (40, 20, 10)))
+    with pytest.raises(ValueError, match="No corner on the bed near there"):
+        api.hand_ears([20, 10, 10], UP)
+    m3d = pytest.importorskip("manifold3d")
+    from fdmcore.mesh import to_binary_stl
+
+    mesh = m3d.Manifold.cylinder(10, 15, 15, 96).to_mesh()
+    api.load(to_binary_stl(Mesh(np.asarray(mesh.vert_properties)[:, :3][np.asarray(mesh.tri_verts)])), "puck.stl")
+    with pytest.raises(ValueError, match="no sharp corners"):
+        api.hand_ears([0, 0, 0], UP, every=True)

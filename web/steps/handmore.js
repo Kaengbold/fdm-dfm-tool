@@ -4,6 +4,7 @@
 // Screw hole (T-667): a screw, heat-set insert, bolt or nut hole at the clicked spot, sized from the fastener table.
 // Teardrop (T-668): click a sideways round hole; its top becomes a 90° point or a flat roof, so it doesn't sag.
 // Gussets (T-669): click an inside corner; triangles spread along it tie the two faces together.
+// Mouse ears (T-670): thin pads on the bed at a corner you click, or at every sharp corner.
 import { h } from "../ui/dom.js";
 import { SegmentedControl } from "../ui/choice.js";
 import { NumberField } from "../ui/numberfield.js";
@@ -95,4 +96,27 @@ export const gussetTool = makeTool("gussets", gussetState,
 gussetTool.fresh = () => ({ point: null });
 gussetTool.onPick = pickAt(gussetTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool };
+// ---------- Mouse ears at the corners on the bed ----------
+
+const earState = { where: "corner", diameter: 10, layers: 1, point: null, edit: null, error: null, busy: false };
+const earsReady = () => earState.where === "all" || earState.point;
+export const earTool = makeTool("ears", earState,
+  (s, services) => call(services, "hand_ears", { point: earState.point ?? [0, 0, 0], up: TOOLS_UP, diameter: earState.diameter,
+    layers: earState.layers, every: earState.where === "all", profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const ask = () => { if (earsReady()) tool.ask(store, services); };
+    const num = (key, label, opts) => NumberField({ label, value: st[key], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) { st[key] = v; ask(); } } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.ears.how")),
+      SegmentedControl({ label: t("hand.ears.where"), size: "small", value: st.where, options: ["corner", "all"].map((v) => ({ value: v, label: t(`hand.ears.${v}`) })),
+        onChange: (v) => { st.where = v; st.edit = null; ask(); services.rerender(); } }),
+      h("div", { class: "shop-fields" }, num("diameter", t("hand.ears.diameter"), { min: 4, max: 30, units: [{ value: "mm", label: "mm" }] }),
+        num("layers", t("hand.ears.layers"), { min: 1, max: 3 })),
+      h("p", { class: "ui-hint" }, t("hand.ears.layersHint")));
+    status(tool, body, store, services, earsReady() ? null : t("hand.ears.pick"));
+  });
+earTool.fresh = () => ({ point: null, where: "corner" });
+earTool.onPick = (hit, store, services) => { earState.where = "corner"; earState.point = hit.point; earTool.ask(store, services); };
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool };

@@ -1198,6 +1198,19 @@ def add_gussets(point: list[float], output_path: str, up: list[float], size: flo
             **_save_and_load_edits(api._require().mesh, [edit], output_path)}
 
 
+
+@server.tool()
+def add_mouse_ears(point: list[float], output_path: str, up: list[float], diameter: float = 10.0, layers: int = 1,
+                   every: bool = False, printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Mouse ears: thin round pads ``diameter`` mm across and ``layers`` layers thick on the bed,
+    centred on the sharp first-layer corner nearest ``point`` (part coordinates) for build direction ``up``, or on all
+    of them with ``every``. They keep the corners from lifting (warping) and snap off after printing. ``warnings`` in
+    plain words. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_ears(point, up, diameter, layers, every, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1282,6 +1295,7 @@ API_TOOLS = {
     "hand_hole": "add_fastener_hole",
     "hand_roof": "shape_hole_top",
     "hand_gussets": "add_gussets",
+    "hand_ears": "add_mouse_ears",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP

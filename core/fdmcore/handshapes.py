@@ -627,3 +627,85 @@ def gusset_edit(mesh: Mesh, point, up, size: float = 8.0, thickness: float | Non
                  intent=_intent("rib", {"thickness_mm": th, "count": count_made}, shapes))
     edit["warnings"] = warnings
     return edit
+
+
+# ---------------------------------------------------------------- T-670 mouse ears at the corners on the bed
+
+EAR_DIAMETER_RANGE = (4.0, 30.0)  # mm
+EAR_LAYERS = (1, 3)  # 1–2 layers is usual: thin enough to snap off, a third for a big part in ABS
+EAR_MAX_ANGLE = 125.0  # a corner this sharp or sharper (inside angle, degrees) gets an ear, OrcaSlicer's brim-ear default
+EAR_REACH_MM = 15.0  # a click this close (seen from above) to a corner on the bed picks it
+EAR_SIDES = 64
+
+
+def bed_corners(outline: Polygon, max_angle: float = EAR_MAX_ANGLE, detail: float = 1.0) -> np.ndarray:
+    """The outside corners of a first-layer outline with an inside angle of ``max_angle`` or less: where warping
+    starts. The outline is simplified by ``detail`` mm first, so a curve's many small turns are no corners."""
+    ring = shapely.geometry.polygon.orient(outline, 1.0).exterior
+    simple = ring.simplify(detail, preserve_topology=False)
+    xy = np.asarray((simple if len(simple.coords) > 4 else ring).coords)[:-1]
+    a, b = xy - np.roll(xy, 1, axis=0), np.roll(xy, -1, axis=0) - xy
+    turn = np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1))  # counter-clockwise: left turns convex
+    return xy[turn >= np.radians(180.0 - max_angle) - 1e-9]
+
+
+def ears_edit(mesh: Mesh, point, up, diameter: float = 10.0, layers: int = 1, layer_height: float = 0.2,
+              every: bool = False, edit_id: str = "hand-ears") -> dict:
+    """Mouse ears: thin round pads ``diameter`` mm across and ``layers`` layers thick on the bed, centred on the sharp
+    corner of the first layer nearest ``point`` (``every``: on all of them), for build direction ``up``. They hold the
+    corners down where warping starts and snap off after printing. Exact cylinders for STEP; a pad that would fill a
+    hole in the first layer is trimmed to stay out of it."""
+    from .additions import extrude
+    from .features import _axis_prism, _edit, _intent, _polygon_prism, _ring_shape
+    from .slicer import parts, section
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    d = float(np.clip(diameter, *EAR_DIAMETER_RANGE))
+    n_layers = int(np.clip(layers, *EAR_LAYERS))
+    h = n_layers * float(layer_height)
+    fr = PrintFrame(mesh, up)
+    base = parts(section(fr.mesh.triangles, min(0.5 * float(layer_height), 0.1)), min_area=0.5)
+    if not base:
+        raise ValueError("Nothing of the part sits on the bed in this build direction")
+    corners = np.concatenate([bed_corners(p) for p in base] or [np.empty((0, 2))])
+    if not len(corners):
+        raise ValueError("The part has no sharp corners on the bed: its outline is round, where ears help little. "
+                         "A brim in the slicer holds it all round")
+    if not every:
+        c = fr.to_print(point)[:2]
+        dist = np.linalg.norm(corners - c, axis=1)
+        if dist.min() > EAR_REACH_MM:
+            raise ValueError("No corner on the bed near there: click close to a corner where the part stands on the bed")
+        corners = corners[[int(dist.argmin())]]
+    footprint = shapely.union_all(base)
+    holes = shapely.union_all([Polygon(r) for p in base for r in p.interiors])
+    holes = shapely.difference(holes, footprint) if not holes.is_empty else holes
+    pieces, shapes, trimmed = [], [], 0
+    for cx, cy in corners:
+        disc = Point(cx, cy).buffer(d / 2, EAR_SIDES // 4)
+        if not holes.is_empty and disc.intersects(holes):
+            pad = shapely.difference(disc, holes)
+            trimmed += 1
+            for q in _parts(pad):
+                prism = extrude(q, 0.0, h)
+                if prism is None:
+                    continue
+                pieces.append(fr.to_part(prism))
+                shapes.append(_polygon_prism(q, fr.to_part, 0.0, h, add=True))
+            continue
+        f = {"center": fr.to_part([cx, cy, 0.0]), "axis": up}
+        pieces.append(_axis_prism(f, Point(0, 0).buffer(d / 2, EAR_SIDES // 4), 0.0, h))
+        shapes.append(_ring_shape(f, 0.0, d / 2, 0.0, h, True))
+    k = len(corners)
+    warnings = []
+    if trimmed:
+        warnings.append("Ears near a hole are cut back so they don't cover it")
+    if h > 0.6:
+        warnings.append(f"{h:.1f} mm is thick for ears: they hold well but are harder to snap off cleanly")
+    title = f"Mouse ear{'s' if k > 1 else ''} at {k} corner{'s' if k > 1 else ''}" if every else "Mouse ear at this corner"
+    size = f"{d:g} mm across and {n_layers} layer{'s' if n_layers > 1 else ''} ({h:.2f} mm) thick on the bed"
+    desc = (f"Thin round pads {size} hold the corners down" if k > 1 else f"A thin round pad {size} holds the corner down") +         f", where the part starts to lift when it cools (warping). Snap or cut {'them' if k > 1 else 'it'} off after printing."
+    edit = _edit(edit_id, "hand_ears", title, desc, pieces, op="add", param=None,
+                 intent=_intent("slab", {"diameter_mm": d, "height_mm": h, "count": k}, shapes))
+    edit["warnings"] = warnings
+    return edit

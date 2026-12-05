@@ -203,6 +203,22 @@ def hand_gussets(point, up, size: float = 8.0, thickness: float | None = None, c
                              edit_id=_hand_id("gussets", [round(v, 2) for v in point], size, thickness, count)))
 
 
+
+def hand_ears(point, up, diameter: float = 10.0, layers: int = 1, every: bool = False, profile: dict | None = None) -> dict:
+    """The Tools mode's Mouse ears (T-670): thin round pads ``diameter`` mm across, ``layers`` layers thick, on the bed
+    at the sharp first-layer corner nearest ``point`` (part coordinates; ``every``: at all of them) for build direction
+    ``up``, to keep the corners from lifting. One design edit (adds plastic) with exact cylinders."""
+    from ..handshapes import ears_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    edit = ears_edit(s.mesh, point, up, float(diameter), int(layers), float(p.layer_height), bool(every))
+    # Named by the corners it covers, not the click: a second click on the same corner replaces the ear.
+    edit["id"] = _hand_id("ears", edit["intent"]["shapes"])
+    return _hand(edit)
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()
