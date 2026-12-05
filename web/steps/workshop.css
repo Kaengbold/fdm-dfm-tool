@@ -13,3 +13,4 @@
 .shop-hand { padding: var(--s-3); border: 1px solid var(--line-strong); border-radius: var(--r); }
 .shop-hand__head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
 .shop-pick { margin: 0; padding: var(--s-2) var(--s-3); border-radius: var(--r); background: var(--accent-soft); font-size: var(--fs-sm); }
+.shop-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-2); }

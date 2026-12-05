@@ -28,6 +28,7 @@ export const TOOL_CARDS = [
   { id: "tolerances", open: (go) => go("tolerances") },
   { id: "edge", hand: "edge" },
   { id: "gaps", hand: "gaps" },
+  { id: "text", hand: "text" },
 ];
 let active = null; // the hand tool open in the panel (HAND_TOOLS key)
 let wired = false;

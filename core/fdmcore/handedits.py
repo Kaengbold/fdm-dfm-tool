@@ -254,3 +254,196 @@ def row_points(a, b, spacing: float = GAP_SPACING_MM) -> list[list[float]]:
     a, b = np.asarray(a, float), np.asarray(b, float)
     n = max(1, int(np.floor(np.linalg.norm(b - a) / spacing)))
     return [(a + (b - a) * k / n).tolist() for k in range(min(n, MAX_GAPS - 1) + 1)]
+
+
+TEXT_MIN_STROKES = 5  # capitals at least this many stroke widths tall, or their holes (A, B, 8…) close up
+TEXT_DEPTH_LAYERS = 2  # engraved / embossed at least this many layers deep, or it doesn't show
+TEXT_DEFAULT_DEPTH = 0.6  # mm
+TEXT_MAX_CHARS = 40
+
+
+def _face_frame(n: np.ndarray, up, angle_deg: float) -> tuple[np.ndarray, np.ndarray]:
+    """Reading directions on a face with outward normal ``n``: (right, text-up). Text stands upright on a side face
+    (its up is the build direction's), reads along +X on a face looking up or down; ``angle_deg`` turns it."""
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    v = up - n * (up @ n)
+    if np.linalg.norm(v) < 0.3:  # a face looking up or down: text up is the part's +Y (seen from outside)
+        y = np.array([0.0, 1.0, 0.0])
+        v = y - n * (y @ n)
+    v /= np.linalg.norm(v)
+    u = np.cross(v, n)
+    a = np.radians(angle_deg)
+    return np.cos(a) * u + np.sin(a) * v, -np.sin(a) * u + np.cos(a) * v
+
+
+def text_edit(mesh: Mesh, point, text: str, mode: str, up, height: float = 8.0, depth: float | None = None,
+              stroke: float | None = None, angle: float = 0.0, line_width: float = 0.42, layer_height: float = 0.2,
+              edit_id: str = "hand-text") -> dict:
+    """Engraved (``mode`` "engrave": cut in) or embossed ("emboss": standing out) ``text`` centred at ``point`` on a
+    flat face, capitals ``height`` mm tall, ``depth`` mm deep, strokes ``stroke`` mm wide (default: about 2 line widths
+    or an eighth of the height, whichever is more). ``warnings`` says, in plain words, what will print badly: too thin,
+    too shallow, too small, or running over the face's edge. Exact prisms for the STEP write-back."""
+    import shapely
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.ops import unary_union
+
+    from .api.zones import _surface_normal
+    from .features import _edit, _intent, _polygon_prism
+    from .textfont import layout, unsupported
+
+    if mode not in ("engrave", "emboss"):
+        raise ValueError("mode must be engrave or emboss")
+    text = " ".join(str(text).split())[:TEXT_MAX_CHARS]
+    if not text:
+        raise ValueError("Type the text first")
+    missing = unsupported(text)
+    point = np.asarray(point, float)
+    n = _surface_normal(mesh, point, tol=0.2)
+    if n is None:
+        raise ValueError("Click on the part's surface")
+    height = float(np.clip(height, 1.0, 200.0))
+    stroke = float(stroke) if stroke else max(2 * line_width, height / 8)
+    depth = float(depth) if depth else max(TEXT_DEFAULT_DEPTH, TEXT_DEPTH_LAYERS * layer_height)
+    strokes, width = layout(text, height, min_gap_mm=stroke * 1.6)
+    lines = [LineString(s) if len(s) > 1 else Point(s[0]) for s in strokes]
+    shape = unary_union([shapely.buffer(g, stroke / 2, quad_segs=3) for g in lines])
+    polys = [p for p in getattr(shape, "geoms", [shape]) if isinstance(p, Polygon) and not p.is_empty]
+    if not polys:
+        raise ValueError("No letters to make")
+    u, v = _face_frame(n, up, angle)
+    to_part = lambda pts: point + pts[:, :1] * u + pts[:, 1:2] * v + pts[:, 2:3] * n
+    z0, z1 = (-OUT_MM, depth) if mode == "emboss" else (-depth, OUT_MM)
+    pieces, shapes = [], []
+    for poly in polys:
+        made = [to_part(q.reshape(-1, 3)).reshape(-1, 3, 3) for q in letter_pieces(poly, z0, z1)]
+        if not made:
+            continue
+        pieces += made
+        shapes.append(_polygon_prism(poly, to_part, z0, z1, add=mode == "emboss"))
+    warnings = []
+    if missing:
+        warnings.append(f"Left out what this font doesn't have: {' '.join(missing)}")
+    if stroke < 2 * line_width - 1e-6:
+        warnings.append(f"The strokes are thinner than 2 lines of your nozzle ({2 * line_width:.2f} mm): they may not print")
+    if depth < TEXT_DEPTH_LAYERS * layer_height - 1e-6:
+        warnings.append(f"Less than {TEXT_DEPTH_LAYERS} layers deep: the letters will hardly show")
+    if height < TEXT_MIN_STROKES * stroke - 1e-6:
+        warnings.append(f"Too small for strokes this wide: make the letters at least {TEXT_MIN_STROKES * stroke:.1f} mm tall "
+                        "or the holes in A, B, 8 close up")
+    if not _on_face(mesh, point, n, u, v, shape):
+        warnings.append("The text runs over the edge of this face")
+    if mode == "engrave" and n @ (np.asarray(up, float) / np.linalg.norm(up)) < -0.7:
+        warnings.append("Engraved into a face that looks down, the letters' tops hang in the air: emboss it or put it on top")
+    verb = "Engrave" if mode == "engrave" else "Emboss"
+    edit = _edit(edit_id, "hand_text", f'{verb} "{text}"',
+                 f"{height:.0f} mm letters, {depth:.1f} mm {'deep' if mode == 'engrave' else 'high'}, strokes {stroke:.2f} mm wide.",
+                 pieces, op="add" if mode == "emboss" else "cut", param=None,
+                 intent=_intent("text", {"height_mm": height, "depth_mm": depth}, shapes))
+    edit["warnings"] = warnings
+    edit["size_mm"] = [round(width + stroke, 2), round(height + stroke, 2)]
+    return edit
+
+
+def _on_face(mesh: Mesh, point: np.ndarray, n: np.ndarray, u: np.ndarray, v: np.ndarray, shape) -> bool:
+    """Does the text's outline lie on the flat face at ``point`` (the triangles in its plane, facing the same way)?"""
+    import shapely
+    from shapely.ops import unary_union
+
+    normals, _ = mesh.normals_and_areas()
+    tris = mesh.triangles
+    flat = (normals @ n > 0.999) & (np.abs((tris.mean(axis=1) - point) @ n) < 0.05)
+    if not flat.any():
+        return False
+    rel = tris[flat] - point
+    flat2d = np.stack([rel @ u, rel @ v], axis=-1)
+    face = unary_union(shapely.polygons(np.concatenate([flat2d, flat2d[:, :1]], axis=1))).buffer(0.01)
+    return bool(face.contains(shape))
+
+
+def letter_pieces(poly, z0: float, z1: float) -> list[np.ndarray]:
+    """Closed prisms (triangles) of a letter's outline from height ``z0`` to ``z1``. A Delaunay cap doesn't follow a
+    thin curved outline exactly (T-junctions the mesh booleans refuse), so: letters with holes are cut into hole-free
+    parts that overlap a hair (the booleans join them), and each part's cap is ear-clipped on its own outline."""
+    out = []
+    for part in _without_holes(poly):
+        ring = np.asarray(part.simplify(0.002).exterior.coords)[:-1, :2]
+        if len(ring) < 3:
+            continue
+        if _signed_area(ring) < 0:
+            ring = ring[::-1]
+        caps = _ear_clip(ring)
+        if caps is None:
+            continue
+        out.append(_ring_prism(ring, caps, z0, z1))
+    return out
+
+
+def _without_holes(poly, overlap: float = 0.01) -> list:
+    """``poly`` cut through each hole by an upright line into parts with no holes (each part a hair wider)."""
+    from shapely.geometry import Polygon, box
+
+    if poly.is_empty or poly.area < 1e-6:
+        return []
+    if not poly.interiors:
+        return [poly]
+    x = Polygon(poly.interiors[0]).centroid.x
+    lo_x, lo_y, hi_x, hi_y = poly.bounds
+    out = []
+    for half in (box(lo_x - 1, lo_y - 1, x + overlap, hi_y + 1), box(x - overlap, lo_y - 1, hi_x + 1, hi_y + 1)):
+        cut = poly.intersection(half)
+        for g in getattr(cut, "geoms", [cut]):
+            if isinstance(g, Polygon):
+                out += _without_holes(g, overlap)
+    return out
+
+
+def _signed_area(ring: np.ndarray) -> float:
+    x, y = ring[:, 0], ring[:, 1]
+    return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))
+
+
+def _ear_clip(ring: np.ndarray) -> np.ndarray | None:
+    """Triangles (k, 3, 2), counter-clockwise, covering a simple counter-clockwise polygon, using only its corners.
+    Only reflex corners can sit inside an ear, so each candidate is tested against those alone. None if it gets stuck
+    (a self-touching outline)."""
+    idx = list(range(len(ring)))
+    tris = []
+    while len(idx) > 3:
+        p = ring[idx]
+        prev, nxt = np.roll(p, 1, axis=0), np.roll(p, -1, axis=0)
+        turn = (p[:, 0] - prev[:, 0]) * (nxt[:, 1] - p[:, 1]) - (p[:, 1] - prev[:, 1]) * (nxt[:, 0] - p[:, 0])
+        reflex = np.flatnonzero(turn <= 1e-12)
+        m = len(idx)
+        for k in np.flatnonzero(turn > 1e-12):
+            a, b, c = prev[k], p[k], nxt[k]
+            others = reflex[(reflex != (k - 1) % m) & (reflex != k) & (reflex != (k + 1) % m)]
+            if len(others) and _in_triangle(p[others], a, b, c).any():
+                continue
+            tris.append([a, b, c])
+            idx.pop(int(k))
+            break
+        else:
+            return None
+    tris.append(list(ring[idx]))
+    return np.asarray(tris, float)
+
+
+def _in_triangle(pts: np.ndarray, a, b, c) -> np.ndarray:
+    """Which ``pts`` lie inside or on triangle abc (counter-clockwise), apart from its corners."""
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[:, 1] - p[1]) - (q[1] - p[1]) * (r[:, 0] - p[0])
+    eps = 1e-12
+    inside = (side(a, b, pts) >= -eps) & (side(b, c, pts) >= -eps) & (side(c, a, pts) >= -eps)
+    corner = np.zeros(len(pts), bool)
+    for q in (a, b, c):
+        corner |= np.all(np.abs(pts - q) < 1e-9, axis=1)
+    return inside & ~corner
+
+
+def _ring_prism(ring: np.ndarray, caps: np.ndarray, z0: float, z1: float) -> np.ndarray:
+    """Closed, outward-wound prism of a counter-clockwise ``ring`` with its cap triangles, from z0 to z1."""
+    lift = lambda xy, z: np.concatenate([xy, np.full((*xy.shape[:-1], 1), z)], axis=-1)
+    bottom, top = lift(caps[:, ::-1], z0), lift(caps, z1)
+    a, b = ring, np.roll(ring, -1, axis=0)
+    walls = [np.stack([lift(a, z0), lift(b, z0), lift(b, z1)], axis=1), np.stack([lift(a, z0), lift(b, z1), lift(a, z1)], axis=1)]
+    return np.concatenate([bottom, top, *walls])
