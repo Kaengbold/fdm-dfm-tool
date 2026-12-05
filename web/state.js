@@ -17,6 +17,7 @@ export const INPUTS = {
   noLoads: "loads",
   details: "loads",
   depth: "depth",
+  custom: "depth",
   option: "option",
   showFaces: "goal",
 };
@@ -38,7 +39,8 @@ export function initialState() {
     loads: [],
     noLoads: false,
     details: { duration: "often", vibration: "no" },
-    depth: "extended",
+    depth: "extended", // fast | extended | complete | custom
+    custom: null, // the Custom analysis's values for this model (T-659): args.customDefaults' shape
     option: null,
     showFaces: [], // Quality: faces the user marked as the ones that must look good (empty: our guess)
     pending: [], // fixes waiting in the Problems batch (T-561)

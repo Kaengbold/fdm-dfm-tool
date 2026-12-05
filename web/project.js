@@ -69,6 +69,8 @@ export function stateToProject(state, { profile, up, loads, faces, settings, zon
     pauses: Array.isArray(state.pauses) && state.pauses.length ? state.pauses.map(Number).filter(Number.isFinite) : undefined,
     boxes: Array.isArray(state.boxes) && state.boxes.length ? state.boxes : undefined,
     zones: Array.isArray(zones) && zones.length ? zones : undefined,
+    // A Custom analysis's values (T-659), and whether it is the one in use.
+    custom: state.custom && typeof state.custom === "object" ? { ...state.custom, on: state.depth === "custom" } : undefined,
   };
 }
 
@@ -117,5 +119,13 @@ export function projectToState(p, was = {}) {
     pauses: Array.isArray(p.pauses) ? p.pauses.map(Number).filter(Number.isFinite) : [],
     boxes,
     showFaces: p.faces?.clean ?? [],
+    ...customFromProject(p.custom),
   };
+}
+
+/** A project's Custom analysis (T-659) as store fields: ``custom`` and, when it was in use, depth "custom". */
+function customFromProject(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const { on, ...custom } = raw;
+  return { custom, ...(on ? { depth: "custom" } : {}) };
 }
