@@ -31,6 +31,7 @@
  "gcode.py",
  "gcode_rewrite.py",
  "handedits.py",
+ "handshapes.py",
  "heat.py",
  "holes.py",
  "importance.py",

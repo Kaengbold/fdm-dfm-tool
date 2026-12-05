@@ -78,6 +78,16 @@ def _hand_id(kind: str, *values) -> str:
     return f"hand-{kind}-{hashlib.md5(json.dumps(values, default=float).encode()).hexdigest()[:8]}"
 
 
+def _hand(edit: dict) -> dict:
+    """A hand-placed change as the app takes it: the user asked for it (no "the part got bigger" refusal, an emboss
+    or a fill does grow it), its CAD faces named for the STEP write-back."""
+    edit["source"] = "request"
+    edit["placed_by_user"] = True
+    if edit.get("intent"):
+        _load._cad_refs(edit["intent"])
+    return edit
+
+
 def hand_edge(point, up, size: float = 1.0, shape: str = "round", profile: dict | None = None) -> dict:
     """The Tools mode's Round / chamfer (T-662): a round or chamfer of ``size`` mm on the edge nearest ``point`` (a
     click on the part, part coordinates). An inside corner gets plastic added, an outside edge is cut back; a round
@@ -93,10 +103,7 @@ def hand_edge(point, up, size: float = 1.0, shape: str = "round", profile: dict 
     point = [float(v) for v in point]
     edit = edge_edit(s.mesh, point, float(size), shape, up, float(p.material["max_overhang_deg"]), np.asarray(s.regions),
                      edit_id=_hand_id("edge", [round(v, 2) for v in point], round(float(size), 2), shape))
-    edit["source"] = "request"
-    edit["placed_by_user"] = True  # the user chose it: no "the part got bigger" refusal (an emboss does grow it)
-    _load._cad_refs(edit["intent"])
-    return edit
+    return _hand(edit)
 
 
 def hand_gaps(points, up, normals=None, profile: dict | None = None, row: bool = False) -> dict:
@@ -117,10 +124,7 @@ def hand_gaps(points, up, normals=None, profile: dict | None = None, row: bool =
         normals = [n] * len(pts)
     edit = gap_pins(s.mesh, up, pts, normals, p.line_width,
                     edit_id=_hand_id("gaps", [[round(v, 2) for v in q] for q in pts]))
-    edit["source"] = "request"
-    edit["placed_by_user"] = True  # the user chose it: no "the part got bigger" refusal (an emboss does grow it)
-    _load._cad_refs(edit["intent"])
-    return edit
+    return _hand(edit)
 
 
 def hand_text(point, up, text: str, mode: str = "engrave", height: float = 8.0, depth: float | None = None,
@@ -136,10 +140,21 @@ def hand_text(point, up, text: str, mode: str = "engrave", height: float = 8.0, 
     point = [float(v) for v in point]
     edit = text_edit(s.mesh, point, text, mode, up, float(height), depth, stroke, float(angle), p.line_width, float(p.layer_height),
                      edit_id=_hand_id("text", [round(v, 2) for v in point], text, mode, height, depth, stroke, angle))
-    edit["source"] = "request"
-    edit["placed_by_user"] = True  # the user chose it: no "the part got bigger" refusal (an emboss does grow it)
-    _load._cad_refs(edit["intent"])
-    return edit
+    return _hand(edit)
+
+
+def hand_ledge(point, up, angle: float = 45.0, profile: dict | None = None) -> dict:
+    """The Tools mode's 45° fill (T-666): fill under the flat face looking down at ``point`` (a ledge, an undercut's
+    lip, a roof; part coordinates) with a slope ``angle`` degrees from vertical, so it prints without support. Both
+    sides of a bridge or a pocket's roof fill half each, like a pointed roof; too low for the whole slope, it goes
+    down to the bed. One design edit (adds plastic) with ``warnings`` in plain words."""
+    from ..handshapes import ledge_fill
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    return _hand(ledge_fill(s.mesh, point, up, float(angle), float(p.layer_height), float(p.material["max_overhang_deg"]),
+                            edit_id=_hand_id("ledge", [round(v, 2) for v in point], round(float(angle), 1))))
 
 
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:

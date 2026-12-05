@@ -1146,6 +1146,19 @@ def add_text(point: list[float], text: str, output_path: str, up: list[float], m
             **_save_and_load_edits(api._require().mesh, [edit], output_path)}
 
 
+@server.tool()
+def fill_under_ledge(point: list[float], output_path: str, up: list[float], angle: float = 45.0, printer: str = "bambu_p1s",
+                     material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode 45° fill: fill under the flat face looking down at ``point`` (part coordinates; a ledge,
+    an undercut's lip, a roof) with a slope ``angle`` degrees from vertical (30–60), so it prints without support in
+    build direction ``up``. A bridge or pocket roof gets a pointed roof from both sides; a ledge too low for the whole
+    slope is filled down to the bed. ``warnings`` in plain words: pass them on. Saved as STL at ``output_path`` and
+    loaded as the part."""
+    edit = api.hand_ledge(point, up, angle, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1226,6 +1239,7 @@ API_TOOLS = {
     "hand_edge": "round_edge",
     "hand_gaps": "add_strength_gaps",
     "hand_text": "add_text",
+    "hand_ledge": "fill_under_ledge",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP

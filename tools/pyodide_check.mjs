@@ -120,6 +120,19 @@ for (const file of files) {
     opt += `, balanced ×${b.options[0].safety} (target ×${b.target})`;
   }
   const optSec = secs(t);
+  // The Tools mode's hand tools (T-662 …) on the hook: their shapely work runs on Pyodide's older GEOS.
+  if (name === "hook.stl") {
+    t = performance.now();
+    const up = [0, 0, 1];
+    const hand = [
+      ["hand_edge", { point: [0, 2.3, 10.8], up, size: 2, shape: "round" }],
+      ["hand_gaps", { points: [[0, 15, 10.5]], up, normals: [[0, 0, 1]] }],
+      ["hand_text", { point: [0, -2, 30], up, text: "AB 8", mode: "engrave", height: 8 }],
+      ["hand_ledge", { point: [0, 15, 5.5], up, angle: 45 }],
+    ];
+    const made = hand.map(([m, a]) => call(m, a).title);
+    console.log(`ok ${name}: hand tools ${made.join(" / ")} in ${secs(t)} s`);
+  }
   console.log(`ok ${name}: ${opt} in ${optSec} s`);
   console.log(`ok ${name}: ${info.faces} faces, ${reg.regions.length} regions (${reg.feature_edges.meta.length} feat/${reg.concave_edges.meta.length} conc edges), ` +
     `${orientations.length} orientations, findings ${counts.join("/")}, ${edits.length} edits, ` +
