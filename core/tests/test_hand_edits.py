@@ -90,6 +90,52 @@ def test_a_gap_where_the_part_is_too_thin_is_refused(bracket):
         api.hand_gaps([[-29.5, 14.5, 39.9]], UP, [[0, 0, 1]])
 
 
+def test_small_02mm_pins_and_hidden_slots_keep_plastic_round_them(bracket):
+    """T-673: 0.2 mm Slant 3D pin gaps and thin hidden slots along a row keep 1 mm of plastic all round (and split
+    cleanly around a hole), with exact cylinders or prisms for STEP."""
+    from shapely.geometry import Point
+    from fdmcore.slicer import section
+
+    # 0.2 mm pin: exact 0.1 mm radius cylinder, distinct edit id from default 0.6 mm pin.
+    pin06 = api.hand_gaps([[0, 0, 5]], UP, [[0, 0, 1]])
+    pin02 = api.hand_gaps([[0, 0, 5]], UP, [[0, 0, 1]], size=0.2)
+    assert pin02["title"] == "1 hidden strength gap (0.2 mm)" and pin02["id"] != pin06["id"]
+    assert pin02["intent"]["shapes"][0]["outer"] == pytest.approx(0.1)
+    lost_pin = -_applied(bracket, pin02)
+    assert 0 < lost_pin < np.pi * 0.1 ** 2 * 5
+
+    # 0.2 mm slot along a clear run on the base: one rectangular prism, ~35 × 0.2 × 3 ≈ 21 mm³, completely hidden.
+    slot = api.hand_gaps([[-15, -8, 5], [20, -8, 5]], UP, [[0, 0, 1], [0, 0, 1]], row=True, size=0.2, shape="slots")
+    assert slot["title"] == "1 hidden strength slot (0.2 mm)" and slot["op"] == "cut"
+    assert [s["kind"] for s in slot["intent"]["shapes"]] == ["prism"] and slot["intent"]["shapes"][0]["add"] is False
+    refused: list = []
+    out = apply_edits(bracket, [slot], refused)
+    assert not refused, refused
+    assert bracket.volume() - out.volume() == pytest.approx(35 * 0.2 * 3.0, rel=0.1)
+    assert section(out.triangles, 0.5).covers(Point(0, -8))  # solid plastic underneath
+    assert section(out.triangles, 4.5).covers(Point(0, -8))  # solid plastic on top
+    assert not section(out.triangles, 2.5).covers(Point(0, -8))  # thin slit inside
+
+    # A 0.6 mm slot crossing the Ø6 hole at (10, 0) splits into two segments and keeps plastic round the hole.
+    split_slot = api.hand_gaps([[-15, 0, 5], [25, 0, 5]], UP, [[0, 0, 1], [0, 0, 1]], row=True, size=0.6, shape="slots")
+    assert split_slot["title"] == "2 hidden strength slots (0.6 mm)"
+    assert len(split_slot["intent"]["shapes"]) == 2
+    out2 = apply_edits(bracket, [split_slot], refused)
+    assert not refused, refused
+    mid = section(out2.triangles, 2.5)
+    assert mid.covers(Point(6.6, 0)) and mid.covers(Point(13.4, 0))  # plastic kept right round the Ø6 hole
+
+    # Refusals: spots too close together, edge too narrow, wrong shape, single point for slot.
+    with pytest.raises(ValueError, match="apart sideways"):
+        api.hand_gaps([[0, 0, 5], [0.2, 0, 5]], UP, shape="slots")
+    with pytest.raises(ValueError, match="No strength slot fits"):
+        api.hand_gaps([[-29.5, 14.5, 39.9], [-29.5, 10.0, 39.9]], UP, shape="slots")
+    with pytest.raises(ValueError, match="two spots"):
+        api.hand_gaps([[0, 0, 5]], UP, shape="slots")
+    with pytest.raises(ValueError, match="shape must be one of"):
+        api.hand_gaps([[0, 0, 5]], UP, shape="hex")
+
+
 def test_engraved_text_cuts_letters_into_the_face(bracket):
     """“TOP” on the wall's outside: cut 0.6 mm deep, standing upright (the letters' height runs along the build
     direction), nothing to warn about; every letter piece is closed (the booleans take them)."""

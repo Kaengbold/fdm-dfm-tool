@@ -22,6 +22,10 @@ ROUND_STEPS = 6
 SIZE_RANGE = (0.2, 10.0)  # mm, round radius or chamfer leg
 GAP_SPACING_MM = 3.0  # pins in a row: this far apart (at least 4 line widths)
 GAP_SIDES = 16  # the sides of a pin hole in the mesh (an exact cylinder in STEP)
+GAP_SIZE_RANGE = (0.15, 2.0)  # mm: 0.6 mm default pins, 0.2 mm Slant 3D slits/pins
+GAP_SHAPES = ("pins", "slots")
+GAP_SLOT_STEP_MM = 0.5  # sampling step along a slot row to check wall cover and height jumps
+GAP_SLOT_MIN_LEN_MM = 0.5  # shortest slit segment worth keeping
 MAX_GAPS = 40
 
 
@@ -192,11 +196,12 @@ def _edge_intent(edges: list[dict], ks: list[int], size: float, made: str, regio
     return _intent(op, {"size": size}, [], edges=out)
 
 
-def gap_pins(mesh: Mesh, up, points, normals=None, line_width: float = 0.42, edit_id: str = "hand-gaps") -> dict:
+def gap_pins(mesh: Mesh, up, points, normals=None, line_width: float = 0.42, edit_id: str = "hand-gaps",
+             size: float | None = None) -> dict:
     """Hidden strength gaps at ``points`` (part coordinates; each a click on the surface, ``normals`` its face's
-    outward normal): an upright pin hole per spot, inside the wall with plastic left all round, as one design edit
-    (cuts) with exact cylinders for the STEP write-back. Spots where the part is too thin are left out and listed in
-    ``refused`` (index, reason)."""
+    outward normal): an upright pin hole of diameter ``size`` (default 0.6 mm; 0.2 mm for Slant 3D's fused-wall pins)
+    per spot, inside the wall with plastic left all round, as one design edit (cuts) with exact cylinders for the STEP
+    write-back. Spots where the part is too thin are left out and listed in ``refused`` (index, reason)."""
     from .api.zones import VOID_COVER_MM, VOID_MM, _inside_test, _solid_run, _surface_normal, _unit_shape
     from .features import _edit, _intent, _ring_shape
     from .placement import rotation_to_z
@@ -204,7 +209,8 @@ def gap_pins(mesh: Mesh, up, points, normals=None, line_width: float = 0.42, edi
     r0 = rotation_to_z(up)
     inside = _inside_test(mesh, r0)
     zs = (mesh.triangles.reshape(-1, 3) @ r0.T)[:, 2]
-    rad = VOID_MM / 2
+    diameter = float(np.clip(VOID_MM if size is None else size, *GAP_SIZE_RANGE))
+    rad = diameter / 2
     cover = VOID_COVER_MM + rad
     ring = np.array([[np.cos(a), np.sin(a), 0.0] for a in np.arange(8) * np.pi / 4])
     pieces, shapes, refused, placed = [], [], [], []
@@ -240,12 +246,124 @@ def gap_pins(mesh: Mesh, up, points, normals=None, line_width: float = 0.42, edi
     if not count:
         reasons = sorted({r["reason"] for r in refused})
         raise ValueError(f"No gap fits there: {'; '.join(reasons) or 'no spot given'}")
-    edit = _edit(edit_id, "hand_gap", f"{count} hidden strength gap{'s' if count > 1 else ''}",
-                 "Thin hidden holes inside the part: the slicer prints solid walls round each one, so the part is "
-                 "stronger there without looking any different.", pieces, op="cut", param=None,
-                 intent=_intent("void", {"diameter_mm": VOID_MM, "count": count}, shapes))
+    suffix = "" if abs(diameter - VOID_MM) < 1e-6 else f" ({diameter:g} mm)"
+    title = f"{count} hidden strength gap{'s' if count > 1 else ''}{suffix}"
+    desc = (f"Thin {diameter:g} mm hidden pin holes inside the part: the slicer prints solid walls round each one that "
+            "fuse right together, making the part stronger without showing outside."
+            if diameter <= 0.3 else
+            "Thin hidden holes inside the part: the slicer prints solid walls round each one, so the part is "
+            "stronger there without looking any different.")
+    edit = _edit(edit_id, "hand_gap", title, desc, pieces, op="cut", param=None,
+                 intent=_intent("void", {"diameter_mm": diameter, "count": count, "shape": "pins"}, shapes))
     edit["refused"] = refused
     edit["gap_points"] = [[round(float(v), 3) for v in r0.T @ q] for q in placed]
+    return edit
+
+
+def gap_slots(mesh: Mesh, up, start, end, normals=None, size: float | None = None,
+              edit_id: str = "hand-gaps") -> dict:
+    """Thin upright hidden strength slot(s) of width ``size`` (default 0.6 mm; 0.2 mm for Slant 3D's wall slits)
+    running along the line from ``start`` to ``end`` (part coordinates), keeping ``VOID_COVER_MM`` of solid plastic
+    above, below, and all round the sides and ends. Automatically trims away from edges and splits around holes or
+    height steps. One design edit (cuts) with exact rectangular prisms for STEP."""
+    from .api.zones import VOID_COVER_MM, VOID_MM, _inside_test, _solid_run, _surface_normal
+    from .features import _edit, _intent, _prism_shape
+    from .placement import rotation_to_z
+
+    r0 = rotation_to_z(up)
+    inside = _inside_test(mesh, r0)
+    zs = (mesh.triangles.reshape(-1, 3) @ r0.T)[:, 2]
+    zmin, zmax = float(zs.min()), float(zs.max())
+    width = float(np.clip(VOID_MM if size is None else size, *GAP_SIZE_RANGE))
+    half_w = width / 2
+    cover = VOID_COVER_MM + half_w
+    ring = np.array([[np.cos(a), np.sin(a), 0.0] for a in np.arange(8) * np.pi / 4])
+
+    ends_built = []
+    on_surf = []
+    for i, pt in enumerate((np.asarray(start, float), np.asarray(end, float))):
+        built = r0 @ pt
+        n = _surface_normal(mesh, pt)
+        if n is None and normals is not None and i < len(normals) and normals[i] is not None:
+            n = np.asarray(normals[i], float)
+        if n is not None:
+            nb = r0 @ n
+            side = float(np.hypot(nb[0], nb[1]))
+            if side > 0.3:
+                built = built - np.array([nb[0] / side * cover, nb[1] / side * cover, 0.0])
+        ends_built.append(built)
+        on_surf.append(n is not None)
+    p0, p1 = ends_built
+    dv = p1[:2] - p0[:2]
+    total_span = float(np.linalg.norm(dv))
+    if total_span < max(width * 2, 1.0):
+        raise ValueError("Pick two spots spread across the part for a strength slot (at least 1 mm apart sideways)")
+    t = dv / total_span
+    perp = np.array([-t[1], t[0]])
+    n_samples = max(5, int(np.ceil(total_span / GAP_SLOT_STEP_MM)) + 1)
+    ss = np.linspace(0.0, total_span, n_samples)
+    runs: list[list[tuple[float, float, float]]] = []
+    cur: list[tuple[float, float, float]] = []
+    reasons: set[str] = set()
+    any_surface = any(on_surf)
+    for s_val in ss:
+        frac = s_val / total_span
+        xy = p0[:2] + t * s_val
+        z_est = p0[2] + (p1[2] - p0[2]) * frac
+        try:
+            lo, hi = _solid_run(inside, np.array([xy[0], xy[1], z_est]), zmin, zmax, on_surface=any_surface)
+        except ValueError as err:
+            reasons.add(str(err))
+            if cur:
+                runs.append(cur)
+                cur = []
+            continue
+        checks = [np.array([xy[0], xy[1], z]) + ring * cover for z in (lo, (lo + hi) / 2, hi)]
+        if not all(inside(c).all() for c in checks):
+            reasons.add("too close to the surface: the gap would show")
+            if cur:
+                runs.append(cur)
+                cur = []
+            continue
+        if cur and (abs(lo - cur[-1][1]) > 1.0 or abs(hi - cur[-1][2]) > 1.0):
+            runs.append(cur)
+            cur = []
+        cur.append((float(s_val), float(lo), float(hi)))
+    if cur:
+        runs.append(cur)
+
+    pieces, shapes, mids, segs = [], [], [], []
+    for run in runs:
+        s_a, s_b = run[0][0], run[-1][0]
+        seg_len = s_b - s_a
+        lo = max(r[1] for r in run)
+        hi = min(r[2] for r in run)
+        if seg_len < max(width, GAP_SLOT_MIN_LEN_MM) or hi - lo < 0.2:
+            continue
+        q0, q1 = p0[:2] + t * s_a, p0[:2] + t * s_b
+        rect = np.array([q0 - perp * half_w, q1 - perp * half_w, q1 + perp * half_w, q0 + perp * half_w], float)
+        caps = np.array([[rect[0], rect[1], rect[2]], [rect[0], rect[2], rect[3]]], float)
+        pieces.append(_ring_prism(rect, caps, lo, hi) @ r0)
+        bottom = np.column_stack([rect, np.full(4, lo)]) @ r0
+        extrude = np.array([0.0, 0.0, hi - lo]) @ r0
+        shapes.append(_prism_shape(bottom, extrude, add=False))
+        mid = np.array([(q0[0] + q1[0]) / 2, (q0[1] + q1[1]) / 2, (lo + hi) / 2])
+        mids.append([round(float(v), 3) for v in r0.T @ mid])
+        segs.append({"length_mm": round(float(seg_len), 2), "height_mm": round(float(hi - lo), 2)})
+    count = len(pieces)
+    if not count:
+        why = "; ".join(sorted(reasons)) or "the wall is too thin or too narrow there"
+        raise ValueError(f"No strength slot fits along that line: {why}")
+    total_len = sum(sg["length_mm"] for sg in segs)
+    title = f"{count} hidden strength slot{'s' if count > 1 else ''} ({width:g} mm)"
+    desc = (f"Thin {width:g} mm hidden slit{'s' if count > 1 else ''} inside the part ({total_len:.1f} mm long) with "
+            f"{VOID_COVER_MM:g} mm of plastic kept all round: the slicer prints continuous solid walls along "
+            f"{'them' if count > 1 else 'it'}, creating an internal rib without showing outside.")
+    edit = _edit(edit_id, "hand_gap", title, desc, pieces, op="cut", param=None,
+                 intent=_intent("void", {"width_mm": width, "count": count, "shape": "slots"}, shapes))
+    edit["refused"] = []
+    edit["gap_points"] = mids
+    edit["slot_segments"] = segs
     return edit
 
 
