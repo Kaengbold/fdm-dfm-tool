@@ -883,3 +883,252 @@ def bridge_edit(mesh: Mesh, point, up, kind: str = "steps", layer_height: float 
                                 shapes, regions=sorted(wide["regions"] + narrow["regions"])))
     edit["warnings"] = warnings
     return edit
+
+
+# ---------------------------------------------------------------- T-672 magnet pocket
+
+MAGNET_KINDS = ("open", "closed", "slot")
+MAGNET_DIAMETER_RANGE = (2.0, 50.0)  # mm
+MAGNET_HEIGHT_RANGE = (0.5, 25.0)  # mm
+MAGNET_CLEARANCE_D_MM = 0.2  # press-fit clearance added to the magnet's diameter
+MAGNET_CLEARANCE_H_MM = 0.1  # press-fit clearance added to the magnet's height
+MAGNET_ROOF_LAYERS = 3  # layers covering a closed pocket or side slot
+MAGNET_MIN_SKIN_MM = 0.6  # minimum roof / skin thickness over a covered magnet (mm)
+MAGNET_FLOOR_MM = 0.6  # minimum plastic left behind a pocket (mm)
+MAGNET_BUMP_LIP_MM = 0.3  # each side-slot bump reaches this far into the channel (thresholds.yaml magnet_slots)
+MAGNET_BUMP_HALF_MM = 0.6  # half-length of each ramped bump along the slot (mm)
+MAGNET_BUMP_FROM_POCKET_MM = 1.0  # distance from the magnet's front edge to the bump peak when room allows (mm)
+MAGNET_SLOT_MIN_LENGTH_MM = 0.8  # minimum wall between the magnet's seat and the side mouth for bumps to fit (mm)
+MAGNET_SLOT_LONG_MM = 15.0  # warn past this: a long tunnel to push the magnet down (thresholds.yaml magnet_slots)
+MAGNET_SIDES = 64
+
+
+def _pause_layer(top_z: float, layer_height: float, first_layer: float | None = None) -> tuple[int, float]:
+    """1-based layer number and height (mm) of the first layer printed over a closed pocket whose ceiling sits at
+    ``top_z`` (print frame), using ``first_layer`` for layer 1 and ``layer_height`` for every layer above it."""
+    lh = float(layer_height)
+    fl = float(first_layer) if first_layer else lh
+    if top_z < fl - 1e-6:
+        return 1, fl
+    layer = int(np.floor((top_z - fl) / lh + 1e-6)) + 2
+    return layer, fl + (layer - 1) * lh
+
+
+def _face_section(mesh: Mesh, f: dict, depth: float) -> Polygon | None:
+    """The 2D solid polygon containing the origin in the plane parallel to the clicked face at ``depth`` along axis."""
+    from .features import _frame
+    from .slicer import section
+
+    c, u, s, axis = _frame(f)
+    geom = section((mesh.triangles - (c + axis * depth)) @ np.stack([u, s, axis]).T, 0.0)
+    centre = Point(0, 0)
+    for piece in getattr(geom, "geoms", [geom]):
+        if not piece.is_empty and piece.geom_type == "Polygon" and piece.contains(centre):
+            return piece
+    return None
+
+
+def _slot_exit(poly: Polygon, w: float) -> tuple[np.ndarray, float, float, bool]:
+    """Nearest outer side direction ``d`` (unit 2D) from ``(0, 0)`` out of ``poly`` for a slot of half-width ``w``:
+    returns ``(d, reach_min, reach_max, clear)`` where ``clear`` says the channel stays inside ``poly`` (no hole or
+    corner cuts into it)."""
+    from shapely.geometry import LineString
+
+    coords = np.asarray(poly.exterior.coords)[:, :2]
+    cands = []
+    for a, b in zip(coords[:-1], coords[1:]):
+        ab = b - a
+        L2 = float(ab @ ab)
+        if L2 < 1e-12:
+            continue
+        t = float(np.clip(-(a @ ab) / L2, 0.0, 1.0))
+        q = a + t * ab
+        dist = float(np.linalg.norm(q))
+        if dist > 1e-6:
+            cands.append((dist, q / dist))
+    cands.sort(key=lambda item: item[0])
+    dirs: list[np.ndarray] = []
+    for _, d in cands:
+        if not any(float(d @ prev) > 0.995 for prev in dirs):
+            dirs.append(d)
+    lo_x, lo_y, hi_x, hi_y = poly.bounds
+    big = float(np.hypot(hi_x - lo_x, hi_y - lo_y)) * 2.0 + 10.0
+    fallback = None
+    for d in dirs:
+        side = np.array([-d[1], d[0]])
+        hits = []
+        for off in (-w * 0.99, 0.0, w * 0.99):
+            start = side * off
+            inter = LineString([start, start + d * big]).intersection(poly.exterior)
+            if inter.is_empty:
+                continue
+            pts = shapely.get_coordinates(inter)
+            projs = (pts - start) @ d
+            pos = projs[projs > 1e-4]
+            if len(pos):
+                hits.append(float(pos.min()))
+        if len(hits) < 3:
+            continue
+        r_min, r_max = min(hits), max(hits)
+        if r_max - r_min > 2 * w + 2.0:
+            continue
+        clear = False
+        if r_min > w + 0.1:
+            end_in = r_min - 0.05
+            chan = Polygon([
+                -d * w - side * w, d * end_in - side * w,
+                d * end_in + side * w, -d * w + side * w,
+            ])
+            clear = chan.difference(poly).area < 1e-2
+        item = (d, r_min, r_max, clear)
+        if fallback is None:
+            fallback = item
+        if r_min - w < MAGNET_SLOT_MIN_LENGTH_MM - 1e-6:
+            return item  # nearest side is too close for the retention bumps (don't tunnel across the whole part instead)
+        if clear:
+            return item
+    if fallback is None:
+        raise ValueError("No side face found near there for a magnet slot")
+    return fallback
+
+
+def magnet_edit(mesh: Mesh, point, up, diameter: float = 6.0, height: float = 2.0, kind: str = "open",
+                layer_height: float = 0.2, first_layer: float | None = None, line_width: float = 0.42,
+                max_bridge_mm: float = 35.0, edit_id: str = "hand-magnet") -> dict:
+    """Magnet pocket at the clicked face ``point`` (part coordinates) for a disc magnet of ``diameter`` × ``height``
+    mm (adds press-fit clearance ``MAGNET_CLEARANCE_D_MM`` / ``MAGNET_CLEARANCE_H_MM``).
+    ``kind``:
+    - "open": cylinder open to the clicked face so the magnet presses in flush after printing.
+    - "closed": hidden cylinder inside the part below the clicked face with a few layers of roof; reports the 1-based
+      ``pause_layer`` and ``pause_z_mm`` where to pause and drop the magnet in, and warns when wider than a clean bridge.
+    - "slot": rectangular-ended slot entering from the nearest side face parallel to the clicked face, with two small
+      retention bumps (~0.3 mm) near the pocket's mouth that the magnet clicks past.
+    Refuses with a plain why when the wall is too thin for the chosen kind. Exact cylinder or prism for STEP."""
+    from .features import _axis_prism, _edit, _frame, _intent, _polygon_prism, _ring_shape
+    from .handedits import _ear_clip, _ring_prism
+
+    if kind not in MAGNET_KINDS:
+        raise ValueError(f"kind must be one of {MAGNET_KINDS}")
+    d = float(np.clip(diameter, *MAGNET_DIAMETER_RANGE))
+    h = float(np.clip(height, *MAGNET_HEIGHT_RANGE))
+    pocket_d = d + MAGNET_CLEARANCE_D_MM
+    pocket_r = pocket_d / 2
+    pocket_h = h + MAGNET_CLEARANCE_H_MM
+    lh = float(layer_height)
+    fl = float(first_layer) if first_layer else lh
+    roof_layers = max(MAGNET_ROOF_LAYERS, int(np.ceil(MAGNET_MIN_SKIN_MM / lh - 1e-9)))
+    skin = round(roof_layers * lh, 4)
+
+    p, n = clicked_face(mesh, point, "magnet pocket")
+    axis = -n
+    f = {"center": p, "axis": axis, "radius": 0.0}
+    t = thickness_at(mesh, p, axis)
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    warnings: list[str] = []
+    extra: dict = {}
+
+    if kind == "open":
+        need = pocket_h + MAGNET_FLOOR_MM
+        if t < need - 1e-6:
+            raise ValueError(f"The wall is only {t:.1f} mm thick here: an open pocket for a {h:g} mm magnet needs at least "
+                             f"{need:.1f} mm ({pocket_h:.1f} mm deep plus {MAGNET_FLOOR_MM:.1f} mm behind it)")
+        pieces = [_axis_prism(f, Point(0, 0).buffer(pocket_r, MAGNET_SIDES // 4), -OUT_MM, pocket_h)]
+        shapes = [_ring_shape(f, 0.0, pocket_r, -OUT_MM, pocket_h, False)]
+        wall = _wall_round(mesh, f, pocket_h / 2, pocket_r)
+        if wall is not None and wall <= 0.05:
+            warnings.append("The pocket breaks out of the side here: move it away from the edge")
+        elif wall is not None and wall < 2 * line_width - 1e-6:
+            warnings.append(f"Only {max(wall, 0):.1f} mm of plastic round the pocket: at least {2 * line_width:.1f} mm holds better")
+        if n @ up < -0.7:
+            if pocket_d > max_bridge_mm:
+                warnings.append(f"This pocket opens downward and is {pocket_d:.1f} mm wide, wider than a clean bridge "
+                                f"({max_bridge_mm:g} mm): its ceiling may sag")
+            else:
+                warnings.append("This pocket opens downward, so its flat ceiling prints as a bridge")
+        elif abs(n @ up) < 0.3 and pocket_d >= 5.0:
+            warnings.append("This pocket lies on its side, so its round top may sag slightly without support")
+        title = f"Open magnet pocket (Ø{d:g} × {h:g} mm)"
+        desc = (f"Cuts an open Ø{pocket_d:.1f} × {pocket_h:.1f} mm pocket into this face "
+                f"(+{MAGNET_CLEARANCE_D_MM:g} mm diameter, +{MAGNET_CLEARANCE_H_MM:g} mm height press-fit clearance) "
+                "so the magnet presses in flush after printing.")
+    elif kind == "closed":
+        need = skin + pocket_h + MAGNET_FLOOR_MM
+        if t < need - 1e-6:
+            raise ValueError(f"The wall is only {t:.1f} mm thick here: a closed pocket for a {h:g} mm magnet needs at least "
+                             f"{need:.1f} mm ({pocket_h:.1f} mm cavity plus {skin:.1f} mm roof and {MAGNET_FLOOR_MM:.1f} mm behind it)")
+        wall = _wall_round(mesh, f, skin + pocket_h / 2, pocket_r)
+        if wall is None or wall <= 0.05:
+            raise ValueError("Too close to the edge for a closed pocket: it would break out of the side. Move it inward or use a side slot")
+        if wall < 2 * line_width - 1e-6:
+            warnings.append(f"Only {wall:.1f} mm of plastic round the pocket: at least {2 * line_width:.1f} mm holds better")
+        pieces = [_axis_prism(f, Point(0, 0).buffer(pocket_r, MAGNET_SIDES // 4), skin, skin + pocket_h)]
+        shapes = [_ring_shape(f, 0.0, pocket_r, skin, skin + pocket_h, False)]
+        fr = PrintFrame(mesh, up)
+        z0 = float(fr.to_print(p + axis * skin)[2])
+        z1 = float(fr.to_print(p + axis * (skin + pocket_h))[2])
+        sin_a = float(np.sqrt(max(0.0, 1.0 - float(axis @ up) ** 2)))
+        top_z = max(z0, z1) + pocket_r * sin_a
+        pause_layer, pause_z = _pause_layer(top_z, lh, fl)
+        if abs(n @ up) < 0.7:
+            warnings.append("This face is on the side, so the closed pocket lies on its side and narrows at the top: "
+                            "print this face up or use a side slot")
+        if pocket_d > max_bridge_mm:
+            warnings.append(f"The pocket is {pocket_d:.1f} mm wide, wider than a clean bridge for this material "
+                            f"({max_bridge_mm:g} mm): the roof may sag onto the magnet")
+        title = f"Closed magnet pocket (Ø{d:g} × {h:g} mm)"
+        desc = (f"Cuts a hidden Ø{pocket_d:.1f} × {pocket_h:.1f} mm pocket {skin:.1f} mm ({roof_layers} layers) below this face "
+                f"(+{MAGNET_CLEARANCE_D_MM:g} mm diameter, +{MAGNET_CLEARANCE_H_MM:g} mm height clearance). "
+                f"Pause the print before layer {pause_layer} (at {pause_z:.2f} mm) to drop the magnet in, then carry on.")
+        extra = {"pause_layer": int(pause_layer), "pause_z_mm": round(float(pause_z), 2), "top_z_mm": round(float(top_z), 3)}
+    else:  # side slot
+        need = skin + pocket_h + MAGNET_FLOOR_MM
+        if t < need - 1e-6:
+            raise ValueError(f"The wall is only {t:.1f} mm thick here: a side slot for a {h:g} mm magnet needs at least "
+                             f"{need:.1f} mm ({pocket_h:.1f} mm tall plus {skin:.1f} mm on this side and {MAGNET_FLOOR_MM:.1f} mm behind it)")
+        poly = _face_section(mesh, f, skin + pocket_h / 2)
+        if poly is None:
+            raise ValueError("Click on a solid part of the face where the magnet slot should go")
+        d2, reach_min, reach_max, clear = _slot_exit(poly, pocket_r)
+        length = reach_min - pocket_r
+        if length < MAGNET_SLOT_MIN_LENGTH_MM - 1e-6:
+            raise ValueError(f"Too close to the side edge ({max(length, 0.0):.1f} mm left past the magnet): "
+                             f"move the click at least {pocket_r + MAGNET_SLOT_MIN_LENGTH_MM:.1f} mm in from the edge so the retention bumps fit")
+        c, u, s, ax = _frame(f)
+        side2 = np.array([-d2[1], d2[0]])
+        d3 = d2[0] * u + d2[1] * s
+        side3 = side2[0] * u + side2[1] * s
+        w = pocket_r
+        lip = min(MAGNET_BUMP_LIP_MM, w * 0.25)
+        bh = min(MAGNET_BUMP_HALF_MM, length * 0.35)
+        bx = min(max(w + bh + 0.15, w + min(MAGNET_BUMP_FROM_POCKET_MM, length / 2)), reach_min - bh - 0.1)
+        x_out = reach_max + OUT_MM
+        ring2d = np.array([
+            [-w, -w], [bx - bh, -w], [bx, -w + lip], [bx + bh, -w], [x_out, -w],
+            [x_out, w], [bx + bh, w], [bx, w - lip], [bx - bh, w], [-w, w],
+        ], float)
+        caps = _ear_clip(ring2d)
+        if caps is None:
+            raise ValueError("Could not build the magnet slot shape there")
+        to_part = lambda pts: c + pts[..., :1] * d3 + pts[..., 1:2] * side3 + pts[..., 2:3] * ax
+        pieces = [to_part(_ring_prism(ring2d, caps, skin, skin + pocket_h))]
+        shapes = [_polygon_prism(Polygon(ring2d), to_part, skin, skin + pocket_h, add=False)]
+        if not clear:
+            warnings.append("The slot runs close to another edge or hole: check that enough plastic stays round it")
+        if length > MAGNET_SLOT_LONG_MM:
+            warnings.append(f"The nearest side is {length:.0f} mm away: a long slot to push the magnet down")
+        if abs(n @ up) > 0.7 and pocket_d > max_bridge_mm:
+            warnings.append(f"The slot is {pocket_d:.1f} mm wide, wider than a clean bridge for this material "
+                            f"({max_bridge_mm:g} mm): its roof may sag")
+        elif abs(n @ up) <= 0.7 and abs(d3 @ up) < 0.7 and pocket_h > max_bridge_mm:
+            warnings.append(f"The slot is {pocket_h:.1f} mm wide across the top, wider than a clean bridge ({max_bridge_mm:g} mm)")
+        title = f"Side magnet slot (Ø{d:g} × {h:g} mm)"
+        desc = (f"Cuts a {pocket_d:.1f} × {pocket_h:.1f} mm slot {skin:.1f} mm below this face, entering from the nearest side "
+                f"({length:.1f} mm away), with two {lip:g} mm bumps near the mouth that the magnet clicks past — no pause or glue needed.")
+        extra = {"slot_length_mm": round(float(length), 2), "bump_lip_mm": round(float(lip), 2)}
+
+    edit = _edit(edit_id, "hand_magnet", title, desc, pieces, op="cut", param=None,
+                 intent=_intent("hole" if kind != "closed" else "void",
+                                {"kind": kind, "diameter_mm": pocket_d, "height_mm": pocket_h}, shapes))
+    edit["warnings"] = warnings
+    edit.update(extra)
+    return edit

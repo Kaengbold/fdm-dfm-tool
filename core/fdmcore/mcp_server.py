@@ -1224,6 +1224,23 @@ def add_counterbore_bridge(point: list[float], output_path: str, up: list[float]
             **_save_and_load_edits(api._require().mesh, [edit], output_path)}
 
 
+@server.tool()
+def add_magnet_pocket(point: list[float], output_path: str, up: list[float], diameter: float = 6.0, height: float = 2.0,
+                      kind: str = "open", printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Magnet pocket: cuts a pocket for a disc magnet (``diameter`` × ``height`` mm, with press-fit
+    clearance) at the flat face ``point`` (part coordinates) for build direction ``up``. ``kind`` is "open" (open to
+    that face), "closed" (hidden inside the part below a few roof layers; returns ``pause_layer`` and ``pause_z_mm`` for
+    dropping the magnet in mid-print) or "slot" (a rectangular-ended slot from the nearest side with two small retention
+    bumps). ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_magnet(point, up, diameter, height, kind, _profile(printer, material, nozzle))
+    out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+           **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    for k in ("pause_layer", "pause_z_mm", "top_z_mm", "slot_length_mm"):
+        if k in edit:
+            out[k] = edit[k]
+    return out
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1310,6 +1327,7 @@ API_TOOLS = {
     "hand_gussets": "add_gussets",
     "hand_ears": "add_mouse_ears",
     "hand_bridge": "add_counterbore_bridge",
+    "hand_magnet": "add_magnet_pocket",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP

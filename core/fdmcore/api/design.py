@@ -238,6 +238,27 @@ def hand_bridge(point, up, kind: str = "steps", profile: dict | None = None) -> 
     return _hand(edit)
 
 
+def hand_magnet(point, up, diameter: float = 6.0, height: float = 2.0, kind: str = "open",
+                profile: dict | None = None) -> dict:
+    """The Tools mode's Magnet pocket (T-672): at the clicked flat face ``point`` (part coordinates) for a disc magnet
+    ``diameter`` × ``height`` mm (with press-fit clearance): ``kind`` "open" (open to that face), "closed" (hidden
+    pocket inside the part, reporting the 1-based ``pause_layer`` and ``pause_z_mm``) or "slot" (entering from the
+    nearest side face with two small retention bumps). One design edit (cut) with exact shapes for STEP."""
+    from ..handshapes import magnet_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    raw = profile or {}
+    first_layer = raw.get("first_layer_height") or raw.get("first_layer")
+    edit = magnet_edit(s.mesh, point, up, float(diameter), float(height), kind, float(p.layer_height),
+                       None if first_layer in (None, "") else float(first_layer), p.line_width,
+                       float(p.material["max_bridge_mm"]),
+                       edit_id=_hand_id("magnet", [round(v, 2) for v in point], round(float(diameter), 2),
+                                        round(float(height), 2), kind))
+    return _hand(edit)
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()

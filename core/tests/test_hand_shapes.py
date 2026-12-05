@@ -365,3 +365,97 @@ def test_counterbore_bridge_refuses_plain_upward_and_sideways_holes():
         api.hand_bridge([-10 + 3.25, 0, 1.7], [1, 0, 0])
     with pytest.raises(ValueError, match="stepped hole"):
         api.hand_bridge([0, 0, 10], UP)
+
+
+# ---------------------------------------------------------------- T-672 magnet pocket
+
+
+def test_magnet_pockets_open_closed_and_side_slot_volumes_and_pause_layer():
+    """All three magnet pocket kinds on a 40 × 20 × 10 mm block for a Ø6 × 3 mm magnet (+0.2 mm diameter, +0.1 mm
+    height clearance): open pocket, closed pocket with pause layer, and side slot with retention bumps."""
+    from shapely.geometry import Point
+    from fdmcore.handshapes import MAGNET_BUMP_HALF_MM, MAGNET_BUMP_LIP_MM, MAGNET_CLEARANCE_D_MM, MAGNET_CLEARANCE_H_MM
+    from fdmcore.slicer import section
+
+    part = _boxes(((-20, -10, 0), (20, 10, 10)))
+    d, h = 6.0, 3.0
+    pd, ph = d + MAGNET_CLEARANCE_D_MM, h + MAGNET_CLEARANCE_H_MM
+    r = pd / 2
+    cyl_vol = np.pi * r ** 2 * ph
+
+    # Open pocket: open to the top face, blind with floor below.
+    opened = api.hand_magnet([0, 0, 10], UP, d, h, "open")
+    assert opened["title"] == "Open magnet pocket (Ø6 × 3 mm)" and opened["op"] == "cut" and opened["warnings"] == []
+    assert [s["kind"] for s in opened["intent"]["shapes"]] == ["ring"]
+    out_open = _applied(part, opened)
+    assert part.volume() - out_open.volume() == pytest.approx(cyl_vol, rel=0.01)
+    assert not section(out_open.triangles, 9.9).covers(Point(0, 0))
+    assert section(out_open.triangles, 6.5).covers(Point(0, 0))
+
+    # Closed pocket: 3 layers (0.6 mm) of roof below z = 10 -> top_z = 9.4 -> pause before layer 48 (at 9.60 mm).
+    closed = api.hand_magnet([0, 0, 10], UP, d, h, "closed")
+    assert closed["title"] == "Closed magnet pocket (Ø6 × 3 mm)" and closed["op"] == "cut" and closed["warnings"] == []
+    assert closed["pause_layer"] == 48 and closed["pause_z_mm"] == pytest.approx(9.6) and closed["top_z_mm"] == pytest.approx(9.4)
+    assert "layer 48" in closed["description"] and "9.60 mm" in closed["description"]
+    assert [s["kind"] for s in closed["intent"]["shapes"]] == ["ring"]
+    out_closed = _applied(part, closed)
+    assert part.volume() - out_closed.volume() == pytest.approx(cyl_vol, rel=0.01)
+    assert section(out_closed.triangles, 9.7).covers(Point(0, 0))  # solid roof above
+    assert not section(out_closed.triangles, 8.0).covers(Point(0, 0))  # hollow inside
+    assert section(out_closed.triangles, 6.0).covers(Point(0, 0))  # solid floor below
+
+    # First-layer height override shifts the pause layer accordingly.
+    closed_fl = api.hand_magnet([0, 0, 10], UP, d, h, "closed", profile={"layer_height": 0.2, "first_layer_height": 0.3})
+    assert closed_fl["pause_layer"] == 47 and closed_fl["pause_z_mm"] == pytest.approx(9.5)
+
+    # Wide closed pocket warns when wider than the material's clean bridge span (PETG: 15 mm).
+    wide = api.hand_magnet([0, 0, 10], UP, 16.0, 2.0, "closed", profile={"material": "petg"})
+    assert any("clean bridge" in w for w in wide["warnings"])
+
+    # Side slot: rectangular-ended from nearest side (y = ±10, reach = 10 mm) with two 0.3 mm retention bumps.
+    slot = api.hand_magnet([0, 0, 10], UP, d, h, "slot")
+    assert slot["title"] == "Side magnet slot (Ø6 × 3 mm)" and slot["op"] == "cut" and slot["warnings"] == []
+    assert [s["kind"] for s in slot["intent"]["shapes"]] == ["prism"]
+    assert slot["slot_length_mm"] == pytest.approx(10.0 - r, abs=0.05)
+    want_slot = ((10.0 + r) * pd - 2 * MAGNET_BUMP_HALF_MM * MAGNET_BUMP_LIP_MM) * ph
+    out_slot = _applied(part, slot)
+    assert part.volume() - out_slot.volume() == pytest.approx(want_slot, rel=0.01)
+    assert section(out_slot.triangles, 9.7).covers(Point(0, 0))  # solid skin on clicked face
+    assert section(out_slot.triangles, 6.0).covers(Point(0, 0))  # solid floor below
+    mid = section(out_slot.triangles, 8.0)
+    # Mouth opens through either y = +10 or y = -10; bumps at |y| = r + 1.0 narrow the channel by 2 × 0.3 mm.
+    sign = 1.0 if not mid.covers(Point(0, 9.9)) else -1.0
+    assert not mid.covers(Point(0, sign * 9.9))
+    assert not mid.covers(Point(0, 0))
+    assert mid.covers(Point(r - 0.1, sign * (r + 1.0)))  # inside the bump tip
+    assert mid.covers(Point(-(r - 0.1), sign * (r + 1.0)))  # inside the opposite bump tip
+    assert not mid.covers(Point(r - 0.1, 0.0))  # full width at the magnet's seat
+
+
+def test_magnet_pockets_on_sample_and_refusals():
+    """All three kinds fit on the L-bracket's 5 mm base for a Ø6 × 2 mm magnet; thin walls and bad spots refuse with why."""
+    part = _load("l_bracket")
+    for kind, pt in (("open", [-8, 0, 5]), ("closed", [22, -7, 5]), ("slot", [22, 8, 5])):
+        edit = api.hand_magnet(pt, UP, 6.0, 2.0, kind)
+        assert _applied(part, edit).volume() < part.volume() - 50
+        if kind == "closed":
+            assert edit["pause_layer"] == 23 and edit["pause_z_mm"] == pytest.approx(4.6)
+
+    # 4 mm thick plate: a 3 mm magnet fits open (needs 3.7 mm) but is refused for closed and slot (need 4.3 mm).
+    _boxes(((-20, -10, 0), (20, 10, 4)))
+    assert api.hand_magnet([0, 0, 4], UP, 6.0, 3.0, "open")["op"] == "cut"
+    with pytest.raises(ValueError, match="only 4.0 mm thick"):
+        api.hand_magnet([0, 0, 4], UP, 6.0, 3.0, "closed")
+    with pytest.raises(ValueError, match="only 4.0 mm thick"):
+        api.hand_magnet([0, 0, 4], UP, 6.0, 3.0, "slot")
+    with pytest.raises(ValueError, match="only 4.0 mm thick"):
+        api.hand_magnet([0, 0, 4], UP, 6.0, 4.0, "open")
+
+    # Too close to the edge for closed or slot, and off the surface.
+    _boxes(((-20, -10, 0), (20, 10, 10)))
+    with pytest.raises(ValueError, match="Too close to the edge"):
+        api.hand_magnet([0, 9.0, 10], UP, 6.0, 2.0, "closed")
+    with pytest.raises(ValueError, match="Too close to the side edge"):
+        api.hand_magnet([0, 6.5, 10], UP, 6.0, 2.0, "slot")
+    with pytest.raises(ValueError, match="surface"):
+        api.hand_magnet([0, 0, 20], UP, 6.0, 2.0, "open")

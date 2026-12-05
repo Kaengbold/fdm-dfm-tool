@@ -6,6 +6,7 @@
 // Gussets (T-669): click an inside corner; triangles spread along it tie the two faces together.
 // Mouse ears (T-670): thin pads on the bed at a corner you click, or at every sharp corner.
 // Counterbore bridge (T-671): click a downward-facing stepped hole; add two bridge step layers or a one-layer cover.
+// Magnet pocket (T-672): click a flat face; an open pocket, a closed pause-drop pocket, or a snap-in side slot.
 import { h } from "../ui/dom.js";
 import { SegmentedControl } from "../ui/choice.js";
 import { NumberField } from "../ui/numberfield.js";
@@ -136,4 +137,25 @@ export const bridgeTool = makeTool("bridge", bridgeState,
 bridgeTool.fresh = () => ({ point: null });
 bridgeTool.onPick = pickAt(bridgeTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool };
+// ---------- Magnet pocket ----------
+
+const magnetState = { kind: "open", diameter: 6, height: 2, point: null, edit: null, error: null, busy: false };
+export const magnetTool = makeTool("magnet", magnetState,
+  (s, services) => call(services, "hand_magnet", { point: magnetState.point, up: TOOLS_UP, diameter: magnetState.diameter,
+    height: magnetState.height, kind: magnetState.kind, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const num = (key, label, opts) => NumberField({ label, value: st[key], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) { st[key] = v; again(tool, store, services); } } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.magnet.how")),
+      SegmentedControl({ label: t("hand.magnet.kind"), size: "small", value: st.kind, options: ["open", "closed", "slot"].map((v) => ({ value: v, label: t(`hand.magnet.${v}`) })),
+        onChange: (v) => { st.kind = v; again(tool, store, services); services.rerender(); } }),
+      h("p", { class: "ui-hint" }, t(`hand.magnet.${st.kind}.line`)),
+      h("div", { class: "shop-fields" }, num("diameter", t("hand.magnet.diameter"), { min: 2, max: 50, units: [{ value: "mm", label: "mm" }] }),
+        num("height", t("hand.magnet.height"), { min: 0.5, max: 25, units: [{ value: "mm", label: "mm" }] })));
+    status(tool, body, store, services, st.point ? null : t("hand.magnet.pick"));
+  });
+magnetTool.fresh = () => ({ point: null });
+magnetTool.onPick = pickAt(magnetTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool };

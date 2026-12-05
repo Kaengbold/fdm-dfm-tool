@@ -1650,7 +1650,8 @@ def _tools_step(page) -> list[str]:
 def check_new_ui_workshop_more(browser, site: str) -> str:
     """The Tools mode's second round of hand tools (T-666 …), each on a sample opened as STEP, applied and written back
     into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667), a teardrop and a flat roof on the hole block (T-668), gussets in the L-bracket's corner (T-669),
-    mouse ears on its base (T-670), counterbore bridge steps and cover on the counterbore block (T-671)."""
+    mouse ears on its base (T-670), counterbore bridge steps and cover on the counterbore block (T-671),
+    and magnet pockets (open, closed with pause layer, side slot) on the L-bracket (T-672)."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1711,6 +1712,25 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"mouse ears at 4 corners +{added:.1f} mm³, exact in the STEP")
+        # Magnet pocket (T-672): open, closed (reporting pause layer 23) and side slot on the L-bracket's 5 mm base.
+        title = _tools_place(page, "magnet", [-8, 0, 5])
+        assert title == "Open magnet pocket (Ø6 × 2 mm)", title
+        page.locator("[data-tool=magnet]").click()
+        page.wait_for_selector("[data-role=hand-magnet]")
+        page.get_by_role("radio", name="Closed (pause)").click()
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [22, -7, 5])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        preview = page.locator("[data-role=hand-preview]").inner_text()
+        assert "Closed magnet pocket (Ø6 × 2 mm)" in preview and "layer 23" in preview, preview
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        title3 = _tools_place(page, "magnet", [22, 8, 5], lambda: page.get_by_role("radio", name="Side slot").click())
+        assert title3 == "Side magnet slot (Ø6 × 2 mm)", title3
+        removed = -_tools_apply(page)
+        assert 240 < removed < 275, removed  # ≈ 63.4 (open) + 63.4 (closed) + 130.8 (slot) mm³
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"magnet open + closed (layer 23) + slot −{removed:.0f} mm³, exact in the STEP")
         # Counterbore bridge (T-671): two M3 counterbores opening at the bottom — 2-layer steps on the left,
         # 1-layer cover on the right, both exact in the STEP.
         page.evaluate("() => fdmUI.go('part')")
