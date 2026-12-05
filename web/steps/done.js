@@ -178,7 +178,7 @@ async function downloadStep(store, services) {
 }
 
 /** What the last changed STEP couldn't make exactly, in words (stepfile.* messages). */
-function stepNoteLines(notes) {
+export function stepNoteLines(notes) {
   const titles = (pick) => notes.filter(pick).map((n) => n.title.replace(/ \(.*\)$/, ""));
   return [["stepfile.skipped", titles((n) => n.how === "skipped")], ["stepfile.faceted", titles((n) => n.how === "mesh")],
     ["stepfile.smaller", titles((n) => n.how !== "skipped" && n.scale != null && n.scale < 1)]]
