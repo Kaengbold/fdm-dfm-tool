@@ -50,21 +50,27 @@ function rowCard(r, { onUse, onHover }) {
  */
 export function MorePanel({ rows, filters, onFilters, onUse, onHover, onClose }) {
   const f = { ...NO_FILTERS, ...filters };
+  // NumberField reports its value once when it is built: only a real change re-renders (else it loops).
   const set = (patch) => onFilters({ ...f, ...patch });
   const choices = moreChoices(rows);
   const list = filterMore(rows, f);
   const any = { value: "", label: t("more.any") };
   const filtersBox = h("div", { class: "more-filters" },
-    Select({ label: t("more.material"), searchable: false, value: f.material, options: [any, ...choices.materials.map((m) => ({ value: m.id, label: m.name }))],
-      onChange: (v) => set({ material: v ?? "" }) }),
-    choices.nozzles.length > 1 ? Select({ label: t("more.nozzle"), searchable: false, value: f.nozzle,
-      options: [any, ...choices.nozzles.map((n) => ({ value: n, label: `${n} mm` }))], onChange: (v) => set({ nozzle: v ?? "" }) }) : null,
-    NumberField({ label: t("more.minSafety"), value: f.minSafety ?? "", min: 0, onCommit: (v) => set({ minSafety: v }),
-      onChange: (v) => { if (v == null) set({ minSafety: null }); } }),
-    NumberField({ label: t("more.maxMinutes"), value: f.maxMinutes ?? "", min: 1, onCommit: (v) => set({ maxMinutes: v }),
-      onChange: (v) => { if (v == null) set({ maxMinutes: null }); } }),
-    NumberField({ label: t("more.maxGrams"), value: f.maxGrams ?? "", min: 1, onCommit: (v) => set({ maxGrams: v }),
-      onChange: (v) => { if (v == null) set({ maxGrams: null }); } }),
+    h("div", { class: "more-filters__nums" },
+      h("div", {}, h("div", { class: "ui-label" }, t("more.material")),
+        Select({ label: t("more.material"), searchable: false, value: f.material, options: [any, ...choices.materials.map((m) => ({ value: m.id, label: m.name }))],
+          onChange: (v) => set({ material: v ?? "" }) })),
+      choices.nozzles.length > 1 ? h("div", {}, h("div", { class: "ui-label" }, t("more.nozzle")),
+        Select({ label: t("more.nozzle"), searchable: false, value: f.nozzle,
+          options: [any, ...choices.nozzles.map((n) => ({ value: n, label: `${n} mm` }))], onChange: (v) => set({ nozzle: v ?? "" }) })) : null),
+    h("div", { class: "more-filters__nums" },
+      NumberField({ label: t("more.minSafety"), value: f.minSafety ?? "", min: 0, onCommit: (v) => set({ minSafety: v }),
+        onChange: (v) => { if (v == null && f.minSafety != null) set({ minSafety: null }); } }),
+      NumberField({ label: t("more.maxMinutes"), value: f.maxMinutes ?? "", min: 1, onCommit: (v) => set({ maxMinutes: v }),
+        onChange: (v) => { if (v == null && f.maxMinutes != null) set({ maxMinutes: null }); } }),
+      NumberField({ label: t("more.maxGrams"), value: f.maxGrams ?? "", min: 1, onCommit: (v) => set({ maxGrams: v }),
+        onChange: (v) => { if (v == null && f.maxGrams != null) set({ maxGrams: null }); } })),
+    h("p", { class: "ui-hint" }, t("more.enterHint")),
     choices.design ? SegmentedControl({ label: t("more.design"), size: "small", value: f.design,
       options: ["any", "with", "without"].map((v) => ({ value: v, label: t(`more.design.${v}`) })), onChange: (v) => set({ design: v }) }) : null,
     h("div", { class: "more-filters__row" },

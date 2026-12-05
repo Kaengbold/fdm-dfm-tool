@@ -68,3 +68,5 @@
 .more-row__nums { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-3); font-size: var(--fs-sm); color: var(--text-2); }
 .more-row__nums .is-warn { color: var(--warn); }
 .more-row__foot { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
+.more-filters__nums { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: var(--s-2); align-items: end; }
+.more-filters__nums .ui-num__hint:empty { display: none; }
