@@ -52,6 +52,7 @@
  "slicer.py",
  "split.py",
  "strength.py",
+ "textfont.py",
  "thermal.py",
  "thermal_opt.py",
  "topopt.py",

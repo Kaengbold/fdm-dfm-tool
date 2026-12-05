@@ -88,3 +88,61 @@ def test_a_gap_where_the_part_is_too_thin_is_refused(bracket):
     """The wall's top edge: no room for 1 mm of plastic round a pin hole there."""
     with pytest.raises(ValueError, match="No gap fits"):
         api.hand_gaps([[-29.5, 14.5, 39.9]], UP, [[0, 0, 1]])
+
+
+def test_engraved_text_cuts_letters_into_the_face(bracket):
+    """“TOP” on the wall's outside: cut 0.6 mm deep, standing upright (the letters' height runs along the build
+    direction), nothing to warn about; every letter piece is closed (the booleans take them)."""
+    edit = api.hand_text([-30, 0, 15], UP, "TOP", "engrave", 8)
+    assert edit["op"] == "cut" and edit["title"] == 'Engrave "TOP"' and edit["warnings"] == []
+    pts = np.frombuffer(edit["mesh"], "<f4").reshape(-1, 3)
+    assert pts[:, 0].max() == pytest.approx(-29.4, abs=0.01)  # 0.6 mm into the 5 mm wall (its face is at x = -30)
+    assert pts[:, 0].min() == pytest.approx(-30.15, abs=0.01)  # and a hair outside, so the cut leaves no skin
+    assert np.ptp(pts[:, 2]) == pytest.approx(edit["size_mm"][1], abs=0.05)  # upright: the letters' height is in Z
+    assert np.ptp(pts[:, 1]) > np.ptp(pts[:, 2])  # reads along the wall
+    assert -_applied(bracket, edit) > 10
+    assert edit["intent"]["op"] == "text" and len(edit["intent"]["shapes"]) == 3
+
+
+def test_embossed_text_stands_out_and_may_grow_the_part(bracket):
+    edit = api.hand_text([0, -15, 2.5], UP, "AB8", "emboss", 4, stroke=0.8)
+    assert edit["op"] == "add" and edit["placed_by_user"] is True
+    assert _applied(bracket, edit) > 5
+    assert not any("small" in w for w in edit["warnings"])
+
+
+def test_text_warnings_follow_the_nozzle_and_layers(bracket):
+    """Strokes under 2 line widths, under 2 layers deep, letters under 5 strokes tall, characters the font lacks,
+    and text running over the face's edge (the Ø6 hole) each get a plain warning."""
+    edit = api.hand_text([10, -4, 5], UP, "M3 Ä", "engrave", 2.5, depth=0.3, stroke=0.6,
+                         profile={"nozzle": "0.4", "layer_height_mm": 0.2})
+    text = " ".join(edit["warnings"])
+    for words in ("thinner than 2 lines", "Less than 2 layers", "at least 3.0 mm tall", "doesn't have: Ä", "edge of this face"):
+        assert words in text, (words, edit["warnings"])
+    assert edit["title"] == 'Engrave "M3 Ä"'
+
+
+def test_every_glyph_gives_closed_pieces():
+    """The ear-clipped letter pieces stay closed for the whole font at small and large sizes (a Delaunay cap left
+    T-junctions the mesh booleans refuse)."""
+    import shapely
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    from manifold3d import Error
+
+    from fdmcore.booleans import _to_manifold
+    from fdmcore.handedits import letter_pieces
+    from fdmcore.textfont import GLYPHS, layout
+
+    text = "".join(k for k in GLYPHS if len(k) == 1)
+    for height, stroke in ((3, 0.84), (10, 1.25)):
+        strokes, _ = layout(text, height, stroke * 1.6)
+        shape = unary_union([shapely.buffer(LineString(s), stroke / 2, quad_segs=3) for s in strokes])
+        for poly in shape.geoms:
+            pieces = letter_pieces(poly, -0.15, 0.6)
+            assert pieces
+            vol = sum(Mesh(q).volume() for q in pieces)
+            assert vol == pytest.approx(poly.area * 0.75, rel=0.02)
+            for q in pieces:
+                assert _to_manifold(q).status() == Error.NoError
