@@ -188,6 +188,21 @@ def hand_roof(point, up, shape: str = "teardrop", profile: dict | None = None) -
                            edit_id=_hand_id("roof", [round(v, 2) for v in point], shape, [round(float(v), 3) for v in up])))
 
 
+def hand_gussets(point, up, size: float = 8.0, thickness: float | None = None, count: int = 3,
+                 profile: dict | None = None) -> dict:
+    """The Tools mode's Gussets (T-669): ``count`` triangular gussets in the inside corner nearest ``point`` (part
+    coordinates), ``size`` mm along each face, ``thickness`` mm thick (default 60 % of the wall, at least 2 lines),
+    their sloped face within the material's overhang for build direction ``up``. One design edit (adds plastic)."""
+    from ..handshapes import gusset_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    thickness = None if thickness in (None, "") else float(thickness)
+    return _hand(gusset_edit(s.mesh, point, up, float(size), thickness, int(count), p.line_width, float(p.material["max_overhang_deg"]),
+                             edit_id=_hand_id("gussets", [round(v, 2) for v in point], size, thickness, count)))
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()

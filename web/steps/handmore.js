@@ -3,6 +3,7 @@
 // 45° fill (T-666): click the underside of a ledge; it is filled with a slope the printer can build without support.
 // Screw hole (T-667): a screw, heat-set insert, bolt or nut hole at the clicked spot, sized from the fastener table.
 // Teardrop (T-668): click a sideways round hole; its top becomes a 90° point or a flat roof, so it doesn't sag.
+// Gussets (T-669): click an inside corner; triangles spread along it tie the two faces together.
 import { h } from "../ui/dom.js";
 import { SegmentedControl } from "../ui/choice.js";
 import { NumberField } from "../ui/numberfield.js";
@@ -74,4 +75,24 @@ export const roofTool = makeTool("roof", roofState,
 roofTool.fresh = () => ({ point: null });
 roofTool.onPick = pickAt(roofTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool };
+// ---------- Gussets at an inside corner ----------
+
+const gussetState = { size: 8, thickness: null, count: 3, point: null, edit: null, error: null, busy: false };
+export const gussetTool = makeTool("gussets", gussetState,
+  (s, services) => call(services, "hand_gussets", { point: gussetState.point, up: TOOLS_UP, size: gussetState.size, thickness: gussetState.thickness,
+    count: gussetState.count, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const num = (key, label, opts) => NumberField({ label, value: st[key] ?? "", ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null) && (v != null || key === "thickness")) { st[key] = v; again(tool, store, services); } } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.gussets.how")),
+      h("div", { class: "shop-fields" }, num("count", t("hand.gussets.count"), { min: 1, max: 20 }),
+        num("size", t("hand.gussets.size"), { min: 2, max: 60, units: [{ value: "mm", label: "mm" }] }),
+        num("thickness", t("hand.gussets.thickness"), { min: 0.4, max: 20, units: [{ value: "mm", label: "mm" }] })),
+      h("p", { class: "ui-hint" }, t("hand.gussets.auto")));
+    status(tool, body, store, services, st.point ? null : t("hand.gussets.pick"));
+  });
+gussetTool.fresh = () => ({ point: null });
+gussetTool.onPick = pickAt(gussetTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool };
