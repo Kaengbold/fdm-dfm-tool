@@ -361,3 +361,85 @@ def test_holds_and_loads_reach_the_engine_format():
     assert out["loads"][2]["kind"] == "force" and out["loads"][2]["kg"] == pytest.approx(10) and out["loads"][2]["direction"] == [0, 0, -1]
     assert "case" not in out["loads"][2] and out["loads"][3]["case"] == 2 and out["loads"][3]["edge_kind"] == "feature"
     assert out["constant"] is True and out["none"] is None and out["quality"] is None
+
+
+def test_sun_and_hot_car_count_uv_like_python():
+    """Outdoors, sun and Hot car stand in the sun: the UV rating counts as for "Sun and rain" (T-654), in the page and
+    in the optimizer alike."""
+    cat = catalog_fixture()
+    cases = [("sun", 50), ("car", 70), ("custom", 50)]
+    js_res = run_js(f"""
+      const catalog = {json.dumps(cat)};
+      return {json.dumps(cases)}.map(([temp, tempC]) => A.evaluateMaterials(catalog, {{ printer: "bambu_x1c" }}, {{ temp, tempC, touches: [] }}));
+    """)
+    for (temp, temp_c), res in zip(cases, js_res):
+        py_keep, _, _ = optimizer.allowed_materials(Profile.from_dict({"printer": "bambu_x1c"}),
+                                                     {"temp_c": temp_c, "touches": [], "sun": temp in ("sun", "car")}, None, None)
+        assert {m["id"] for m in res["suitable"]} == set(py_keep), temp
+    sun_skipped = {m["id"]: m["reasons"] for m in js_res[0]["skipped"]}
+    assert {"kind": "poor", "touch": "sun"} in sun_skipped["abs"]  # ABS turns brittle in sunlight
+    assert "abs" in {m["id"] for m in js_res[2]["suitable"]}  # 50 °C in a warm room: no sun
+    assert all(m["price"] for m in js_res[0]["suitable"] + js_res[0]["skipped"])
+
+
+def test_material_picks_untick_and_tick_anyway():
+    """Ticked by default when it fits; the user can untick one, or tick a skipped one anyway: the optimizer then gets
+    only the ticked ones and keeps the forced one with its problems as cons (T-654)."""
+    cat = catalog_fixture()
+    out = run_js(f"""
+      const catalog = {json.dumps(cat)};
+      const env = {{ temp: "car", tempC: 70, touches: [] }};
+      const plain = A.materialPicks(catalog, {{ printer: "bambu_x1c" }}, env);
+      const changed = A.materialPicks(catalog, {{ printer: "bambu_x1c" }}, {{ ...env, picks: {{ pla: true, pc: false }} }});
+      const args = A.optimizeArgs({{ catalog, profile: {{ printer: "bambu_x1c" }}, environment: {{ ...env, picks: {{ pla: true, pc: false }} }} }});
+      return {{ plain: [plain.materials, plain.keep], ticked: changed.rows.filter((r) => r.ticked).map((r) => r.id), materials: changed.materials,
+        keep: changed.keep, env: args.environment, argMaterials: args.materials }};
+    """)
+    assert out["plain"] == [None, []]
+    assert "pla" in out["ticked"] and "pc" not in out["ticked"]
+    assert out["keep"] == ["pla"] and out["materials"] == out["argMaterials"]
+    assert out["env"]["sun"] is True and out["env"]["keep"] == ["pla"]
+    keep, skipped, cons = optimizer.allowed_materials(Profile.from_dict({"printer": "bambu_x1c"}), out["env"], None, out["materials"])
+    assert "pla" in keep and "pc" not in keep
+    assert any("softens" in c.lower() for c in cons["pla"])
+
+
+def test_custom_run_args_defaults_and_weights():
+    """T-659: a Custom run sends Complete with its values as ``custom`` and ``weights`` (API names), its materials,
+    nozzles and design changes in the usual arguments; the dialog starts from what Complete would use; Settings'
+    weights (T-660) apply to other runs; the layer heights text parses."""
+    cat = catalog_fixture(owned=["petg"])
+    out = run_js(f"""
+      const catalog = {json.dumps(cat)};
+      const base = {{ ...S.initialState(), catalog, profile: {{ printer: "bambu_p1s", material: "", nozzle: "", nozzles: [] }},
+        environment: {{ temp: "car", tempC: 70, touches: [] }}, holds: [{{ kind: "fixed", region: 1 }}], loads: [{{ kind: "force", region: 2, n: 40 }}],
+        weights: {{ balanced: {{ time: 0.5, junk: 3 }} }} }};
+      const custom = {{ materials: ["pla", "petg"], change: "both", nozzles: ["0.6"], poses: 2, target: 4, layer_heights: [0.3],
+        reinforce: true, strength_voxels: 5000, budget_min: 3, weights: {{ price: 2 }} }};
+      const run = A.optimizeArgs({{ ...base, depth: "custom", custom }});
+      const notCustom = A.optimizeArgs({{ ...base, depth: "extended", custom }});
+      const noValues = A.optimizeArgs({{ ...base, depth: "custom", custom: null }});
+      const engine = {{ poses: 6, refine_poses: 3, reinforce_poses: 2, own_materials: 2, reinforce: true, target: 3,
+        layer_heights: [0.2], strength_voxels: 12000, weights: {{ time: 1, plastic: 1, price: 0.4 }} }};
+      return {{ run, notCustom, noValues, defaults: A.customDefaults(engine, base),
+        budget: [A.customBudget({{ ...base, depth: "custom", custom }}), A.customBudget({{ ...base, depth: "custom", custom: {{ ...custom, budget_min: null }} }}),
+                 A.customBudget({{ ...base, depth: "fast", custom }})],
+        layers: [A.parseLayerHeights("0.16, 0.2 0.28; 0.16 x 5"), A.parseLayerHeights("")] }};
+    """)
+    sig = set(inspect.signature(api.optimize).parameters)
+    run = out["run"]
+    assert set(run) <= sig
+    assert run["depth"] == "complete" and run["change"] == "both" and run["nozzles"] == ["0.6"]
+    assert run["materials"] == ["pla", "petg"] and run["environment"]["keep"] == ["pla"]  # PLA doesn't fit a hot car
+    assert run["custom"] == {"poses": 2, "target": 4, "layer_heights": [0.3], "reinforce": True, "strength_voxels": 5000}
+    assert run["weights"] == {"price": 2}
+    assert "custom" in inspect.signature(api.estimate_runtime).parameters
+    nc = out["notCustom"]
+    assert nc["depth"] == "extended" and "custom" not in nc and nc["weights"] == {"time": 0.5}
+    assert out["noValues"]["depth"] == "complete" and "custom" not in out["noValues"]
+    d = out["defaults"]
+    assert d["poses"] == 6 and d["target"] == 3 and d["layer_heights"] == [0.2] and d["budget_min"] is None
+    assert d["weights"] == {"time": 0.5, "plastic": 1, "price": 0.4}  # Settings' weights over the engine's
+    assert d["change"] == "slicer" and d["nozzles"] == ["0.4", "0.6"] and d["materials"]  # the Environment picks
+    assert out["budget"] == [180, None, None]
+    assert out["layers"] == [[0.16, 0.2, 0.28], None]

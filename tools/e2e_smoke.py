@@ -763,6 +763,66 @@ def show_comparison_row(page, key: str):
     return row
 
 
+def check_new_ui_custom(browser, site: str) -> str:
+    """The Custom analysis (T-659): the fourth card opens a dialog filled with what Complete would use; changed values
+    are kept for the part (Change them shows them, Back to the defaults refills, Cancel keeps the saved ones) and the
+    run uses them (orientations, target, layer height)."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="Optimize your print").click()
+        page.get_by_role("button", name="Sample parts").click()
+        page.wait_for_function("() => document.querySelectorAll('.sample-thumb.is-loading').length === 0", timeout=30_000)
+        page.locator(".sample-card", has_text="Wall hook").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
+        page.evaluate("""async () => {
+          const e = fdmUI.services.engine;
+          await e.call('set_expert', { values: { 'analysis.strength_voxels': 2500 } });
+          const reg = (await e.call('regions')).regions;
+          const back = reg.reduce((a, r) => (r.normal[1] < a.normal[1] ? r : a)).id;
+          const top = reg.filter((r) => r.normal[2] > 0.99).reduce((a, r) => (r.area_mm2 > a.area_mm2 ? r : a)).id;
+          fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s', material: 'pla' }, goal: 'balanced',
+            holds: [{ region: back, type: 'clamped' }], loads: [{ region: top, newtons: 49, direction: [0, 0, -1] }] });
+          fdmUI.go('analyse'); }""")
+        page.get_by_role("radio", name=re.compile("^Custom")).click()
+        dialog = page.locator("[data-role=custom-dialog]")
+        dialog.wait_for(state="visible", timeout=60_000)
+        poses = dialog.get_by_label("Orientations to compare", exact=True)
+        assert poses.input_value() == "6", poses.input_value()
+        assert dialog.get_by_label("Strength target (×)").input_value() == "3"
+        assert dialog.get_by_label("Strength simulation detail (cubes)").input_value() == "2500"
+        poses.fill("2")
+        dialog.get_by_label("Strength target (×)").fill("4.5")
+        dialog.get_by_label("Layer heights to try (mm)").fill("0.28")
+        dialog.get_by_label("Print time", exact=True).fill("2")
+        page.screenshot(path=str(OUT / "custom_dialog_1280x720.png"))
+        page.get_by_role("button", name="Use these settings").click()
+        page.wait_for_selector("[data-role=custom-dialog]", state="detached")
+        saved = page.evaluate("async () => { const s = fdmUI.store.get(); const a = (await import('./steps/args.js')).optimizeArgs(s); return [s.depth, s.custom, a.depth, a.custom, a.weights]; }")
+        assert saved[0] == "custom" and saved[1]["poses"] == 2 and saved[1]["target"] == 4.5, saved
+        assert saved[2] == "complete" and saved[3]["poses"] == 2 and saved[3]["layer_heights"] == [0.28] and saved[4]["time"] == 2, saved
+        assert "Your own settings for this part" in page.locator(".panel-body").inner_text()
+        page.locator("[data-role=custom-edit]").click()
+        dialog.wait_for(state="visible", timeout=60_000)
+        assert dialog.get_by_label("Orientations to compare", exact=True).input_value() == "2"
+        dialog.get_by_role("button", name="Back to the defaults").click()
+        assert dialog.get_by_label("Orientations to compare", exact=True).input_value() == "6"
+        page.get_by_role("button", name="Cancel").click()
+        assert page.evaluate("() => fdmUI.store.get().custom.poses") == 2
+        page.get_by_role("button", name="Start optimization").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Options'", timeout=300_000)
+        r = page.evaluate("() => { const r = fdmUI.store.result('optimize'); return [r.options.map((o) => [o.layer_height, o.target]), new Set(r.more.map((o) => o.up.join())).size]; }")
+        assert all(lh == 0.28 and target == 4.5 for lh, target in r[0]), r
+        assert r[1] <= 2, r
+        assert not errors, errors
+        return f"dialog opened at Complete's values (6 orientations, ×3, 2500 cubes); custom 2 orientations, ×4.5, 0.28 mm kept and used: {r[0]}"
+    finally:
+        page.close()
+
+
 def check_new_ui_options(browser, site: str) -> str:
     """The new UI's Options step (T-551): aligned columns from a real optimizer run; pin PLA, re-optimize, every new
     column uses PLA; an option below the target warns before it can be used. T-553: walls edited inside a column
@@ -822,6 +882,26 @@ def check_new_ui_options(browser, site: str) -> str:
         }"""), "Comparison rows are misaligned"
         shared.get_by_role("button", name="Hide", exact=True).click()
         assert page.locator(".ui-col").first.locator(".ui-col__cell").count() == before
+        # T-658: at most 3 in front; More options lists every candidate in a side panel, with filters and a sort.
+        assert n <= 3, f"{n} columns in front"
+        total = page.evaluate("() => fdmUI.store.result('optimize').more.length")
+        more_btn = page.get_by_role("button", name=f"More options ({total})")
+        if total > n:
+            more_btn.click()
+            panel = page.locator("[data-role=more-options]")
+            panel.wait_for(state="visible", timeout=10_000)
+            shown = panel.locator(".more-row").count()
+            assert shown >= n and f"of {total} options" in panel.inner_text()
+            panel.get_by_role("radio", name="Time").click()
+            assert panel.get_by_role("radio", name="Time").get_attribute("aria-checked") == "true"
+            panel.get_by_role("button", name="Also below the target").click()
+            assert panel.locator(".more-row").count() >= shown
+            panel.get_by_role("button", name="Clear filters").click()
+            page.screenshot(path=str(OUT / "options_more_1280x720.png"))
+            panel.get_by_role("button", name="Close").click()
+            page.wait_for_selector("[data-role=more-options]", state="detached", timeout=10_000)
+        else:
+            assert more_btn.count() == 0
         mats = page.evaluate("() => fdmUI.store.result('optimize').options.map((o) => o.material)")
         i = mats.index("pla") if "pla" in mats else 0
         cell = show_comparison_row(page, "material").nth(i)
@@ -865,8 +945,16 @@ def check_new_ui_options(browser, site: str) -> str:
         page.get_by_role("button", name="Use it anyway").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Simulation'")
         assert page.evaluate("() => fdmUI.store.get().option.warning") == "below_target"
+        # Using a row from More options works like a card.
+        if page.evaluate("() => fdmUI.store.result('optimize').more.filter((o) => o.meets_target !== false).length") > 1:
+            page.evaluate("() => fdmUI.go('options')")
+            page.get_by_role("button", name=re.compile(r"^More options \(")).click()
+            row = page.locator("[data-role=more-options] .more-row").nth(1)
+            row.get_by_role("button", name="Use this").click()
+            page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Simulation'")
+            assert page.evaluate("() => { const o = fdmUI.store.get().option; return Boolean(o && o.settings && o.more === undefined); }")
         assert not errors, errors
-        return f"{n} aligned columns; pinned {pinned}, re-optimized: {after}; walls edited to {want} in a column, re-optimized with it; below-target warns and is carried"
+        return f"{n} aligned columns, {total} under More options; pinned {pinned}, re-optimized: {after}; walls edited to {want} in a column, re-optimized with it; below-target warns and is carried"
     finally:
         page.close()
 
@@ -1126,6 +1214,8 @@ def check_new_ui_problems(browser, site: str) -> str:
         vol0 = page.evaluate("() => fdmUI.store.get().part.volume")
         page.get_by_role("button", name="Confirm all changes").click()
         page.wait_for_selector(".prob-batch", timeout=240_000)
+        rerun = close_rerun_dialog(page)
+        assert "Print checks" in rerun and "Strength with your loads" in rerun and "Re-checked:" in rerun, rerun
         card = page.locator(".prob-batch").inner_text().replace("\n", " ")
         assert "Re-checked:" in card and "Strength: ×" in card, card
         s = page.evaluate("""() => { const s = fdmUI.store.get(); return { name: s.part.name, volume: s.part.volume, holds: s.holds.length,
@@ -1142,6 +1232,59 @@ def check_new_ui_problems(browser, site: str) -> str:
         return f"groups {groups}, {rows} rows, framed: {moved}; teardrop + bridge fix → {card[:120]}; undo restored the part"
     finally:
         page.close()
+
+
+def check_new_ui_good_to_do(browser, site: str) -> str:
+    """Problems' Good to do group (T-650, T-651): the loaded hook project, its strength check run, then Problems shows
+    the round at the weak spot first under Good to do, with its design change ready to add."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="Optimize your print").click()
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "web" / "samples" / "loaded_hook.json"))
+        page.wait_for_function("() => fdmUI.store.get().part?.name === 'hook.stl' && fdmUI.store.get().catalog?.printers", timeout=240_000)
+        page.evaluate("""async () => {
+          const e = fdmUI.services.engine;
+          const up = [1, 0, 0];
+          const loads = [{ region: 2, kind: 'fixed' }, { region: 5, kind: 'force', kg: 2, direction: [0, 0, -1] }];
+          const profile = { printer: 'bambu_p1s', material: 'pla', nozzle: '0.4' };
+          const st = await e.call('strength', { up, loads, profile });
+          fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s' }, goal: 'balanced', optimized: 1,
+            option: { up, orientation: 'On its side', material: 'pla', material_name: 'PLA', nozzle: '0.4', layer_height: 0.2,
+              walls: 3, top: 4, bottom: 3, infill: 0.15, safety: st.safety_factor, target: 3,
+              settings: { wall_loops: '3', top_shell_layers: '4', bottom_shell_layers: '3', sparse_infill_density: '15%', layer_height: '0.20' } } });
+          fdmUI.go('problems'); }""")
+        group = page.locator(".prob-group--good")
+        group.wait_for(timeout=180_000)
+        first = group.locator(".ui-find").first
+        title = first.locator(".ui-find__title").inner_text()
+        assert "where the part is weakest" in title, title
+        first.locator(".ui-find__head").click()
+        assert first.locator(".ui-find__dot.is-good").count() == 1
+        first.locator(".ui-fix").get_by_role("button", name="Add").click()
+        assert "changes your model" in page.locator("dialog.ui-modal").inner_text().lower()  # slicer-only setup: asks once
+        page.locator("dialog.ui-modal").get_by_role("button", name="Add").click()
+        page.wait_for_selector(".ui-pending")
+        rows = group.locator(".ui-find").count()
+        assert not errors, errors
+        return f"Good to do: {rows} rows, first '{title}', added to the batch"
+    finally:
+        page.close()
+
+
+def close_rerun_dialog(page) -> str:
+    """Confirm all changes opens a dialog while the checks re-run (T-653); once done it says what changed and has a
+    Close button. Returns its text."""
+    dlg = page.locator("dialog.ui-modal", has_text="Re-running the checks")
+    close = dlg.locator(".prob-rerun__actions").get_by_role("button", name="Close")
+    close.wait_for(timeout=60_000)
+    text = dlg.inner_text()
+    close.click()
+    dlg.wait_for(state="detached", timeout=10_000)
+    return text
 
 
 def check_new_ui_done(browser, site: str) -> str:
@@ -1336,11 +1479,74 @@ def check_new_ui_tolerances(browser, site: str) -> str:
         vol0 = page.evaluate("() => fdmUI.store.get().part.volume")
         page.get_by_role("button", name="Confirm all changes").click()
         page.wait_for_selector(".prob-batch", timeout=300_000)
+        close_rerun_dialog(page)
         vol1 = page.evaluate("() => fdmUI.store.get().part.volume")
         assert vol1 != vol0 and page.evaluate("() => fdmUI.store.get().design.length") == 1, (vol0, vol1)
         assert page.evaluate("() => fdmUI.services.stage.part.group.getObjectByName('tol-mate')") is None
         assert not errors, errors
         return f"rows {rows}; M3 inserts ×4 added and confirmed (volume {vol0:.0f} → {vol1:.0f} mm³); snug Ø7 peg: {verdict[:40]}; ×10 overlay; clicked on the part: {hit}"
+    finally:
+        page.close()
+
+
+def check_new_ui_workshop(browser, site: str) -> str:
+    """The Tools mode (T-661): Start's Tools card → Part → a STEP part lands on the Tools step, checked as it lies;
+    Tolerances & fits opens from its card (Back returns), a snug fit on the Ø6 hole goes into the batch; Apply changes
+    makes it; a round from Good to do is the next change; Undo takes that one back; STL and STEP download."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="Tools for your design").click()
+        assert page.locator("#step-title").inner_text() == "Part"
+        rail = page.locator(".ui-rail").inner_text()
+        assert "Tools" in rail and "Setup" not in rail, rail
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "l_bracket.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' && fdmUI.store.get().catalog", timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        assert page.locator("[data-role=shop-tools] [data-tool=tolerances]").count() == 1
+        assert page.locator(".app-header .workflow").inner_text() == "Tools for your design"
+        assert not page.locator(".app-header").get_by_role("button", name="Export 3MF").is_visible(), "3MF export in the Tools mode"
+        # Tolerances & fits, then back with a snug fit on the Ø6 hole waiting.
+        page.locator("[data-tool=tolerances]").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tolerances & fits'")
+        page.wait_for_selector(".tol-row", timeout=120_000)
+        page.locator(".tol-row", has_text="Ø6").first.click()
+        page.get_by_role("radio", name="Snug").click()
+        page.get_by_role("button", name="Add to my changes").click()
+        page.wait_for_function("() => fdmUI.store.get().pending.some((p) => p.id.startsWith('tol:'))", timeout=120_000)
+        assert "Apply them on the Tools step" in page.locator(".ui-toast").first.inner_text()
+        assert page.locator(".panel-foot").get_by_role("button", name="Back").count() == 1
+        page.get_by_role("button", name="Review changes").first.click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools'", timeout=60_000)
+        vol0 = page.evaluate("() => fdmUI.store.get().part.volume")
+        page.locator("[data-role=shop-batch]").get_by_role("button", name="Apply changes").click()
+        page.wait_for_function("() => fdmUI.store.get().design.length === 1 && !fdmUI.store.get().pending.length", timeout=300_000)
+        vol1 = page.evaluate("() => fdmUI.store.get().part.volume")
+        assert vol1 != vol0, (vol0, vol1)
+        # The next tool works on the changed part: a round from Good to do.
+        page.wait_for_selector(".prob-group--good .ui-find__head", timeout=240_000)
+        page.locator(".prob-group--good .ui-find__head").first.click()
+        page.locator(".prob-group--good .ui-fix").first.get_by_role("button", name="Add").click()
+        page.locator("[data-role=shop-batch]").get_by_role("button", name="Apply changes").click()
+        page.wait_for_function("() => fdmUI.store.get().design.length === 2", timeout=300_000)
+        page.get_by_role("button", name="Undo last change").click()
+        page.wait_for_function("() => fdmUI.store.get().design.length === 1", timeout=120_000)
+        assert abs(page.evaluate("() => fdmUI.store.get().part.volume") - vol1) < 1
+        assert page.evaluate("() => fdmUI.services.getPart().stepEdits.length") >= 1
+        with page.expect_download(timeout=120_000) as dl:
+            page.get_by_role("button", name="Download STL").click()
+        stl = open(dl.value.path(), "rb").read()
+        assert dl.value.suggested_filename == "l_bracket_dfm.stl" and len(stl) > 84, (dl.value.suggested_filename, len(stl))
+        with page.expect_download(timeout=300_000) as dl:
+            page.get_by_role("button", name="Download STEP").click()
+        step = open(dl.value.path(), "rb").read()
+        assert dl.value.suggested_filename == "l_bracket_dfm.step" and step.startswith(b"ISO-10303-21"), (dl.value.suggested_filename, step[:20])
+        page.screenshot(path=str(OUT / "workshop_1280x720.png"))
+        assert not errors, errors
+        return f"STEP part on Tools; snug Ø6 fit applied (volume {vol0:.0f} → {vol1:.0f} mm³); round applied and undone; STL {len(stl) // 1024} kB, STEP {len(step) // 1024} kB"
     finally:
         page.close()
 
@@ -1928,6 +2134,7 @@ def check_journey(browser, site: str, viewport=(1280, 720)) -> str:
             if page.locator(".ui-pending").count():
                 page.get_by_role("button", name="Confirm all changes").click()
                 page.wait_for_selector(".prob-batch", timeout=300_000)
+                close_rerun_dialog(page)
                 done.append("a slicer fix confirmed and re-checked")
             nxt()
             wait_step("Done")
@@ -1977,16 +2184,19 @@ CHECKS = [
     ("hover picker", "check_new_ui_picker"),
     ("loads", "check_new_ui_loads"),
     ("analyse", "check_new_ui_analyse"),
+    ("custom analysis", "check_new_ui_custom"),
     ("options", "check_new_ui_options"),
     ("simulation", "check_new_ui_simulation"),
     ("simulation, heat", "check_new_ui_heat"),
     ("quality", "check_new_ui_quality"),
     ("problems", "check_new_ui_problems"),
+    ("good to do", "check_new_ui_good_to_do"),
     ("done", "check_new_ui_done"),
     ("tolerances", "check_new_ui_tolerances"),
     ("tolerances extras and the hold brush", "check_new_ui_later_extras"),
     ("lighter and tuned settings", "check_new_ui_lighter_tuned"),
     ("more tools", "check_new_ui_tools"),
+    ("tools mode", "check_new_ui_workshop"),
     ("quality settings and tests", "check_new_ui_quality_calibration"),
 ]
 

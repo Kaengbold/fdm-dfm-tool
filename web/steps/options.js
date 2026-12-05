@@ -6,22 +6,26 @@
 // Click a value (material, nozzle, layer, walls, infill) to edit it in the column (T-553): the value becomes a chip in
 // Your choices, and that column says "Needs a re-check" (it can't be used) until Re-optimize, which uses the value.
 // Removing the chip takes the edit back.
+// The best 3 for the goal are in front; More options opens every other candidate in a side panel with filters (T-658,
+// moreoptions.js). An option's design changes go into Problems' batch when it is used (T-657).
 import { h } from "../ui/dom.js";
 import { Button } from "../ui/button.js";
 import { OptionColumn, ConstraintsBar } from "../ui/options.js";
 import { NumberField } from "../ui/numberfield.js";
 import { Select } from "../ui/select.js";
 import { ProgressCard } from "../ui/progress.js";
-import { openModal } from "../ui/overlay.js";
+import { openModal, showToast } from "../ui/overlay.js";
 import { registerStep } from "../shell.js";
 import { t } from "../i18n.js";
 import { activeNozzles, optimizeArgs, orderedMaterials } from "./args.js";
 import { STAGES, STAGE_OF, start as startAnalysis } from "./analyse.js";
 import { formatLayerHeight, formatSafety, formatSafetyRange } from "./format.js";
+import { withOptionPending } from "./fixes.js";
+import { MorePanel, NO_FILTERS } from "./moreoptions.js";
 
 // Comparison order: [row key, label key].
 export const ROWS = [
-  ["safety", "options.row.safety"], ["time", "options.row.time"], ["total", "options.row.total"],
+  ["safety", "options.row.safety"], ["time", "options.row.time"], ["total", "options.row.total"], ["cost", "options.row.cost"],
   ["orientation", "options.row.orientation"], ["material", "options.row.material"], ["infill", "options.row.infill"],
   ["topBottom", "options.row.topBottom"], ["changes", "options.row.changes"], ["nozzle", "options.row.nozzle"],
   ["layer", "options.row.layer"], ["walls", "options.row.walls"], ["support", "options.row.support"],
@@ -52,6 +56,7 @@ export function optionRows(o, constraints = {}) {
     cell("infill", `${Math.round(o.infill * 100)} %`, "infill", o.infill),
     cell("support", grams(o.support_g), null),
     cell("total", grams(o.total_g), null),
+    cell("cost", o.cost == null ? t("options.unknown") : t("options.costValue", { cost: o.cost.toFixed(2), price: o.price_per_kg }), null),
     cell("time", minutes(o.minutes), null),
     cell("safety", safety, null, null, o.safety == null ? null : o.meets_target ? "good" : "warn"),
   ];
@@ -93,6 +98,7 @@ let focused = 0;
 let editing = null; // {col, key} while a value is being edited
 let edits = { result: null, cols: {} }; // per column: constraint key → edited value, for the result they were made on
 let showShared = false;
+let more = { open: false, filters: { ...NO_FILTERS } }; // More options' side panel (T-658)
 let framedPart = null;
 
 function framePreview(stage) {
@@ -224,17 +230,26 @@ function valueEditor(store, services, options, i, key) {
     Button({ label: t("ui.cancel"), size: "small", variant: "ghost", onClick: cancel })));
 }
 
+const f32 = (b) => (b instanceof Float32Array ? b : new Float32Array(new Uint8Array(b).slice().buffer));
+
+/** Choose ``o``: its design changes (T-657) wait in Problems' batch, replacing an earlier option's. */
+function choose(store, o) {
+  const pending = withOptionPending(store.get().pending, o, f32);
+  store.set({ option: o, pending });
+  if (o.edits?.length) showToast({ message: t("options.editsQueued", { count: o.edits.length }) });
+}
+
 function use(store, go, o) {
-  const pick = () => { store.set({ option: o }); go("sim"); };
+  const pick = () => { choose(store, o); go("sim"); };
   if (o.meets_target === false || o.below_target) {
     // Decision 2: usable after a clear warning, and the warning travels with the export.
     openModal({ title: t("options.lowTitle"), body: t("options.lowBody", { sf: formatSafety(o.safety), target: o.target }),
-      actions: [{ label: t("ui.cancel"), variant: "ghost" }, { label: t("options.useAnyway"), variant: "primary", onClick: () => { store.set({ option: { ...o, warning: "below_target" } }); go("sim"); } }] });
+      actions: [{ label: t("ui.cancel"), variant: "ghost" }, { label: t("options.useAnyway"), variant: "primary", onClick: () => { choose(store, { ...o, warning: "below_target" }); go("sim"); } }] });
   } else pick();
 }
 
 registerStep("options", {
-  leave() { framedPart = null; },
+  leave() { framedPart = null; more.open = false; },
   render({ body, stage, store, go, services }) {
     const s = store.get();
     const result = store.result("optimize");
@@ -254,6 +269,7 @@ registerStep("options", {
       edits = { result, cols: {} }; // A new run incorporates the edits.
       editing = null;
       showShared = false;
+      more = { open: false, filters: { ...NO_FILTERS } };
     }
     focused = Math.min(focused, Math.max(options.length - 1, 0));
     services.stage?.orient(options[focused]?.up ?? null);
@@ -269,13 +285,23 @@ registerStep("options", {
       if (early && !ways.some((w) => w.id === "continue")) ways.unshift({ id: "continue", label: t("options.continue") });
       body.append(h("div", { class: "options-banner", role: "alert" },
         h("b", {}, early ? t(result.stopped ? "options.stoppedNone" : "options.endedNone") : result.explanation ?? t("options.notReached")),
+        !early && ways.some((w) => w.id === "allow_design") ? h("span", {}, t("options.hintDesign")) : null,
         h("div", { class: "row" }, ways.map((w) => Button({ label: w.id === "continue" ? t("options.continue") : w.label, variant: w.id === "continue" ? "primary" : "secondary", size: "small", onClick: () => {
           if (w.id === "continue") { goOn(); return; }
           if (w.id === "allow_materials") { const c = { ...constraints }; delete c.material; store.set({ constraints: c, profile: { ...s.profile, material: "" } }); }
           if (w.id === "allow_design") store.set({ change: "both" });
           go("analyse");
         } })))));
-    } else if (early) {
+    }
+    if (result.design_hint?.reason === "costly" && !early) {
+      const dh = result.design_hint;
+      body.append(h("div", { class: "options-banner is-hint", role: "status", dataset: { role: "design-hint" } },
+        h("b", {}, t("options.hintCostly", { material: dh.material, price: dh.price_per_kg })),
+        h("span", {}, t("options.hintDesign")),
+        h("div", { class: "row" }, Button({ label: t("options.hintAllow"), variant: "secondary", size: "small",
+          onClick: () => { store.set({ change: "both" }); go("analyse"); } }))));
+    }
+    if (result.feasible && early) {
       body.append(h("div", { class: "options-banner is-early", role: "status" }, h("b", {}, t(result.stopped ? "options.stopped" : "options.endedEarly")),
         h("div", { class: "row" }, Button({ label: t("options.continue"), variant: "secondary", size: "small", onClick: goOn }))));
     }
@@ -317,6 +343,19 @@ registerStep("options", {
       cols.style.setProperty("--option-count", String(columns.length));
       cols.style.setProperty("--comparison-rows", String(visible.length + 1));
       body.append(cols);
+    }
+    const extra = result.more ?? [];
+    if (extra.length > options.length) {
+      body.append(h("div", { class: "options-more" },
+        Button({ label: t("options.more", { count: extra.length }), variant: "secondary", size: "small",
+          onClick: () => { more.open = !more.open; services.rerender(); } })));
+    }
+    if (more.open && extra.length) {
+      body.append(MorePanel({ rows: extra, filters: more.filters,
+        onFilters: (next) => { more.filters = next; services.rerender(); },
+        onUse: (row) => { more.open = false; use(store, go, row); },
+        onHover: (row) => services.stage?.orient((row ?? options[focused])?.up ?? null),
+        onClose: () => { more.open = false; services.rerender(); } }));
     }
     if (shared.length) {
       const settings = shared.map((key) =>

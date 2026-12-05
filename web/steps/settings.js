@@ -13,6 +13,7 @@ import { Disclosure } from "../ui/disclosure.js";
 import { openModal, showToast } from "../ui/overlay.js";
 import { registerScreen } from "../shell.js";
 import { t } from "../i18n.js";
+import { WEIGHT_KEYS } from "./args.js";
 import {
   fromAnswers,
   fromOrcaFilament,
@@ -41,6 +42,7 @@ const TABS = [
   { id: "materials", labelKey: "settings.tab.materials" },
   { id: "calibration", labelKey: "settings.tab.calibration" },
   { id: "active", labelKey: "settings.tab.active" },
+  { id: "optimizing", labelKey: "settings.tab.optimizing" },
 ];
 
 const PRINT_KEY_LABELS = {
@@ -129,7 +131,23 @@ function emptySettings() {
     calibrationMaterial: "pla",
     starterChecked: {},
     expert: {},
+    weights: {}, // goal -> {weight key: value}: the user's default ranking weights (T-660); missing = built-in
   };
+}
+
+const GOALS = ["balanced", "strong", "fast", "light", "quality"];
+
+/** Only known goals and weight keys, numbers 0–10. */
+function normalizeWeights(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const goal of GOALS) {
+    const w = raw[goal];
+    if (!w || typeof w !== "object") continue;
+    const clean = Object.fromEntries(WEIGHT_KEYS.filter((k) => Number.isFinite(w[k])).map((k) => [k, Math.min(10, Math.max(0, w[k]))]));
+    if (Object.keys(clean).length) out[goal] = clean;
+  }
+  return out;
 }
 
 function normalizeId(id) {
@@ -181,6 +199,7 @@ function normalizeSettings(raw) {
       if (Number.isFinite(Number(v))) base.expert[k] = Number(v);
     }
   }
+  base.weights = normalizeWeights(raw.weights);
   return base;
 }
 
@@ -236,6 +255,8 @@ let view = {
   expertOpen: false,
   downloading: null,
   savingWarp: false,
+  weightGoal: "balanced", // Optimizing tab: the goal whose weights are shown
+  builtinWeights: {}, // goal -> the engine's built-in weights (api.search_defaults)
 };
 
 let pendingFocusSelector = null;
@@ -310,7 +331,7 @@ function pushCatalog() {
   const creepReadings = Object.fromEntries(Object.entries(settings.mine.materials)
     .filter(([, spec]) => spec.creep_readings?.length)
     .map(([id, spec]) => [id, spec.creep_readings]));
-  ctx.store.set({ catalog: buildCatalog(), creepReadings }, { undoable: false });
+  ctx.store.set({ catalog: buildCatalog(), creepReadings, weights: structuredClone(settings.weights ?? {}) }, { undoable: false });
 }
 
 function cleanSpecForEngine(spec) {
@@ -2239,6 +2260,40 @@ function renderExpertDisclosure() {
   });
 }
 
+/** The Optimizing tab (T-660): each goal's ranking weights, the built-in value beside each, saved for every later run
+ * (a Custom analysis still sets its own). Built-in values come from the engine (search_defaults). */
+function renderOptimizingTab() {
+  const goal = view.weightGoal;
+  const builtin = view.builtinWeights[goal];
+  if (!builtin) {
+    ctx?.engine?.call("search_defaults", { goal }).then((d) => { view.builtinWeights[goal] = d.weights; ctx?.services?.rerender?.(); }).catch(() => {});
+  }
+  const mine = settings.weights[goal] ?? {};
+  const set = (key, value) => {
+    const next = { ...(settings.weights[goal] ?? {}) };
+    if (value == null || (builtin && Math.abs(value - builtin[key]) < 1e-9)) delete next[key];
+    else next[key] = value;
+    if (JSON.stringify(next) === JSON.stringify(settings.weights[goal] ?? {})) return; // NumberField reports once when built
+    if (Object.keys(next).length) settings.weights[goal] = next;
+    else delete settings.weights[goal];
+    persistAndSync({ sync: false, rerender: false });
+  };
+  const picker = SegmentedControl({ label: t("settings.opt.goal"), value: goal,
+    options: GOALS.map((g) => ({ value: g, label: t(`analyse.goal.${g}`) })),
+    onChange: (g) => { view.weightGoal = g; ctx?.services?.rerender?.(); } });
+  const keys = WEIGHT_KEYS.filter((k) => goal !== "quality" || k !== "strength");
+  const fields = builtin ? h("div", { class: "set-weights", dataset: { role: "weights" } }, keys.map((k) => h("div", {},
+    NumberField({ label: t(`weights.${k}`), value: mine[k] ?? builtin[k], min: 0, max: 10, onChange: (v) => set(k, v) }),
+    h("p", { class: "ui-hint" }, k in mine ? t("settings.opt.builtin", { value: builtin[k] }) : t("settings.opt.isBuiltin"))))) : h("p", { class: "ui-hint" }, t("settings.opt.loading"));
+  return [
+    h("p", { class: "hint" }, t("settings.opt.how")),
+    picker,
+    fields,
+    h("div", { class: "set-row" }, Button({ label: t("settings.opt.reset", { goal: t(`analyse.goal.${goal}`) }), variant: "ghost", size: "small",
+      onClick: () => { delete settings.weights[goal]; persistAndSync({ sync: false }); } })),
+  ];
+}
+
 function renderActiveTab() {
   const { mat, spec, baseId, base, enc } = calContext();
   const typicalWarp = TYPICAL_WARP[baseId]?.[enc] ?? 110;
@@ -2358,6 +2413,7 @@ const TAB_HEAD = {
   materials: ["settings.tab.materials", "settings.materials.purpose"],
   calibration: ["settings.tab.calibration", "settings.cal.purpose"],
   active: ["settings.tab.active", "settings.active.purpose"],
+  optimizing: ["settings.tab.optimizing", "settings.opt.purpose"],
 };
 
 registerScreen("settings", ({ root, store, openRoute, services }) => {
@@ -2419,6 +2475,7 @@ registerScreen("settings", ({ root, store, openRoute, services }) => {
   else if (view.tab === "profiles") content = renderProfilesTab();
   else if (view.tab === "materials") content = renderMaterialsTab();
   else if (view.tab === "calibration") content = renderCalibrationTab();
+  else if (view.tab === "optimizing") content = renderOptimizingTab();
   else content = renderActiveTab();
 
   const [titleKey, purposeKey] = TAB_HEAD[view.tab];

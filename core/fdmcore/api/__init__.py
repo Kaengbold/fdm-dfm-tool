@@ -185,6 +185,7 @@ from .strength import (
     optimise_strength,
     optimize,
     estimate_runtime,
+    search_defaults,
     _stressed_for,
     _grams_minutes,
     _zoned_story,
@@ -413,6 +414,7 @@ METHODS = {
     "compare_nozzles": compare_nozzles,
     "optimize": optimize,
     "estimate_runtime": estimate_runtime,
+    "search_defaults": search_defaults,
     "topology": topology,
 }
 
