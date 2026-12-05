@@ -1146,6 +1146,47 @@ def check_new_ui_problems(browser, site: str) -> str:
         page.close()
 
 
+def check_new_ui_good_to_do(browser, site: str) -> str:
+    """Problems' Good to do group (T-650, T-651): the loaded hook project, its strength check run, then Problems shows
+    the round at the weak spot first under Good to do, with its design change ready to add."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="Optimize your print").click()
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "web" / "samples" / "loaded_hook.json"))
+        page.wait_for_function("() => fdmUI.store.get().part?.name === 'hook.stl' && fdmUI.store.get().catalog?.printers", timeout=240_000)
+        page.evaluate("""async () => {
+          const e = fdmUI.services.engine;
+          const up = [1, 0, 0];
+          const loads = [{ region: 2, kind: 'fixed' }, { region: 5, kind: 'force', kg: 2, direction: [0, 0, -1] }];
+          const profile = { printer: 'bambu_p1s', material: 'pla', nozzle: '0.4' };
+          const st = await e.call('strength', { up, loads, profile });
+          fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s' }, goal: 'balanced', optimized: 1,
+            option: { up, orientation: 'On its side', material: 'pla', material_name: 'PLA', nozzle: '0.4', layer_height: 0.2,
+              walls: 3, top: 4, bottom: 3, infill: 0.15, safety: st.safety_factor, target: 3,
+              settings: { wall_loops: '3', top_shell_layers: '4', bottom_shell_layers: '3', sparse_infill_density: '15%', layer_height: '0.20' } } });
+          fdmUI.go('problems'); }""")
+        group = page.locator(".prob-group--good")
+        group.wait_for(timeout=180_000)
+        first = group.locator(".ui-find").first
+        title = first.locator(".ui-find__title").inner_text()
+        assert "where the part is weakest" in title, title
+        first.locator(".ui-find__head").click()
+        assert first.locator(".ui-find__dot.is-good").count() == 1
+        first.locator(".ui-fix").get_by_role("button", name="Add").click()
+        assert "changes your model" in page.locator("dialog.ui-modal").inner_text().lower()  # slicer-only setup: asks once
+        page.locator("dialog.ui-modal").get_by_role("button", name="Add").click()
+        page.wait_for_selector(".ui-pending")
+        rows = group.locator(".ui-find").count()
+        assert not errors, errors
+        return f"Good to do: {rows} rows, first '{title}', added to the batch"
+    finally:
+        page.close()
+
+
 def close_rerun_dialog(page) -> str:
     """Confirm all changes opens a dialog while the checks re-run (T-653); once done it says what changed and has a
     Close button. Returns its text."""
@@ -1998,6 +2039,7 @@ CHECKS = [
     ("simulation, heat", "check_new_ui_heat"),
     ("quality", "check_new_ui_quality"),
     ("problems", "check_new_ui_problems"),
+    ("good to do", "check_new_ui_good_to_do"),
     ("done", "check_new_ui_done"),
     ("tolerances", "check_new_ui_tolerances"),
     ("tolerances extras and the hold brush", "check_new_ui_later_extras"),
