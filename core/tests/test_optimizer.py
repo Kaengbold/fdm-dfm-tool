@@ -455,3 +455,37 @@ def test_design_hint_when_only_an_expensive_material_reaches_the_target():
     assert optimizer.design_hint([dear], [dear], True, "slicer") is None
     assert optimizer.design_hint([dear], [cheap, dear], True, "both") is None
     assert optimizer.design_hint([cheap], [cheap], False, "slicer") == {"reason": "infeasible"}
+
+
+def _cand(minutes, grams, safety=4.0, material="pla", **extra):
+    return {"up": [0, 0, 1], "material": material, "material_name": material.upper(), "nozzle": "0.4", "layer_height": 0.2,
+            "walls": 2, "infill": round(grams / 100, 3), "top": 4, "bottom": 3, "minutes": minutes, "total_g": grams,
+            "support_g": 0.0, "safety": safety, "target": 3.0, "meets_target": safety >= 3.0, "ease": 0.0,
+            "price_per_kg": 20, "cost": grams * 0.02, "reinforced": False, "reinforcements": [], **extra}
+
+
+def test_best_three_for_the_goal_with_a_design_change_kept():
+    """T-658: the three best that differ, badged with what they do better; a verified design change takes the third
+    place when none of the three has one (T-657); everything else stays in More options."""
+    cands = [_cand(60, 20), _cand(50, 22), _cand(70, 15), _cand(80, 30, safety=8), _cand(61, 20.5),
+             _cand(90, 26, safety=6, reinforced=True, reinforcement_kind="fillet", reinforcements=[{"label": "3 mm round"}]),
+             _cand(40, 10, safety=2)]
+    picks = optimizer.pick_options(cands, "balanced", [])
+    assert len(picks) == optimizer.MAX_OPTIONS == 3
+    assert picks[0]["recommended"] and picks[-1]["badge"] == "Reinforced"
+    assert all(p["badge"] for p in picks)
+    more = optimizer.more_options(cands, picks, "balanced")
+    assert sum(r["shown"] for r in more) == 3
+    assert [r["meets_target"] for r in more] == sorted((r["meets_target"] for r in more), reverse=True)
+    assert more[-1]["safety"] == 2  # below the target: last, marked by meets_target
+    assert len(more) == len(cands)  # the two near-identical rows are different recipes (infill)
+
+
+def test_options_come_with_the_full_list(hook):
+    r = api.optimize("balanced", hook, "fast", {"printer": "bambu_p1s"}, constraints={"material": "pla"})
+    assert 1 <= len(r["options"]) <= 3
+    shown = [m for m in r["more"] if m["shown"]]
+    assert len(shown) == len(r["options"]) and all(m["checked"] for m in shown)
+    assert len(r["more"]) >= len(r["options"])
+    assert all(m["settings"]["wall_loops"] == str(m["walls"]) for m in r["more"])
+    json.dumps(r["more"])
