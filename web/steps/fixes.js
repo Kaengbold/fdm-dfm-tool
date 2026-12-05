@@ -80,6 +80,25 @@ export function pendingItem(fix, finding, option) {
   return { id: fix.id, kind: "setting", findingId: finding.finding_id, title: fix.text, changes };
 }
 
+/**
+ * The design changes a chosen option's strength counts on (rounds, a thicker weak spot, hidden gaps from the optimizer,
+ * T-657) as items for Problems' batch, so they reach the part: one item per edit, ``fromOption`` so choosing another
+ * option replaces them. ``toMesh`` turns the engine's bytes into the stage's Float32Array.
+ */
+export function optionPending(option, toMesh = (m) => m) {
+  return (option?.edits ?? []).map((e) => ({ id: `opt:${e.id}`, kind: "design", findingId: null, title: e.title,
+    editIds: [e.id], edits: [{ ...e, mesh: toMesh(e.mesh) }], fromOption: true }));
+}
+
+/** ``pending`` with the chosen option's design changes in place of an earlier option's. */
+export function withOptionPending(pending, option, toMesh) {
+  return [...(pending ?? []).filter((p) => !p.fromOption), ...optionPending(option, toMesh)];
+}
+
+/** Is ``fix`` already in the batch: itself, or an option's design change with the same edit? */
+export const inBatch = (fix, pending) => (pending ?? []).some((p) => p.id === fix.id
+  || (p.fromOption && fix.editIds?.some((id) => p.editIds?.includes(id))));
+
 /** Settings that two pending fixes want set differently: [{key, values: [..], ids: [..]}]. They must be resolved first. */
 export function conflicts(pending) {
   const by = new Map();
