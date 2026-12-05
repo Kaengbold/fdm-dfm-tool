@@ -1492,7 +1492,8 @@ def check_new_ui_tolerances(browser, site: str) -> str:
 def check_new_ui_workshop(browser, site: str) -> str:
     """The Tools mode (T-661): Start's Tools card → Part → a STEP part lands on the Tools step, checked as it lies;
     Tolerances & fits opens from its card (Back returns), a snug fit on the Ø6 hole goes into the batch; Apply changes
-    makes it; a round from Good to do is the next change; Undo takes that one back; STL and STEP download."""
+    makes it; a round from Good to do is the next change; Undo takes that one back; a chamfer on a clicked edge and a
+    hidden strength gap (T-662) go in together; STL and STEP download."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1536,6 +1537,36 @@ def check_new_ui_workshop(browser, site: str) -> str:
         page.wait_for_function("() => fdmUI.store.get().design.length === 1", timeout=120_000)
         assert abs(page.evaluate("() => fdmUI.store.get().part.volume") - vol1) < 1
         assert page.evaluate("() => fdmUI.services.getPart().stepEdits.length") >= 1
+        # Round / chamfer (T-662): a click on the bottom outer edge (sent as the picker's click) gives a chamfer, since
+        # a round there would hang in the air; Hidden strength gaps: a click on the base's top puts a pin inside.
+        box = page.evaluate("""() => { const p = fdmUI.services.stage.partTriangles(); const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+          for (let i = 0; i < p.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[i + k]); hi[k] = Math.max(hi[k], p[i + k]); }
+          return [lo, hi]; }""")
+        lo, hi = box
+        pick = "(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))"
+        page.locator("[data-tool=edge]").click()
+        page.wait_for_selector("[data-role=hand-edge]")
+        page.evaluate(pick, [hi[0] - 0.1, (lo[1] + hi[1]) / 2, lo[2] + 0.1])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        edge_title = page.locator("[data-role=hand-preview] b").inner_text()
+        assert "chamfer" in edge_title and "hang" in page.locator("[data-role=hand-preview]").inner_text(), edge_title
+        page.screenshot(path=str(OUT / "workshop_edge_1280x720.png"))
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        page.locator("[data-tool=gaps]").click()
+        page.wait_for_selector("[data-role=hand-gaps]")
+        page.evaluate(pick, [(lo[0] + hi[0]) / 2 - 5, (lo[1] + hi[1]) / 2, lo[2] + 5])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        gap_title = page.locator("[data-role=hand-preview] b").inner_text()
+        assert gap_title == "1 hidden strength gap", gap_title
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        assert page.evaluate("() => fdmUI.store.get().pending.filter((p) => p.id.startsWith('hand:')).length") == 2
+        page.get_by_role("button", name="All tools").click()
+        vol2 = page.evaluate("() => fdmUI.store.get().part.volume")
+        page.locator("[data-role=shop-batch]").get_by_role("button", name="Apply changes").click()
+        page.wait_for_function("() => fdmUI.store.get().design.length === 3", timeout=300_000)
+        vol3 = page.evaluate("() => fdmUI.store.get().part.volume")
+        assert vol3 < vol2 - 10, (vol2, vol3)  # a 1 mm chamfer along 30 mm takes ~15 mm³, the pin a little more
         with page.expect_download(timeout=120_000) as dl:
             page.get_by_role("button", name="Download STL").click()
         stl = open(dl.value.path(), "rb").read()
@@ -1544,9 +1575,12 @@ def check_new_ui_workshop(browser, site: str) -> str:
             page.get_by_role("button", name="Download STEP").click()
         step = open(dl.value.path(), "rb").read()
         assert dl.value.suggested_filename == "l_bracket_dfm.step" and step.startswith(b"ISO-10303-21"), (dl.value.suggested_filename, step[:20])
+        notes = page.locator("[data-role=shop-download] .ui-hint").all_inner_texts()
+        assert not notes, f"a change wasn't made exactly in the STEP: {notes}"  # the chamfer's edge found by place (brep.edgesThrough)
         page.screenshot(path=str(OUT / "workshop_1280x720.png"))
         assert not errors, errors
-        return f"STEP part on Tools; snug Ø6 fit applied (volume {vol0:.0f} → {vol1:.0f} mm³); round applied and undone; STL {len(stl) // 1024} kB, STEP {len(step) // 1024} kB"
+        return (f"STEP part on Tools; snug Ø6 fit applied (volume {vol0:.0f} → {vol1:.0f} mm³); round applied and undone; "
+                f"{edge_title} + {gap_title} ({vol2:.0f} → {vol3:.0f} mm³); STL {len(stl) // 1024} kB, STEP {len(step) // 1024} kB, every change exact")
     finally:
         page.close()
 

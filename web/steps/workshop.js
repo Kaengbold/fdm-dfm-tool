@@ -2,7 +2,7 @@
 // well and holds. Design changes only, placed by hand; nothing here touches slicer settings. The part is checked as it
 // lies in the file, for the printer and material picked at the top (the ones from before, else a common printer and
 // PLA): its problems with their design fixes, and the rounds and chamfers worth adding. The tools open from cards
-// (Tolerances & fits first; T-662 and T-663 add more). Every change waits in one batch, shown as ghosts on the part,
+// (Tolerances & fits as its own step; Round / chamfer and Strength gaps here in the panel, handtools.js, T-662). Every change waits in one batch, shown as ghosts on the part,
 // until Apply changes makes it real (web/geometry.js, the same safety checks as Problems); then the next tool works on
 // the changed part. Undo goes back one apply at a time. The part downloads as STL, and as STEP when it came as STEP
 // (the edits written into the original, stepwrite.js).
@@ -18,13 +18,19 @@ import { t } from "../i18n.js";
 import { TOOLS_UP, orderedMaterials, toolsPrinter, toolsProfile } from "./args.js";
 import { trianglesOf } from "./part.js";
 import * as F from "./fixes.js";
+import { HAND_TOOLS } from "./handtools.js";
+import { stepNoteLines } from "./done.js";
 
 const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
 
-/** The tools, one card each: ``open(go)`` takes the user there. More join in T-662 / T-663. */
+/** The tools, one card each: ``open(go)`` takes the user to a step, ``hand`` opens a tool in this panel. */
 export const TOOL_CARDS = [
   { id: "tolerances", open: (go) => go("tolerances") },
+  { id: "edge", hand: "edge" },
+  { id: "gaps", hand: "gaps" },
 ];
+let active = null; // the hand tool open in the panel (HAND_TOOLS key)
+let wired = false;
 
 let res = null; // {key, check, design} for the part as it is now
 let work = null; // text while checking, applying or undoing
@@ -37,6 +43,7 @@ let ownPart = null; // partKey of what the last apply or undo made (another part
 const partKey = (p) => (p ? `${p.name}|${p.volume}` : "");
 let ghostKey = null;
 let framed = false;
+let stepNotes = null; // {count, lines}: what the last STEP download couldn't make exactly, for that many changes
 
 const keyOf = (store) => JSON.stringify([store.deps("model", "profile"), toolsProfile(store.get())]);
 const designItems = (s) => s.pending.filter((p) => p.kind === "design");
@@ -162,12 +169,14 @@ function editPieces(edits) {
 function showGhosts(store, services, hoverFix = null) {
   const s = store.get();
   const hoverIds = hoverFix?.editIds ?? [];
-  const key = JSON.stringify([designItems(s).map((p) => p.id), hoverIds, store.deps("model")]);
+  const preview = active ? HAND_TOOLS[active].preview() : null;
+  const key = JSON.stringify([designItems(s).map((p) => p.id), hoverIds, store.deps("model"), preview?.id ?? null]);
   if (key === ghostKey) return;
   ghostKey = key;
   const pending = designItems(s).flatMap(editsOf);
   const hover = hoverIds.map((id) => res?.design?.edits.find((e) => e.id === id)).filter((e) => e && !pending.includes(e));
-  services.stage.showGhosts(editPieces([...pending, ...hover]));
+  const shown = preview ? [{ ...preview, mesh: preview.mesh instanceof Float32Array ? preview.mesh : f32(preview.mesh) }] : [];
+  services.stage.showGhosts(editPieces([...pending, ...hover, ...shown]));
 }
 
 function frameFinding(f, services) {
@@ -197,8 +206,15 @@ function setupRow(store) {
     h("div", {}, h("div", { class: "ui-label" }, t("setup.material")), materialSelect));
 }
 
-function toolCards(go) {
-  return h("div", { class: "shop-tools", dataset: { role: "shop-tools" } }, TOOL_CARDS.map((c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id }, onclick: () => c.open(go) },
+function openHand(id, services) {
+  if (active) HAND_TOOLS[active].reset();
+  active = id;
+  services.rerender();
+}
+
+function toolCards(go, services) {
+  return h("div", { class: "shop-tools", dataset: { role: "shop-tools" } }, TOOL_CARDS.map((c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id },
+    onclick: () => (c.hand ? openHand(c.hand, services) : c.open(go)) },
     h("b", {}, t(`workshop.tool.${c.id}`)), h("span", {}, t(`workshop.tool.${c.id}.line`)))));
 }
 
@@ -284,6 +300,7 @@ function downloads(store, services) {
         const { stepWithEdits } = await import("../stepwrite.js");
         const r = await stepWithEdits(src.stepBytes, src.stepVolume, src.stepEdits);
         download(r.out, `${base}.step`, "model/step");
+        stepNotes = { count: store.get().design.length, lines: stepNoteLines(r.notes ?? []) };
       } catch (e) {
         error = e.message;
       } finally {
@@ -292,8 +309,19 @@ function downloads(store, services) {
       }
     } }));
   }
-  return h("section", { class: "shop-sec" }, h("h3", {}, t("workshop.download")), row,
-    src?.stepBytes ? null : h("p", { class: "ui-hint" }, t("workshop.noStep")));
+  return h("section", { class: "shop-sec", dataset: { role: "shop-download" } }, h("h3", {}, t("workshop.download")), row,
+    src?.stepBytes ? null : h("p", { class: "ui-hint" }, t("workshop.noStep")),
+    ...(src?.stepBytes && stepNotes?.count === s.design.length ? stepNotes.lines.map((line) => h("p", { class: "ui-hint" }, line)) : []));
+}
+
+/** Clicks on the part go to the open hand tool. */
+function wire(store, services) {
+  if (wired || !services.picker) return;
+  wired = true;
+  services.picker.on("pick", (hit) => {
+    if (store.get().step !== "workshop" || !active || !hit?.point || HAND_TOOLS[active].state.busy) return;
+    HAND_TOOLS[active].onPick(hit, store, services);
+  });
 }
 
 registerStep("workshop", {
@@ -308,14 +336,32 @@ registerStep("workshop", {
       return;
     }
     if (undos.length && partKey(s.part) !== ownPart) undos.length = 0;
+    wire(store, services);
     if (!work && res?.key !== keyOf(store)) Promise.resolve().then(() => !work && res?.key !== keyOf(store) && runCheck(store, services));
+    const workLine = () => {
+      if (work) body.append(h("div", { class: "sim-running", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, work),
+        Button({ label: t("ui.cancel"), variant: "ghost", onClick: () => services.engine.cancel() })));
+      if (error) body.append(h("p", { class: "drop-error", role: "alert" }, error));
+    };
+    if (active) {
+      // One hand tool open: its controls first (the clicks on the part are for it), then the batch and download.
+      workLine();
+      const sec = h("section", { class: "shop-sec shop-hand", dataset: { role: `hand-${active}` } },
+        h("div", { class: "shop-hand__head" }, h("h3", {}, t(`workshop.tool.${active}`)),
+          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => { HAND_TOOLS[active].reset(); active = null; services.rerender(); } })));
+      HAND_TOOLS[active].render({ body: sec, store, services });
+      body.append(sec);
+      const batch = batchBox(store, services);
+      if (batch) body.append(batch);
+      body.append(downloads(store, services));
+      showGhosts(store, services);
+      return;
+    }
     body.append(h("p", { class: "ui-hint" }, t("workshop.intro")), setupRow(store));
-    if (work) body.append(h("div", { class: "sim-running", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, work),
-      Button({ label: t("ui.cancel"), variant: "ghost", onClick: () => services.engine.cancel() })));
-    if (error) body.append(h("p", { class: "drop-error", role: "alert" }, error));
+    workLine();
     const batch = batchBox(store, services);
     if (batch) body.append(batch);
-    body.append(h("section", { class: "shop-sec" }, h("h3", {}, t("workshop.tools")), toolCards(go)));
+    body.append(h("section", { class: "shop-sec" }, h("h3", {}, t("workshop.tools")), toolCards(go, services)));
     if (res?.key === keyOf(store)) {
       body.append(h("section", { class: "shop-sec" }, h("h3", {}, t("workshop.problems")), h("p", { class: "ui-hint" }, t("workshop.problemsHint")),
         problemList(store, services)));
@@ -324,6 +370,8 @@ registerStep("workshop", {
     body.append(downloads(store, services));
   },
   leave({ services }) {
+    if (active) HAND_TOOLS[active].reset();
+    active = null;
     services.stage.clearGhosts();
     services.stage.clearMarker();
     ghostKey = null;
