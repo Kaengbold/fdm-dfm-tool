@@ -436,3 +436,85 @@ def hole_edit(mesh: Mesh, point, up, size: str = "M3", kind: str = "insert", dep
         edit["piece_ops"] = ops
     edit["warnings"] = warnings
     return edit
+
+
+# ---------------------------------------------------------------- T-668 teardrop or flat roof for a sideways hole
+
+ROOF_GAP_MM = 0.4  # a flat roof sits this far above the circle (Rahix, research/tools_mode_research.md)
+ROOF_SHAPES = ("teardrop", "flat")
+HOLE_REACH_MM = 2.0  # a click this close to a hole's wall picks the hole
+
+
+def picked_hole(features: list[dict], point, what: str = "hole") -> dict:
+    """The round hole whose wall is nearest the clicked ``point`` (within HOLE_REACH_MM, inside its length)."""
+    from .features import accepted
+
+    p = np.asarray(point, float)
+    best, best_d = None, HOLE_REACH_MM
+    for f in accepted(features):
+        if f["type"] != "hole":
+            continue
+        c, a = np.asarray(f["center"], float), np.asarray(f["axis"], float)
+        along = (p - c) @ a
+        if abs(along) > f["length"] / 2 + 1.0:
+            continue
+        d = abs(np.linalg.norm((p - c) - along * a) - f["radius"])
+        if d < best_d:
+            best, best_d = f, d
+    if best is None:
+        raise ValueError(f"Click inside a round {what}")
+    return _whole_hole(best, features)
+
+
+def _whole_hole(f: dict, features: list[dict]) -> dict:
+    """The hole ``f`` and every other piece of it on the same axis with the same size (a hole crossed by another
+    comes in pieces) as one hole from its first end to its last."""
+    from .features import accepted
+
+    c, a, r = np.asarray(f["center"], float), np.asarray(f["axis"], float), f["radius"]
+    ends = []
+    for g in accepted(features):
+        gc, ga = np.asarray(g["center"], float), np.asarray(g["axis"], float)
+        off = (gc - c) - ((gc - c) @ a) * a
+        if g["type"] == "hole" and abs(ga @ a) > 0.999 and np.linalg.norm(off) < 0.05 and abs(g["radius"] - r) < 0.05:
+            mid = (gc - c) @ a
+            ends += [mid - g["length"] / 2, mid + g["length"] / 2]
+    lo, hi = min(ends), max(ends)
+    return {**f, "center": (c + a * (lo + hi) / 2).tolist(), "length": hi - lo}
+
+
+def roof_edit(mesh: Mesh, features: list[dict], point, up, shape: str = "teardrop", edit_id: str = "hand-roof") -> dict:
+    """A sideways round hole (the one clicked) given a top that prints without support: ``shape`` "teardrop" (a 90°
+    point, ending in a short flat a line wide, as the automatic teardrops) or "flat" (the same sides, cut off flat
+    ROOF_GAP_MM above the circle: a short bridge instead of a point, keeps the hole lower). One design edit (a cut) with
+    the exact prism for STEP."""
+    from .features import OFF_CORNER, _edit, _intent, _prism, _prism_shape, _teardrop_profile
+
+    if shape not in ROOF_SHAPES:
+        raise ValueError(f"shape must be one of {ROOF_SHAPES}")
+    f = picked_hole(features, point)
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    axis = np.asarray(f["axis"], float)
+    if abs(axis @ up) > 0.5:
+        raise ValueError("This hole stands upright: it prints round without help")
+    kite, half = _teardrop_profile(f, up, 45.0)
+    if shape == "flat":
+        c, r = np.asarray(f["center"], float), f["radius"]
+        u = up - (up @ axis) * axis
+        u /= np.linalg.norm(u)
+        s = np.cross(axis, u)
+        rt = r + OFF_CORNER
+        side_k = up_k = rt / np.sqrt(2)
+        apex, roof = r * np.sqrt(2), r + ROOF_GAP_MM
+        w = side_k * (apex - roof) / (apex - up_k)  # where the 45° sides reach the roof's height
+        kite = [c - 0.5 * r * u, c + side_k * s + up_k * u, c + w * s + roof * u, c - w * s + roof * u, c - side_k * s + up_k * u]
+    d = 2 * f["radius"]
+    title = f"{'Teardrop' if shape == 'teardrop' else 'Flat roof'} for the sideways Ø{d:.1f} mm hole"
+    desc = ("Makes the top of the hole a 90° point, so it prints without sagging or support." if shape == "teardrop" else
+            f"Gives the hole a flat top {ROOF_GAP_MM:g} mm above the circle with 45° sides: a short bridge the printer spans "
+            "cleanly, and the hole stays nearly round.")
+    edit = _edit(edit_id, "hand_roof", title, desc, [_prism(kite, half)], op="cut", param=None,
+                 intent=_intent("teardrop", {"diameter_mm": d, "shape": shape},
+                                [_prism_shape([q - half for q in kite], 2 * half, add=False)], regions=[f["region"]]))
+    edit["warnings"] = ["This hole is small enough to print fine as it is"] if d < 3.0 else []
+    return edit

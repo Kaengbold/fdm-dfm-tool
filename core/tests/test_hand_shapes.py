@@ -170,3 +170,28 @@ def test_a_hole_too_near_the_edge_warns():
     assert any("plastic round the hole" in w for w in api.hand_hole([26, 8, 5], UP, "M3", "screw")["warnings"])
     with pytest.raises(ValueError, match="surface"):
         api.hand_hole([0, 0, 20], UP, "M3", "screw")
+
+
+# ---------------------------------------------------------------- T-668 teardrop or flat roof for a sideways hole
+
+
+def test_teardrop_and_flat_roof_on_a_hole_crossed_by_others():
+    """The hole block's Ø12 hole along X is cut in two by the upright one: a click on one side shapes both. Over the
+    18 mm outside the upright hole: a 90° teardrop adds 36(1 + ½) … ≈ 7.7 mm² above the circle (a trapezoid from the
+    45° tangents to the 0.5 mm flat, less the cap), the flat roof 0.4 mm above the circle ≈ 3.4 mm²."""
+    part = _load("hole_block")
+    tear = api.hand_roof([15, 0, 21], UP, "teardrop")
+    assert tear["title"] == "Teardrop for the sideways Ø12.0 mm hole" and tear["op"] == "cut"
+    assert tear["intent"]["shapes"][0]["kind"] == "prism"
+    assert part.volume() - _applied(part, tear).volume() == pytest.approx(7.67 * 18, rel=0.06)
+    flat = api.hand_roof([-15, 0, 21], UP, "flat")
+    assert flat["title"].startswith("Flat roof")
+    assert part.volume() - _applied(part, flat).volume() == pytest.approx(3.39 * 18, rel=0.1)
+
+
+def test_an_upright_hole_needs_no_roof():
+    _load("hole_block")
+    with pytest.raises(ValueError, match="stands upright"):
+        api.hand_roof([6, 0, 25], UP)
+    with pytest.raises(ValueError, match="round hole"):
+        api.hand_roof([10, 10, 30], UP)

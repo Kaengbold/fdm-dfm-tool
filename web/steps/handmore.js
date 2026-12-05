@@ -2,6 +2,7 @@
 // change (api/design.py → handshapes.py) and it shows as a ghost; Add to my changes puts it in the Tools step's batch.
 // 45° fill (T-666): click the underside of a ledge; it is filled with a slope the printer can build without support.
 // Screw hole (T-667): a screw, heat-set insert, bolt or nut hole at the clicked spot, sized from the fastener table.
+// Teardrop (T-668): click a sideways round hole; its top becomes a 90° point or a flat roof, so it doesn't sag.
 import { h } from "../ui/dom.js";
 import { SegmentedControl } from "../ui/choice.js";
 import { NumberField } from "../ui/numberfield.js";
@@ -57,4 +58,20 @@ export const holeTool = makeTool("hole", holeState,
 holeTool.fresh = () => ({ point: null });
 holeTool.onPick = pickAt(holeTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool };
+// ---------- Teardrop or flat roof for a sideways hole ----------
+
+const roofState = { shape: "teardrop", point: null, edit: null, error: null, busy: false };
+export const roofTool = makeTool("roof", roofState,
+  (s, services) => call(services, "hand_roof", { point: roofState.point, up: TOOLS_UP, shape: roofState.shape }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    body.append(h("p", { class: "ui-hint" }, t("hand.roof.how")),
+      SegmentedControl({ label: t("hand.roof.shape"), size: "small", value: st.shape, options: ["teardrop", "flat"].map((v) => ({ value: v, label: t(`hand.roof.${v}`) })),
+        onChange: (v) => { st.shape = v; again(tool, store, services); services.rerender(); } }),
+      h("p", { class: "ui-hint" }, t(`hand.roof.${st.shape}.line`)));
+    status(tool, body, store, services, st.point ? null : t("hand.roof.pick"));
+  });
+roofTool.fresh = () => ({ point: null });
+roofTool.onPick = pickAt(roofTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool };

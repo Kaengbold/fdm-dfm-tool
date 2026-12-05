@@ -177,11 +177,36 @@ function polygonWire(oc, pts) {
   return w.Wire();
 }
 
+/**
+ * A nearly flat outline (and its holes) moved onto one plane. The engine rounds its coordinates to 0.1 µm, so an
+ * outline across a tilted axis (a hole fitted from a STEP part's triangles is a hair off straight) comes a hair off
+ * flat, and OpenCascade won't make a face of it (T-668). Points more than ``tol`` mm off are left as they are.
+ */
+export function flattened(outline, holes = [], tol = 0.01) {
+  const pts = [outline, ...holes].flat();
+  const n = [0, 0, 0]; // Newell's normal of the outline
+  outline.forEach((a, i) => {
+    const b = outline[(i + 1) % outline.length];
+    n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+    n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+    n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+  });
+  const len = Math.hypot(...n);
+  if (!len) return { outline, holes };
+  const u = n.map((v) => v / len);
+  const c = [0, 1, 2].map((k) => pts.reduce((sum, p) => sum + p[k], 0) / pts.length);
+  const off = (p) => (p[0] - c[0]) * u[0] + (p[1] - c[1]) * u[1] + (p[2] - c[2]) * u[2];
+  if (pts.some((p) => Math.abs(off(p)) > tol)) return { outline, holes };
+  const onto = (p) => { const d = off(p); return p.map((v, k) => v - d * u[k]); };
+  return { outline: outline.map(onto), holes: holes.map((h) => h.map(onto)) };
+}
+
 /** An intent shape as an exact solid: a flat outline pushed along a vector, or a ring round an axis. */
 export function shapeSolid(oc, s) {
   if (s.kind === "prism") {
-    const face = new oc.BRepBuilderAPI_MakeFace(polygonWire(oc, s.outline), true);
-    for (const hole of s.holes ?? []) face.Add(polygonWire(oc, hole));
+    const flat = flattened(s.outline, s.holes ?? []);
+    const face = new oc.BRepBuilderAPI_MakeFace(polygonWire(oc, flat.outline), true);
+    for (const hole of flat.holes) face.Add(polygonWire(oc, hole));
     if (!face.IsDone()) throw new Error("the outline isn't flat");
     return new oc.BRepPrimAPI_MakePrism(face.Face(), new oc.gp_Vec(...s.extrude), false, true).Shape();
   }
