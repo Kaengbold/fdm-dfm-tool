@@ -709,3 +709,177 @@ def ears_edit(mesh: Mesh, point, up, diameter: float = 10.0, layers: int = 1, la
                  intent=_intent("slab", {"diameter_mm": d, "height_mm": h, "count": k}, shapes))
     edit["warnings"] = warnings
     return edit
+
+
+# ---------------------------------------------------------------- T-671 counterbore bridge trick
+
+BRIDGE_KINDS = ("steps", "cover")
+BRIDGE_SIDES = 64
+BRIDGE_STEP_GAP_MM = 0.5  # max axial gap between the wide and narrow bores at the step
+BRIDGE_MIN_STEP_MM = 0.2  # wide bore must be at least this much wider in radius than the small hole
+BRIDGE_MAX_SPAN_MM = 25.0  # wider than this: warn that the bridge may still sag a little
+
+
+def _pick_hole_feature(features: list[dict], point) -> dict:
+    """The round hole feature nearest ``point`` (wall within HOLE_REACH_MM, or on the step ring at an end)."""
+    from .features import accepted
+
+    p = np.asarray(point, float)
+    best, best_d = None, HOLE_REACH_MM
+    holes = [f for f in accepted(features) if f["type"] == "hole"]
+    for f in holes:
+        c, a = np.asarray(f["center"], float), np.asarray(f["axis"], float)
+        along = (p - c) @ a
+        if abs(along) > f["length"] / 2 + 1.0:
+            continue
+        d = abs(np.linalg.norm((p - c) - along * a) - f["radius"])
+        if d < best_d:
+            best, best_d = f, d
+    if best is None:
+        # Clicking the middle of a wide step ring can be farther than HOLE_REACH_MM from both cylinder walls.
+        best_end = CLICK_MM
+        for f in holes:
+            c, a = np.asarray(f["center"], float), np.asarray(f["axis"], float)
+            along = (p - c) @ a
+            radial = float(np.linalg.norm((p - c) - along * a))
+            end_d = abs(abs(along) - f["length"] / 2)
+            if radial <= f["radius"] + 0.5 and end_d < best_end:
+                best, best_end = f, end_d
+    if best is None:
+        raise ValueError("Click inside a stepped hole (counterbore)")
+    return best
+
+
+def _coaxial_bores(features: list[dict], c0: np.ndarray, a: np.ndarray) -> list[dict]:
+    """Every round hole on the same axis ``a`` through ``c0``, with touching same-radius pieces merged (unlike
+    ``_whole_hole``, counterbores on opposite ends of a through-hole stay separate)."""
+    from .features import accepted
+
+    raw = []
+    for g in accepted(features):
+        if g["type"] != "hole":
+            continue
+        ga, gc = np.asarray(g["axis"], float), np.asarray(g["center"], float)
+        if abs(ga @ a) <= 0.99:
+            continue
+        mid = float((gc - c0) @ a)
+        xy = gc - mid * a
+        if np.linalg.norm(xy - c0) >= 0.15:
+            continue
+        raw.append({"r": float(g["radius"]), "lo": mid - g["length"] / 2, "hi": mid + g["length"] / 2,
+                    "xy": xy, "regions": [int(g["region"])]})
+    raw.sort(key=lambda b: b["lo"])
+    merged: list[dict] = []
+    for b in raw:
+        hit = next((m for m in merged if abs(m["r"] - b["r"]) < 0.05 and b["lo"] <= m["hi"] + 0.1 and m["lo"] <= b["hi"] + 0.1), None)
+        if hit is None:
+            merged.append(b)
+            continue
+        n = len(hit["regions"])
+        hit["r"] = (hit["r"] * n + b["r"]) / (n + 1)
+        hit["xy"] = (hit["xy"] * n + b["xy"]) / (n + 1)
+        hit["lo"] = min(hit["lo"], b["lo"])
+        hit["hi"] = max(hit["hi"], b["hi"])
+        hit["regions"] += b["regions"]
+    return merged
+
+
+def _bridge_segment(cx: float, cy: float, r_outer: float, r_cut: float, angle_rad: float, n: int) -> Polygon:
+    """Convex circular segment of radius ``r_outer`` past distance ``r_cut`` along ``angle_rad`` (CCW)."""
+    th = float(np.arccos(r_cut / r_outer))
+    ang = angle_rad + np.linspace(-th, th, n + 1)
+    return Polygon(np.column_stack([cx + r_outer * np.cos(ang), cy + r_outer * np.sin(ang)]))
+
+
+def bridge_edit(mesh: Mesh, point, up, kind: str = "steps", layer_height: float = 0.2,
+                edit_id: str = "hand-bridge", features: list[dict] | None = None) -> dict:
+    """Counterbore bridge trick (T-671) for an upright stepped hole whose wide bore faces down toward the bed in build
+    direction ``up``: ``kind`` "steps" adds two perpendicular 1-layer bridge strips inside the wide bore just below the
+    step face (narrowing it to a slot, then a square around the small hole: no clean-up), "cover" adds a single-layer
+    sacrificial disc across the top of the wide bore (drill or punch through after printing). Exact cylinder or prisms
+    for STEP; refuses plain holes and counterbores that face up."""
+    from .additions import extrude
+    from .features import _axis_prism, _edit, _intent, _polygon_prism, _ring_shape, detect_features
+    from .regions import find_regions
+
+    if kind not in BRIDGE_KINDS:
+        raise ValueError(f"kind must be one of {BRIDGE_KINDS}")
+    if features is None:
+        features = detect_features(mesh, find_regions(mesh))
+    best = _pick_hole_feature(features, point)
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    a = np.asarray(best["axis"], float)
+    a = a / np.linalg.norm(a)
+    if a @ up < 0:
+        a = -a
+    if a @ up < 0.95:
+        raise ValueError("This hole isn't upright: the bridge trick is for an upright stepped hole whose wide part faces down")
+    c0 = np.asarray(best["center"], float)
+    bores = _coaxial_bores(features, c0, a)
+    clicked = next((b for b in bores if int(best["region"]) in b["regions"]), None)
+    down_steps, up_steps = [], []
+    for w in bores:
+        for n in bores:
+            if w["r"] <= n["r"] + BRIDGE_MIN_STEP_MM:
+                continue
+            if abs(w["hi"] - n["lo"]) <= BRIDGE_STEP_GAP_MM:
+                down_steps.append((w, n, 0.5 * (w["hi"] + n["lo"])))
+            if abs(n["hi"] - w["lo"]) <= BRIDGE_STEP_GAP_MM:
+                up_steps.append((w, n, 0.5 * (n["hi"] + w["lo"])))
+    if not down_steps and not up_steps:
+        raise ValueError("This hole is the same width all the way: click a stepped hole (counterbore) whose wide part faces down")
+    clicked_up_only = clicked is not None and any(clicked is s[0] for s in up_steps) and not any(clicked in (s[0], s[1]) for s in down_steps)
+    if not down_steps or clicked_up_only:
+        raise ValueError("The wide part of this hole faces up, so the step sits on solid plastic and prints fine as it is")
+    cand = [s for s in down_steps if clicked in (s[0], s[1])] or down_steps
+    p_along = float((np.asarray(point, float) - c0) @ a)
+    wide, narrow, z_step = min(cand, key=lambda s: abs(s[2] - p_along))
+    lh = float(layer_height)
+    n_layers = 1 if kind == "cover" else 2
+    need = n_layers * lh
+    wide_depth = wide["hi"] - wide["lo"]
+    if wide_depth < need - 1e-6:
+        if kind == "steps" and wide_depth >= lh - 1e-6:
+            raise ValueError(f"The wide part is only {wide_depth:.2f} mm deep, shallower than two layers ({need:.2f} mm): "
+                             "try the one-layer cover instead")
+        raise ValueError(f"The wide part is only {wide_depth:.2f} mm deep, shallower than the bridge layer ({need:.2f} mm)")
+    fr = PrintFrame(mesh, up)
+    cx, cy, zc = fr.to_print(wide["xy"] + a * z_step)
+    R, r = wide["r"], narrow["r"]
+    r_outer = R + OUT_MM  # reaches into the wide bore wall so the union joins cleanly and STEP trims to the exact cylinder
+    pieces, shapes = [], []
+    if kind == "cover":
+        f = {"center": fr.to_part([cx, cy, zc]), "axis": up}
+        pieces.append(_axis_prism(f, Point(0, 0).buffer(r_outer, BRIDGE_SIDES // 4), -lh, 0.0))
+        shapes.append(_ring_shape(f, 0.0, r_outer, -lh, 0.0, True))
+    else:
+        th = float(np.arccos(r / r_outer))
+        n_arc = max(16, int(np.ceil(2 * th / np.arccos(R / r_outer))) + 2)
+        for ang, z0 in ((0.0, zc - 2 * lh), (np.pi, zc - 2 * lh), (np.pi / 2, zc - lh), (-np.pi / 2, zc - lh)):
+            poly = _bridge_segment(cx, cy, r_outer, r, ang, n_arc)
+            prism = extrude(poly, z0, zc)
+            if prism is None:
+                continue
+            pieces.append(fr.to_part(prism))
+            shapes.append(_polygon_prism(poly, fr.to_part, z0, zc, add=True))
+    D, d = 2 * R, 2 * r
+    warnings = []
+    if D > BRIDGE_MAX_SPAN_MM:
+        warnings.append(f"The wide bore is {D:.0f} mm across, wider than a clean bridge: it may still sag a little")
+    if wide_depth - need < 0.5:
+        warnings.append(f"Only {max(wide_depth - need, 0.0):.1f} mm of the counterbore's depth stays open: check that the screw head still fits")
+    if kind == "steps":
+        title = f"Bridge steps for the Ø{D:.1f} → Ø{d:.1f} mm counterbore"
+        desc = (f"Adds two {lh:g} mm bridge layers ({need:g} mm total) at the top of the Ø{D:.1f} mm bore, narrowing it "
+                f"to a slot and then a square around the Ø{d:.1f} mm hole so the step prints cleanly with no clean-up. "
+                f"Takes {need:g} mm from the counterbore's depth.")
+    else:
+        title = f"One-layer cover for the Ø{D:.1f} → Ø{d:.1f} mm counterbore"
+        desc = (f"Adds a {lh:g} mm sacrificial disc across the top of the Ø{D:.1f} mm bore so the step bridges straight "
+                f"across instead of printing in mid-air. Drill or punch through the Ø{d:.1f} mm hole after printing. "
+                f"Takes {lh:g} mm from the counterbore's depth.")
+    edit = _edit(edit_id, "hand_bridge", title, desc, pieces, op="add", param=None,
+                 intent=_intent("slab", {"kind": kind, "wide_mm": D, "narrow_mm": d, "layer_height_mm": lh},
+                                shapes, regions=sorted(wide["regions"] + narrow["regions"])))
+    edit["warnings"] = warnings
+    return edit

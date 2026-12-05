@@ -219,6 +219,25 @@ def hand_ears(point, up, diameter: float = 10.0, layers: int = 1, every: bool = 
     return _hand(edit)
 
 
+def hand_bridge(point, up, kind: str = "steps", profile: dict | None = None) -> dict:
+    """The Tools mode's Counterbore bridge (T-671): adds bridge layers inside the wide bore of the downward-facing
+    stepped hole at ``point`` (part coordinates) for build direction ``up``, either ``kind`` "steps" (two perpendicular
+    1-layer strips, no clean-up) or "cover" (a 1-layer sacrificial disc to drill out). One design edit (adds plastic)
+    with exact shapes for STEP."""
+    from ..handshapes import bridge_edit
+    from ..regions import find_regions
+
+    s = _S._require()
+    if s.regions is None:
+        s.regions = find_regions(s.mesh)
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    edit = bridge_edit(s.mesh, point, up, kind, float(p.layer_height), features=_load._features())
+    # Named by the shapes it makes, not the exact click spot: clicking the same hole again replaces it.
+    edit["id"] = _hand_id("bridge", edit["intent"]["shapes"])
+    return _hand(edit)
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()
