@@ -1107,6 +1107,31 @@ def split_part(output_folder: str, joint: str = "pins", purpose: str = "fit", pr
             "rotations": [p["rotation"] for p in plan["pieces"]], "explanation": plan["explanation"]}
 
 
+@server.tool()
+def round_edge(point: list[float], output_path: str, up: list[float], size: float = 1.0, shape: str = "round",
+               printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Round / chamfer: a round (``shape`` "round") or 45° chamfer ("chamfer") of ``size`` mm on
+    the sharp edge nearest ``point`` (part coordinates, within 3 mm), along that one edge line. An inside corner gets
+    plastic added (stronger), an outside edge is cut back; with build direction ``up`` a round that would hang over
+    becomes a chamfer and ``description`` says so. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_edge(point, up, size, shape, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_strength_gaps(points: list[list[float]], output_path: str, up: list[float], normals: list[list[float]] | None = None,
+                      row: bool = False, printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Strength gaps: thin hidden pin holes inside the part at ``points`` (spots on its surface,
+    part coordinates; ``normals`` their faces' outward normals, e.g. from list_faces), or with ``row`` every few mm
+    from the first point to the second. The slicer prints walls round each hole, so the part gets solid ribs there
+    (stronger without changing its outside). Spots where the part is too thin come back in ``refused``. Saved as STL
+    at ``output_path`` and loaded as the part."""
+    edit = api.hand_gaps(points, up, normals, _profile(printer, material, nozzle), row)
+    return {"made": edit["title"], "description": edit["description"], "refused": edit.get("refused", []),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1184,6 +1209,8 @@ API_TOOLS = {
     "optimize": "optimize_print",
     "estimate_runtime": "estimate_optimize_runtime",
     "search_defaults": "custom_analysis_defaults",
+    "hand_edge": "round_edge",
+    "hand_gaps": "add_strength_gaps",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP
