@@ -198,10 +198,61 @@ export function printShells(state) {
   return { walls: o.walls, infill: o.infill, top: o.top, bottom: o.bottom, ...(zones.length ? { zones } : {}) };
 }
 
+// A Custom analysis (T-659): the numbers the engine takes as ``custom`` (optimizer.search_plan, api.optimize); the
+// dialog's other values (materials, design changes, nozzles, weights, time limit) go into the usual arguments.
+export const CUSTOM_ENGINE_KEYS = ["poses", "refine_poses", "reinforce_poses", "own_materials", "target", "layer_heights", "reinforce", "strength_voxels"];
+export const WEIGHT_KEYS = ["time", "plastic", "support", "orientation", "strength", "warp", "price"];
+
+const pickKeys = (o, keys) => Object.fromEntries(keys.filter((k) => o?.[k] != null).map((k) => [k, o[k]]));
+
+/** The Custom run in use: the state's values when the depth is "custom", else null. */
+export const customOf = (state) => (state?.depth === "custom" && state?.custom && typeof state.custom === "object" ? state.custom : null);
+
+/** The weights a run uses: a Custom run's, else the Settings defaults for the goal (T-660), else none (built-in). */
+export function weightsFor(state) {
+  const c = customOf(state);
+  const w = c?.weights ?? state?.weights?.[state?.goal || "balanced"];
+  return w && typeof w === "object" && Object.keys(w).length ? pickKeys(w, WEIGHT_KEYS) : null;
+}
+
+/** The time limit for a Custom run in seconds (null: none); undefined when the run isn't Custom. */
+export function customBudget(state) {
+  const c = customOf(state);
+  if (!c) return undefined;
+  return Number.isFinite(c.budget_min) && c.budget_min > 0 ? Math.round(c.budget_min * 60) : null;
+}
+
+/**
+ * The Custom dialog's starting values (T-659): what a Complete run would use now, not factory values: the engine's
+ * ``search_defaults`` (poses, target, layer heights, grid, the goal's weights) with this page's materials (the
+ * Environment picks), design changes, nozzles and the Settings weights.
+ */
+export function customDefaults(engine, state) {
+  const args = optimizeArgs({ ...state, depth: "complete" });
+  const picked = state?.catalog?.materials ? materialPicks(state.catalog, state.profile ?? {}, state.environment ?? {}) : null;
+  const materials = args.materials ?? picked?.rows.filter((r) => r.ticked).map((r) => r.id) ?? [];
+  return {
+    ...pickKeys(engine, CUSTOM_ENGINE_KEYS),
+    materials: [...materials],
+    change: args.change,
+    nozzles: [...(args.nozzles ?? [])],
+    budget_min: null,
+    weights: { ...pickKeys(engine?.weights, WEIGHT_KEYS), ...pickKeys(state?.weights?.[state?.goal || "balanced"], WEIGHT_KEYS) },
+  };
+}
+
+/** "0.16, 0.2 0.28" → [0.16, 0.2, 0.28] (numbers 0.04–1 mm, sorted, no repeats); null when nothing usable. */
+export function parseLayerHeights(text) {
+  const out = [...new Set(String(text ?? "").split(/[\s,;]+/).map(Number).filter((x) => Number.isFinite(x) && x >= 0.04 && x <= 1)
+    .map((x) => Math.round(x * 100) / 100))].sort((a, b) => a - b);
+  return out.length ? out : null;
+}
+
 export function optimizeArgs(state) {
   const goal = state?.goal || "balanced";
-  const depth = state?.depth || "extended";
-  const change = state?.change || "slicer";
+  const custom = customOf(state);
+  const depth = custom ? "complete" : state?.depth === "custom" ? "complete" : state?.depth || "extended";
+  const change = custom?.change || state?.change || "slicer";
   const prof = state?.profile ?? {};
   const env = state?.environment ?? {};
   const tempC = env.tempC != null && Number.isFinite(Number(env.tempC))
@@ -238,8 +289,14 @@ export function optimizeArgs(state) {
   const owned = Array.isArray(state?.catalog?.owned) ? [...state.catalog.owned] : [];
   const sun = SUN_TIERS.includes(env.temp) && !touches.includes("outdoors"); // "Sun and rain" already counts UV
   const picked = state?.catalog?.materials ? materialPicks(state.catalog, prof, env) : null;
-  const materials = picked?.materials ?? null;
-  const keep = picked?.keep ?? [];
+  let materials = picked?.materials ?? null;
+  let keep = picked?.keep ?? [];
+  if (custom && Array.isArray(custom.materials) && custom.materials.length) {
+    materials = [...custom.materials];
+    keep = picked ? custom.materials.filter((id) => picked.rows.some((r) => r.id === id && !r.fits)) : [];
+  }
+  if (custom && Array.isArray(custom.nozzles) && custom.nozzles.length) nozzles = [...new Set(custom.nozzles.map(String))].sort((a, b) => Number(a) - Number(b));
+  const weights = weightsFor(state);
   const rawLoads = [...(state?.holds ?? []).map(holdToEngine), ...(state?.loads ?? []).map(loadToEngine)];
   const loads = skipStrength || !rawLoads.length ? null : rawLoads;
 
@@ -255,5 +312,7 @@ export function optimizeArgs(state) {
     constraints,
     change,
     faces: facesArg(state),
+    ...(weights ? { weights } : {}),
+    ...(custom ? { custom: pickKeys(custom, CUSTOM_ENGINE_KEYS) } : {}),
   };
 }

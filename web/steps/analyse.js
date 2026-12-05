@@ -13,7 +13,8 @@ import { ChoiceCards } from "../ui/choice.js";
 import { ProgressCard } from "../ui/progress.js";
 import { registerStep } from "../shell.js";
 import { t } from "../i18n.js";
-import { optimizeArgs } from "./args.js";
+import { customBudget, optimizeArgs } from "./args.js";
+import { openCustomDialog } from "./customdialog.js";
 import { showFacesPanel, clearShowFaces } from "./showfaces.js";
 
 export const DEPENDS = ["model", "profile", "goal", "environment", "loads", "depth"];
@@ -34,18 +35,24 @@ export const budgetFor = (depth, estimate) => (depth === "fast" || !estimate ? n
 let estimates = { key: null, values: {} };
 let lastError = null;
 
-async function loadEstimates(services, store, args) {
-  const key = JSON.stringify([store.revisions(), args.loads?.length, args.goal, args.change]);
+async function loadEstimates(services, store) {
+  const s = store.get();
+  const plain = optimizeArgs({ ...s, depth: "extended" });
+  const key = JSON.stringify([store.revisions(), plain.loads?.length, plain.goal, plain.change, s.custom]);
   if (estimates.key === key) return;
   estimates = { key, values: {} };
-  for (const depth of ["fast", "extended", "complete"]) {
+  // The estimate doesn't depend on marked faces or the ranking's weights.
+  const ask = async (name, { faces: _faces, weights: _weights, ...rest }) => {
     try {
-      const { faces: _faces, ...rest } = args; // the estimate doesn't depend on marked faces
-      const e = await services.engine.call("estimate_runtime", { ...rest, depth });
-      if (estimates.key !== key) return;
-      estimates.values[depth] = e.browser_seconds ?? e.seconds * 3;
+      const e = await services.engine.call("estimate_runtime", rest);
+      if (estimates.key === key) estimates.values[name] = e.browser_seconds ?? e.seconds * 3;
     } catch { /* no estimate: the card shows none */ }
+  };
+  for (const depth of ["fast", "extended", "complete"]) {
+    await ask(depth, { ...plain, depth });
+    if (estimates.key !== key) return;
   }
+  if (s.custom) await ask("custom", optimizeArgs({ ...s, depth: "custom" }));
   if (estimates.key === key && !run) services.rerender();
 }
 
@@ -70,8 +77,9 @@ export async function start(services, store, go, args, { budget = true, goAfter 
   run.timer = setInterval(update, 500);
   services.rerender();
   try {
-    const budget_s = budget ? budgetFor(depth, estimate) : null;
-    const result = await services.engine.call("optimize", { ...args, depth, budget_s });
+    const custom = customBudget(store.get()); // a Custom run's own time limit (undefined: not Custom)
+    const budget_s = !budget ? null : custom !== undefined ? custom : budgetFor(depth, estimate);
+    const result = await services.engine.call("optimize", { ...args, budget_s });
     if (run !== me) return false; // stopped: the partial result is in already
     store.setResult("optimize", result, deps);
     finish(services);
@@ -123,7 +131,7 @@ registerStep("analyse", {
     const s = store.get();
     const args = optimizeArgs(s);
     // Only for a part the engine has loaded (it reports a face count); a failed estimate just shows none.
-    if (s.part?.faces) loadEstimates(services, store, args).catch(() => {});
+    if (s.part?.faces) loadEstimates(services, store).catch(() => {});
     const quality = s.goal === "quality";
     const designAllowed = s.change !== "slicer";
     const est = (d) => (estimates.values[d] != null ? roughTime(estimates.values[d]) : null);
@@ -132,11 +140,19 @@ registerStep("analyse", {
       { value: "extended", title: t("analyse.extended"), meta: est("extended"), line: t(designAllowed && !quality ? "analyse.extendedLineDesign" : "analyse.extendedLine") },
     ];
     if (!quality) options.push({ value: "complete", title: t("analyse.complete"), meta: est("complete"), line: t("analyse.completeLine"), disabled: !designAllowed });
+    options.push({ value: "custom", title: t("analyse.custom"), meta: s.custom ? est("custom") : null, line: t(s.custom ? "analyse.customSaved" : "analyse.customLine") });
     const depth = !quality || s.depth !== "complete" ? s.depth : "extended";
     const goalWord = t(`analyse.goal.${s.goal}`), changeWord = t(`analyse.change.${s.change}`);
     body.append(h("p", { class: "ui-hint" }, [s.profile?.printer ? (s.catalog?.printers?.[s.profile.printer]?.name ?? s.profile.printer) : null, goalWord, changeWord].filter(Boolean).join(" · ")));
     body.append(h("div", { class: "ui-label" }, t("analyse.howDeep")),
-      ChoiceCards({ label: t("analyse.howDeep"), columns: 1, value: depth, options, onChange: (v) => store.set({ depth: v }, { undoable: false }) }));
+      ChoiceCards({ label: t("analyse.howDeep"), columns: 1, value: depth, options, onChange: (v) => {
+        if (v === "custom") openCustomDialog(store, services).then(() => services.rerender());
+        else store.set({ depth: v }, { undoable: false });
+      } }));
+    if (s.depth === "custom" && s.custom) {
+      body.append(h("p", { class: "ui-hint" }, t("analyse.customNote"), " ",
+        h("button", { type: "button", class: "ui-link", dataset: { role: "custom-edit" }, onclick: () => openCustomDialog(store, services).then(() => services.rerender()) }, t("analyse.customEdit"))));
+    }
     if (quality && s.part) body.append(showFacesPanel(store, services));
     if (!quality && !designAllowed) {
       body.append(h("p", { class: "ui-hint analyse-allow" }, t("analyse.needsDesign"), " ",

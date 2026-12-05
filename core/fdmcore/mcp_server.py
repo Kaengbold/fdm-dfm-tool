@@ -676,6 +676,8 @@ def optimize_print(
     change: str = "slicer",
     faces: dict | None = None,
     budget_seconds: float | None = None,
+    weights: dict | None = None,
+    custom: dict | None = None,
 ) -> dict:
     """The best 2–4 ways to print the loaded part for a goal (strong / balanced / fast / light / quality):
     orientation, material, nozzle, layer height, walls, top/bottom and infill, each checked for strength at its
@@ -688,10 +690,22 @@ def optimize_print(
     guess_visible_faces (what the app does for quality): orientations with support on them rank lower. Returns
     ``options`` (with ``settings`` to pass to export_3mf), ``feasible`` and, if nothing reaches the target, ``ways_out``.
     ``budget_seconds``: stop searching after about that long and pick from what was checked (``ended_early``; run it
-    again without a budget to search the rest)."""
+    again without a budget to search the rest). ``weights``: the goal's weights changed (time, plastic, support,
+    orientation, strength, warp, price). ``custom``: a Custom analysis, the user's own search settings for this run
+    (start from custom_analysis_defaults and change what they asked for)."""
     profile = {"printer": printer, "nozzle": nozzle, "use_temp_c": use_temp_c, "constant_load": constant_load}
     return _clean(api.optimize(goal, loads, depth, profile, owned, materials, nozzles, {"temp_c": use_temp_c, "touches": touches or []},
-                               constraints, change, faces, budget_seconds))
+                               constraints, change, faces, budget_seconds, weights, custom))
+
+
+@server.tool()
+def custom_analysis_defaults(goal: str = "balanced", depth: str = "complete", printer: str = "bambu_p1s", material: str = "pla",
+                             nozzle: str = "0.4", change: str = "both") -> dict:
+    """What optimize_print at ``depth`` would use (the app's Custom analysis starts from these): how many
+    orientations it tries and refines, materials, the strength target, layer heights, local reinforcement, the
+    strength grid, the goal's weights, and the allowed range of each number. Change the ones the user asks for and
+    pass them as ``custom`` (and ``weights``) to optimize_print."""
+    return _clean(api.search_defaults(goal, depth, _profile(printer, material, nozzle), change))
 
 
 @server.tool()
@@ -1169,6 +1183,7 @@ API_TOOLS = {
     "compare_nozzles": "compare_nozzles",
     "optimize": "optimize_print",
     "estimate_runtime": "estimate_optimize_runtime",
+    "search_defaults": "custom_analysis_defaults",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP

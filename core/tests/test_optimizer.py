@@ -441,8 +441,8 @@ def test_a_dearer_material_must_earn_its_place():
     pla, pc = {**base, "price_per_kg": 20}, {**base, "price_per_kg": 40}
     for goal in ("balanced", "fast", "light", "quality", "strong"):
         assert optimizer.goal_cost(pc, goal, pla) > optimizer.goal_cost(pla, goal, pla), goal
-    assert optimizer.price_premium(pc, "balanced") == pytest.approx(0.4)
-    assert optimizer.price_premium({**base, "price_per_kg": None}, "balanced") == 0.0
+    assert optimizer.GOAL_WEIGHTS["balanced"]["price"] * optimizer.price_premium(pc) == pytest.approx(0.4)
+    assert optimizer.price_premium({**base, "price_per_kg": None}) == 0.0
 
 
 def test_design_hint_when_only_an_expensive_material_reaches_the_target():
@@ -489,3 +489,41 @@ def test_options_come_with_the_full_list(hook):
     assert len(r["more"]) >= len(r["options"])
     assert all(m["settings"]["wall_loops"] == str(m["walls"]) for m in r["more"])
     json.dumps(r["more"])
+
+
+def test_weights_reproduce_the_goals_and_can_change_the_ranking():
+    """T-659 / T-660: the weight table gives the goals' rankings; a changed weight changes the order; junk is ignored."""
+    fast = {"minutes": 40, "total_g": 30, "support_g": 0, "safety": 4, "target": 3, "ease": 0.1, "price_per_kg": 20}
+    light = {**fast, "minutes": 60, "total_g": 20}
+    ref = fast
+    assert optimizer.goal_cost(fast, "fast", ref) < optimizer.goal_cost(light, "fast", ref)
+    assert optimizer.goal_cost(light, "light", ref) < optimizer.goal_cost(fast, "light", ref)
+    w = optimizer.goal_weights("fast", {"plastic": 5, "time": "x", "nonsense": 3, "price": -2, "support": 99})
+    assert w["plastic"] == 5 and w["time"] == 1.0 and "nonsense" not in w and w["price"] == 0 and w["support"] == optimizer.MAX_WEIGHT
+    assert optimizer.goal_cost(light, "fast", ref, w) < optimizer.goal_cost(fast, "fast", ref, w)
+
+
+def test_search_plan_takes_a_custom_run_clamped():
+    plan = optimizer.search_plan("complete", {"poses": 99, "refine_poses": 20, "reinforce_poses": 2.6, "target": 0.2,
+                                              "layer_heights": [0.2, 0.28, "x", 3], "reinforce": False, "own_materials": True})
+    assert plan["poses"] == 12 and plan["refine_poses"] == 12 and plan["reinforce_poses"] == 3
+    assert plan["target"] == 1.0 and plan["layer_heights"] == [0.2, 0.28] and plan["reinforce"] is False
+    assert plan["own_materials"] == optimizer.OWN_SEARCH_MATERIALS  # a bool is not a number
+    assert optimizer.search_plan("fast") == {**optimizer.search_plan("fast", {}), "poses": optimizer.DEPTH_POSES["fast"]}
+    assert optimizer.plan_layer_heights(plan, "balanced", 0.4, None, "complete") == [0.2, 0.28]
+    assert optimizer.plan_layer_heights(plan, "balanced", 0.2, None, "complete") == [0.1]  # none suits a 0.2 nozzle
+
+
+def test_a_custom_run_uses_its_values(hook):
+    d = api.search_defaults("balanced", "complete", {"printer": "bambu_p1s"})
+    assert d["poses"] == optimizer.DEPTH_POSES["complete"] and d["target"] == 3.0 and d["weights"]["time"] == 1.0
+    assert d["limits"]["poses"] == [1, 12]
+    grid = d["strength_voxels"]
+    r = api.optimize("balanced", hook, "fast", {"printer": "bambu_p1s"}, constraints={"material": "pla"},
+                     custom={"poses": 1, "target": 7.5, "layer_heights": [0.28], "strength_voxels": 2000})
+    assert {o["layer_height"] for o in r["more"]} == {0.28}
+    assert len({tuple(o["up"]) for o in r["more"]}) <= 2  # one pose (+ as loaded in the pool)
+    assert all(o["target"] == 7.5 for o in r["options"])
+    assert api.search_defaults()["strength_voxels"] == grid  # the run's grid didn't stick
+    est = api.estimate_runtime("complete", hook, {"printer": "bambu_p1s"}, custom={"poses": 1, "reinforce": False})
+    assert est["features"]["candidates"]["poses"] == 1 and est["features"]["candidates"]["reinforcement_solves_est"] == 0
