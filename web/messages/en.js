@@ -271,6 +271,7 @@ export default {
   "settings.tab.materials": "Materials",
   "settings.tab.calibration": "Calibration tests",
   "settings.tab.active": "What the checks use",
+  "settings.tab.optimizing": "Optimizing",
   "settings.exportAll": "Export all my settings",
   "settings.import": "Import",
   "settings.exported": "Exported your settings as JSON.",
@@ -568,6 +569,13 @@ export default {
 
   // What the checks use tab
   "settings.active.purpose": "Every value the checks use right now, and where it came from.",
+  "settings.opt.purpose": "What counts most when options are ranked, for each goal. Used by every later analysis; a Custom analysis can still set its own.",
+  "settings.opt.how": "Only options that are strong enough get ranked. A higher number makes that thing count more; 0 ignores it.",
+  "settings.opt.goal": "Goal",
+  "settings.opt.builtin": "Changed (built-in {value})",
+  "settings.opt.isBuiltin": "Built-in",
+  "settings.opt.loading": "Loading the built-in values…",
+  "settings.opt.reset": "Back to the built-in values for {goal}",
   "settings.active.forMaterial": "Showing values for",
   "settings.active.colCheck": "Check",
   "settings.active.colValue": "Active value",
