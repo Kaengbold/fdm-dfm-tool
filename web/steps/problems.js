@@ -100,6 +100,32 @@ const editsOf = (p, res) => p.edits ?? p.editIds.map((id) => res?.design?.edits.
 
 // ---------- confirming the batch ----------
 
+/** The dialog while a confirmed batch re-runs the checks on the changed part (T-653): the checks that run, ticked off
+ * as they finish, then what changed, and that warping and heat (Simulation) ran on the shape before. Closing it
+ * doesn't stop the work: the panel still shows the progress. */
+function rerunDialog(steps, go) {
+  const items = new Map(steps.map((k) => [k, h("li", { class: "is-wait" }, t(`problems.rerun.${k}`))]));
+  const status = h("p", { class: "ui-hint", role: "status", "aria-live": "polite" }, t("problems.rerun.working"));
+  const foot = h("div", { class: "prob-rerun__foot" });
+  const dialog = openModal({ title: t("problems.rerun.title"), body: h("div", { class: "prob-rerun" }, h("ul", { class: "prob-rerun__list" }, ...items.values()), status, foot) });
+  const keys = [...items.keys()];
+  return {
+    at(step) {
+      const i = keys.indexOf(step);
+      keys.forEach((k, j) => { items.get(k).className = j < i ? "is-done" : j === i ? "is-busy" : "is-wait"; });
+    },
+    done(lines, simStale) {
+      items.forEach((li) => { li.className = "is-done"; });
+      status.replaceChildren(...lines.map((line) => h("span", {}, line)));
+      if (simStale) foot.append(h("p", {}, t("problems.rerun.simStale")));
+      foot.append(h("div", { class: "prob-rerun__actions" },
+        simStale ? Button({ label: t("problems.rerun.toSim"), variant: "secondary", onClick: () => { dialog.close(); go?.("sim"); } }) : null,
+        Button({ label: t("ui.close"), variant: "primary", onClick: () => dialog.close() })));
+    },
+    close() { if (dialog.open) dialog.close(); },
+  };
+}
+
 async function confirmBatch(store, services, recheck) {
   const { engine, stage } = services;
   const s = store.get();
@@ -109,11 +135,14 @@ async function confirmBatch(store, services, recheck) {
     design: s.design, pending: s.pending, check: res, skipped };
   const summary = { recheck, fixed: 0, newIds: [], refused: [], lost: 0, safety: null, before: o.safety ?? null, target: o.target ?? null, better: null };
   error = null;
+  const designItems = s.pending.filter((p) => p.kind === "design");
+  const edits = designItems.flatMap((p) => editsOf(p, res));
+  const simBefore = store.result("simulate") && !store.isStale("simulate");
+  const dlg = recheck ? rerunDialog([...(edits.length ? ["apply"] : []), "checks", ...(strengthLoads(s) ? ["strength"] : [])], goTo) : null;
   try {
-    const designItems = s.pending.filter((p) => p.kind === "design");
-    const edits = designItems.flatMap((p) => editsOf(p, res));
     const patch = { pending: [] };
     if (edits.length) {
+      dlg?.at("apply");
       work = { text: t("problems.applying") };
       services.rerender();
       const { applyEdits, stlBytes } = await import("../geometry.js");
@@ -153,11 +182,13 @@ async function confirmBatch(store, services, recheck) {
     let option = F.applySettings(o, s.pending);
     const next = { ...s, ...patch, option };
     if (recheck) {
+      dlg?.at("checks");
       work = { text: t("problems.rechecking") };
       services.rerender();
       const out = await checkAndDesign(engine, next);
       const loads = strengthLoads(next);
       if (loads) {
+        dlg?.at("strength");
         const st = await engine.call("strength", { up: o.up, loads, profile: profileOf(next), ...printShells(next) });
         summary.safety = Math.round(st.safety_factor * 10) / 10;
         summary.gridCheck = st.grid_check;
@@ -171,6 +202,7 @@ async function confirmBatch(store, services, recheck) {
       const drop = summary.safety != null && summary.target != null && summary.safety < summary.target && (summary.before ?? Infinity) >= summary.target;
       if (drop) {
         work = null;
+        dlg?.close();
         services.rerender();
         const keep = await ask(t("problems.dropTitle"), t("problems.dropBody", { sf: formatSafety(summary.safety), target: summary.target }),
           [{ label: t("problems.undoBatch"), value: false }, { label: t("problems.keepAnyway"), variant: "primary", value: true }]);
@@ -184,6 +216,11 @@ async function confirmBatch(store, services, recheck) {
       store.set({ ...patch, option }, { undoable: false });
       store.setResult("check", { ...out, detailed: false }, store.deps(...DEPENDS));
       skipped = null;
+      dlg?.done([t("problems.rechecked", { fixed: summary.fixed, count: summary.newIds.length }),
+        ...(summary.safety != null ? [summary.before != null
+          ? t("problems.safetyWas", { sf: formatSafety(summary.safety), was: formatSafety(summary.before), target: summary.target })
+          : t("problems.safety", { sf: formatSafety(summary.safety), target: summary.target })] : [])],
+      simBefore && store.isStale("simulate"));
     } else {
       store.set({ ...patch, option }, { undoable: false });
       skipped = depsKey(store);
@@ -191,6 +228,7 @@ async function confirmBatch(store, services, recheck) {
     batch = { undo, summary };
   } catch (e) {
     // Failure or cancel: the last valid version stays (§13).
+    dlg?.close();
     batch = { undo, summary };
     await undoBatch(store, services);
     if (!(e instanceof Cancelled)) error = t("problems.applyFailed", { reason: e.message });
