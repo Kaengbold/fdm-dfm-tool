@@ -1765,6 +1765,22 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"snap-fit clip + catch +{net_clip:.0f} mm³ (PLA warning), exact in the STEP")
+        # Living hinge (T-678): PLA gets a plain no with why; switching to PETG allows cutting a 1.5 mm fold slot
+        # across the L-bracket's flat base leaving a 2-layer (0.40 mm) strip on the bed, exact in the STEP.
+        page.locator("[data-tool=hinge]").click()
+        page.wait_for_selector("[data-role=hinge-no-material]")
+        no_pla = page.locator("[data-role=hinge-no-material]").inner_text()
+        assert "PLA" in no_pla and "cracks" in no_pla, no_pla
+        page.get_by_role("button", name="All tools").click()
+        page.evaluate("() => { const p = fdmUI.store.get().profile ?? {}; fdmUI.store.set({ profile: { ...p, material: 'petg' } }); }")
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        title_hinge = _tools_place(page, "hinge", [0, 0, 5])
+        assert title_hinge == "Living hinge (1.5 mm gap, 0.40 mm strip)", title_hinge
+        removed_hinge = -_tools_apply(page)
+        assert abs(removed_hinge - 207) < 10, removed_hinge  # 30 × 1.5 × (5.0 − 0.4) = 207 mm³
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"living hinge −{removed_hinge:.0f} mm³ (PLA refused, PETG 0.40 mm strip), exact in the STEP")
         # Counterbore bridge (T-671): two M3 counterbores opening at the bottom — 2-layer steps on the left,
         # 1-layer cover on the right, both exact in the STEP.
         page.evaluate("() => fdmUI.go('part')")

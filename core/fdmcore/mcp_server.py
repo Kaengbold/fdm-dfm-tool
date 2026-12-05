@@ -1257,6 +1257,20 @@ def add_snap_clip(point: list[float], output_path: str, up: list[float], kind: s
             **_save_and_load_edits(api._require().mesh, [edit], output_path)}
 
 
+@server.tool()
+def add_living_hinge(point: list[float], output_path: str, up: list[float], gap: float = 1.5, direction: str = "auto",
+                     printer: str = "bambu_p1s", material: str = "petg", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Living hinge: cuts a ``gap`` mm fold slot through a flat part lying on the bed along the
+    line through ``point`` (part coordinates) for build direction ``up``, leaving a 2-layer flat strip on the bed so
+    the lid folds cleanly. Only offered for PETG, nylon or TPU (refuses PLA and other brittle materials with why).
+    ``direction`` is "auto" (across the shorter span), "x", or "y". Saved as STL at ``output_path`` and loaded as
+    the part."""
+    edit = api.hand_hinge(point, up, gap, direction, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "strip_mm": edit["strip_mm"], "span_mm": edit["span_mm"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1345,6 +1359,7 @@ API_TOOLS = {
     "hand_bridge": "add_counterbore_bridge",
     "hand_magnet": "add_magnet_pocket",
     "hand_clip": "add_snap_clip",
+    "hand_hinge": "add_living_hinge",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP

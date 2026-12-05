@@ -1283,3 +1283,151 @@ def clip_edit(mesh: Mesh, point, up, kind: str = "clip", length: float = 12.0, t
     edit["warnings"] = warnings
     edit.update(extra)
     return edit
+
+
+# ---------------------------------------------------------------- T-678 living hinge
+
+HINGE_DIRECTIONS = ("auto", "x", "y")
+HINGE_GAP_RANGE = (1.0, 4.0)  # mm, fold slot width
+HINGE_LAYERS = 2  # bottom strip thickness in layers (lies flat on the bed)
+HINGE_ALLOWED_MATERIALS = ("petg", "pa_cf", "tpu_95a")
+
+
+def _hinge_material_ok(material_id: str, material_name: str = "", based_on: str | None = None) -> bool:
+    """True when the filament is flexible enough for a living hinge (PETG, nylon, or TPU)."""
+    base = (based_on or material_id or "").lower()
+    name = (material_name or "").lower()
+    if base in HINGE_ALLOWED_MATERIALS:
+        return True
+    if _is_pla(material_id, material_name, based_on):
+        return False
+    return any(tok in name for tok in ("petg", "nylon", "tpu"))
+
+
+def _segment_through(poly: Polygon, origin_xy: np.ndarray, direction_xy: np.ndarray) -> tuple[float, float] | None:
+    """Contiguous interval ``(s_lo, s_hi)`` along ``origin_xy + s * direction_xy`` inside ``poly`` containing ``s = 0``."""
+    from shapely.geometry import LineString
+
+    lo_x, lo_y, hi_x, hi_y = poly.bounds
+    big = float(np.hypot(hi_x - lo_x, hi_y - lo_y)) * 2.0 + 10.0
+    line = LineString([origin_xy - direction_xy * big, origin_xy + direction_xy * big])
+    inter = poly.intersection(line)
+    if inter.is_empty:
+        return None
+    segs = [g for g in getattr(inter, "geoms", [inter]) if g.geom_type == "LineString" and g.length > 1e-4]
+    if not segs:
+        return None
+    best = min(segs, key=lambda g: g.distance(Point(origin_xy)))
+    if best.distance(Point(origin_xy)) > 0.6:
+        return None
+    pts = np.asarray(best.coords)[:, :2]
+    projs = (pts - origin_xy) @ direction_xy
+    return float(projs.min()), float(projs.max())
+
+
+def hinge_edit(mesh: Mesh, point, up, gap: float = 1.5, direction: str = "auto", layer_height: float = 0.2,
+               first_layer: float | None = None, material_id: str = "petg", material_name: str = "PETG",
+               based_on: str | None = None, fibre_kind: str | None = None, edit_id: str = "hand-hinge") -> dict:
+    """Living hinge across a flat part lying on the bed (T-678): cuts a ``gap`` mm wide slot along the fold line
+    through ``point`` (part coordinates) across the part's full extent, leaving a flat 2-layer strip on the bed
+    (``2 × layer_height``) joining the two halves. Only offered for PETG, nylon or TPU (PLA and other brittle
+    materials are refused with a plain explanation). Refuses spots not lying flat on the bed. Exact prism for STEP."""
+    from .features import _edit, _intent, _polygon_prism
+    from .handedits import _ear_clip, _ring_prism
+    from .slicer import parts, section
+
+    if direction not in HINGE_DIRECTIONS:
+        raise ValueError(f"direction must be one of {HINGE_DIRECTIONS}")
+    if not _hinge_material_ok(material_id, material_name, based_on):
+        if _is_pla(material_id, material_name, based_on):
+            raise ValueError("A living hinge won't last in PLA: PLA is brittle and cracks after a few bends. "
+                             "Switch to PETG, nylon or TPU")
+        raise ValueError(f"A living hinge is only offered for PETG, nylon or TPU ({material_name} is too stiff "
+                         "and cracks when folded repeatedly). Switch material at the top of Tools")
+    w_gap = float(np.clip(gap, *HINGE_GAP_RANGE))
+    lh = float(layer_height)
+    fl = float(first_layer) if first_layer else lh
+    hinge_h = round(fl + (HINGE_LAYERS - 1) * lh, 4)
+
+    p, _n = clicked_face(mesh, point, "living hinge")
+    frame = PrintFrame(mesh, up)
+    p_pr = frame.to_print(p)
+    bed_z = min(0.5 * lh, 0.1)
+    base_polys = parts(section(frame.mesh.triangles, bed_z), min_area=0.5)
+    pt2 = Point(p_pr[0], p_pr[1])
+    base_poly = next((g for g in base_polys if g.buffer(0.5).covers(pt2)), None)
+    if base_poly is None:
+        raise ValueError("This spot isn't lying flat on the bed: a living hinge must sit flat on the print bed so "
+                         "the 2-layer strip prints continuously across the fold")
+
+    # Verify solid material rises above the 2-layer hinge strip at this spot.
+    above_polys = parts(section(frame.mesh.triangles, hinge_h + 0.15), min_area=0.1)
+    if not any(g.buffer(0.5).covers(pt2) for g in above_polys):
+        raise ValueError(f"The part is already only {hinge_h:.2f} mm thick (2 layers) here: nothing above the hinge "
+                         "strip to cut free")
+
+    # Choose the fold line direction in print-frame XY: explicit X/Y, or auto across the shorter span so a lid folds.
+    origin_xy = p_pr[:2].copy()
+    if direction == "x":
+        d2 = np.array([1.0, 0.0])
+    elif direction == "y":
+        d2 = np.array([0.0, 1.0])
+    else:
+        seg_x = _segment_through(base_poly, origin_xy, np.array([1.0, 0.0]))
+        seg_y = _segment_through(base_poly, origin_xy, np.array([0.0, 1.0]))
+        len_x = (seg_x[1] - seg_x[0]) if seg_x else float("inf")
+        len_y = (seg_y[1] - seg_y[0]) if seg_y else float("inf")
+        d2 = np.array([1.0, 0.0]) if len_x < len_y - 1e-3 else np.array([0.0, 1.0])
+
+    seg = _segment_through(base_poly, origin_xy, d2)
+    if seg is None or seg[1] - seg[0] < 2.0:
+        raise ValueError("The part is too narrow along this line for a living hinge")
+    s_lo, s_hi = seg
+    perp2 = np.array([-d2[1], d2[0]])
+    half_gap = w_gap / 2.0
+    if not (base_poly.covers(Point(origin_xy + perp2 * (half_gap + 0.5)))
+            and base_poly.covers(Point(origin_xy - perp2 * (half_gap + 0.5)))):
+        raise ValueError("Click inside the flat part away from the edge so plastic stays on both sides of the fold line")
+
+    # Local plate thickness at the clicked spot (for helpful warnings) and top of the cut slot.
+    hits_up = ray_hits(frame.mesh, np.array([p_pr[0], p_pr[1], bed_z]), np.array([0.0, 0.0, 1.0]))
+    local_h = (bed_z + hits_up[0][0]) if hits_up else float(frame.mesh.bounds()[1][2])
+    z_top = float(frame.mesh.bounds()[1][2]) + OUT_MM
+
+    line_dir = np.array([d2[0], d2[1], 0.0], float)
+    perp = np.array([perp2[0], perp2[1], 0.0], float)
+    z_axis = np.array([0.0, 0.0, 1.0], float)
+    o_xy = np.array([p_pr[0], p_pr[1], 0.0], float)
+    to_part = lambda pts: frame.to_part(o_xy + pts[..., :1] * line_dir + pts[..., 1:2] * perp + pts[..., 2:3] * z_axis)
+
+    ring2d = np.array([
+        [s_lo - OUT_MM, -half_gap], [s_hi + OUT_MM, -half_gap],
+        [s_hi + OUT_MM, half_gap], [s_lo - OUT_MM, half_gap],
+    ], float)
+    caps = _ear_clip(ring2d)
+    if caps is None:
+        raise ValueError("Could not build the living hinge slot shape there")
+    pieces = [to_part(_ring_prism(ring2d, caps, hinge_h, z_top))]
+    shapes = [_polygon_prism(Polygon(ring2d), to_part, hinge_h, z_top, add=False)]
+
+    warnings: list[str] = []
+    if fibre_kind:
+        warnings.append("Fibre-filled nylon is stiffer than plain nylon and fatigues sooner: plain nylon (PA12), "
+                        "PETG or TPU lasts for many more folds")
+    if hinge_h > 0.5:
+        warnings.append(f"Two layers at this layer height is {hinge_h:.2f} mm thick: a 0.2 mm layer height makes a "
+                        "thinner, easier-folding hinge")
+    if local_h > 10.0:
+        warnings.append(f"The part is {local_h:.1f} mm thick here: fold the hinge open away from the slot, or widen "
+                        "the gap if the top edges need to fold toward each other")
+
+    span_mm = s_hi - s_lo
+    title = f"Living hinge ({w_gap:g} mm gap, {hinge_h:.2f} mm strip)"
+    desc = (f"Cuts a {w_gap:g} mm wide fold slot across {span_mm:.1f} mm of the part, leaving a {HINGE_LAYERS}-layer "
+            f"({hinge_h:.2f} mm) flat strip on the bed so the lid bends cleanly.")
+    edit = _edit(edit_id, "hand_hinge", title, desc, pieces, op="cut", param=None,
+                 intent=_intent("hole", {"gap_mm": w_gap, "strip_mm": hinge_h, "span_mm": span_mm}, shapes))
+    edit["warnings"] = warnings
+    edit.update({"strip_mm": hinge_h, "span_mm": round(float(span_mm), 2), "gap_mm": w_gap,
+                 "line_dir": frame.dir_to_part(line_dir).tolist()})
+    return edit
