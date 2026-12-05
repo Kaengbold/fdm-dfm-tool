@@ -1,7 +1,9 @@
 // More hand tools for the Tools mode (T-666 …), on handtools.js's pattern: click the part, the engine builds the
 // change (api/design.py → handshapes.py) and it shows as a ghost; Add to my changes puts it in the Tools step's batch.
 // 45° fill (T-666): click the underside of a ledge; it is filled with a slope the printer can build without support.
+// Screw hole (T-667): a screw, heat-set insert, bolt or nut hole at the clicked spot, sized from the fastener table.
 import { h } from "../ui/dom.js";
+import { SegmentedControl } from "../ui/choice.js";
 import { NumberField } from "../ui/numberfield.js";
 import { t } from "../i18n.js";
 import { TOOLS_UP, toolsProfile } from "./args.js";
@@ -27,4 +29,32 @@ export const ledgeTool = makeTool("ledge", ledgeState,
 ledgeTool.fresh = () => ({ point: null });
 ledgeTool.onPick = pickAt(ledgeTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool };
+// ---------- Screw holes, inserts and nut pockets ----------
+
+const holeState = { size: "M3", kind: "insert", depth: null, boss: true, point: null, edit: null, error: null, busy: false };
+export const holeTool = makeTool("hole", holeState,
+  (s, services) => call(services, "hand_hole", { point: holeState.point, up: TOOLS_UP, size: holeState.size, kind: holeState.kind,
+    depth: holeState.depth, boss: holeState.boss, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const blind = st.kind === "screw" || st.kind === "insert";
+    body.append(h("p", { class: "ui-hint" }, t("hand.hole.how")),
+      SegmentedControl({ label: t("hand.hole.kind"), size: "small", value: st.kind, options: ["insert", "screw", "bolt", "nut"].map((v) => ({ value: v, label: t(`hand.hole.${v}`) })),
+        onChange: (v) => set({ kind: v, depth: null }) }),
+      h("p", { class: "ui-hint" }, t(`hand.hole.${st.kind}.line`)),
+      SegmentedControl({ label: t("hand.hole.size"), size: "small", value: st.size, options: ["M2", "M2.5", "M3", "M4", "M5", "M6"].map((v) => ({ value: v, label: v })),
+        onChange: (v) => set({ size: v }) }));
+    if (blind) {
+      body.append(NumberField({ label: t("hand.hole.depth"), value: st.depth ?? "", min: 1, max: 60, units: [{ value: "mm", label: "mm" }],
+          onChange: (v) => { if (v !== st.depth && !(v == null && st.depth == null)) set({ depth: v }); } }),
+        h("p", { class: "ui-hint" }, t("hand.hole.depthHint")),
+        SegmentedControl({ label: t("hand.hole.thin"), size: "small", value: st.boss ? "boss" : "shallow", options: ["boss", "shallow"].map((v) => ({ value: v, label: t(`hand.hole.${v}`) })),
+          onChange: (v) => set({ boss: v === "boss" }) }));
+    }
+    status(tool, body, store, services, st.point ? null : t("hand.hole.pick"));
+  });
+holeTool.fresh = () => ({ point: null });
+holeTool.onPick = pickAt(holeTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool };

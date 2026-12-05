@@ -273,3 +273,166 @@ def ledge_fill(mesh: Mesh, point, up, angle_deg: float = 45.0, layer_height: flo
                  intent=_intent("slab", {"angle_deg": angle}, shapes) if exact else None)
     edit["warnings"] = warnings
     return edit
+
+
+# ---------------------------------------------------------------- helpers for tools placed on a clicked face
+
+
+def ray_hits(mesh: Mesh, origin, direction) -> list[tuple[float, bool]]:
+    """Where a ray from ``origin`` along ``direction`` (unit) crosses the part's surface: (distance, leaving the solid)
+    pairs, nearest first (Möller–Trumbore over every triangle)."""
+    t = mesh.triangles
+    o, d = np.asarray(origin, float), np.asarray(direction, float)
+    e1, e2 = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+    p = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, p)
+    ok = np.abs(det) > 1e-12
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    s = o - t[:, 0]
+    u = np.einsum("ij,ij->i", s, p) * inv
+    q = np.cross(s, e1)
+    v = (q @ d) * inv
+    dist = np.einsum("ij,ij->i", e2, q) * inv
+    hit = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (dist > 1e-6)
+    leaving = np.cross(e1, e2) @ d > 0  # the outward normal points along the ray
+    k = np.flatnonzero(hit)
+    k = k[np.argsort(dist[k])]
+    return [(float(dist[i]), bool(leaving[i])) for i in k]
+
+
+def thickness_at(mesh: Mesh, point, inward) -> float:
+    """How far the part goes from the surface ``point`` along ``inward`` before the ray leaves it (mm)."""
+    start = np.asarray(point, float) + np.asarray(inward, float) * 0.01
+    for dist, leaving in ray_hits(mesh, start, inward):
+        if leaving:
+            return dist + 0.01
+    return 0.0
+
+
+def clicked_face(mesh: Mesh, point, what: str) -> tuple[np.ndarray, np.ndarray]:
+    """The clicked spot (part coordinates) and its face's outward normal; ValueError in plain words if it's not on the
+    part."""
+    from .api.zones import _surface_normal
+
+    p = np.asarray(point, float)
+    n = _surface_normal(mesh, p, tol=0.2)
+    if n is None:
+        raise ValueError(f"Click on the part's surface where the {what} should go")
+    return p, n
+
+
+def _wall_round(mesh: Mesh, f: dict, z: float, r: float) -> float | None:
+    """The plastic left round a hole of radius ``r`` on axis ``f`` (centre, axis) at depth ``z`` from its centre: the
+    distance from the axis to the part's nearest outline there, less ``r``. None when the axis isn't in the part."""
+    from .features import _frame
+    from .slicer import section
+
+    c, u, s, axis = _frame(f)
+    geom = section((mesh.triangles - (c + axis * z)) @ np.stack([u, s, axis]).T, 0.0)
+    centre = Point(0, 0)
+    for piece in getattr(geom, "geoms", [geom]):
+        if piece.is_empty or piece.geom_type != "Polygon" or not piece.contains(centre):
+            continue
+        return float(min(g.distance(centre) for g in [piece.exterior, *piece.interiors]) - r)
+    return None
+
+
+# ---------------------------------------------------------------- T-667 screw holes, inserts and nut pockets
+
+HOLE_KINDS = ("screw", "insert", "bolt", "nut")
+HOLE_FLOOR_MM = 1.0  # plastic left under a blind hole
+HOLE_SIDES = 64
+
+
+def hole_edit(mesh: Mesh, point, up, size: str = "M3", kind: str = "insert", depth: float | None = None,
+              boss: bool = True, line_width: float = 0.42, edit_id: str = "hand-hole") -> dict:
+    """A hole for a fastener at the clicked spot on a flat face, straight into the part: ``kind`` "screw" (a pilot hole
+    the screw cuts its thread in, 2 × its diameter deep), "insert" (a heat-set insert's hole, its length + 0.5 mm),
+    "bolt" (a clearance hole through) or "nut" (a bolt hole through with a hexagonal pocket at this face). Sizes from
+    thresholds.yaml (fasteners). Where the part is too thin for a blind hole, ``boss`` adds a round boss on the back
+    so the hole has its depth. ``warnings``: too little plastic round it, a sideways hole that will sag, a pocket
+    whose roof bridges. Exact cylinders and the hexagon as a prism for STEP."""
+    from .features import _axis_prism, _edit, _frame, _hexagon, _intent, _prism_shape, _ring_shape
+    from .profile import load_data
+
+    F = load_data("thresholds")["fasteners"]
+    if not isinstance(F.get(size), dict):
+        raise ValueError(f"size must be one of {[k for k, v in F.items() if isinstance(v, dict)]}")
+    if kind not in HOLE_KINDS:
+        raise ValueError(f"kind must be one of {HOLE_KINDS}")
+    spec = F[size]
+    p, n = clicked_face(mesh, point, "hole")
+    axis = -n
+    f = {"center": p, "axis": axis, "radius": 0.0}
+    t = thickness_at(mesh, p, axis)
+    if t < 0.3:
+        raise ValueError("The part is too thin there for a hole")
+    hole_d = {"screw": spec["pilot_mm"], "insert": spec["insert_hole_mm"]}.get(kind, spec["clearance_normal_mm"])
+    r = hole_d / 2
+    through = kind in ("bolt", "nut")
+    need = {"screw": F["engage_d"] * spec["d"], "insert": spec["insert_length_mm"] + F["insert_extra_depth_mm"]}.get(kind)
+    hole_depth = t + OUT_MM if through else float(depth) if depth else need
+    need_wall = {"screw": spec["d"], "insert": 2.0}.get(kind, 2 * line_width)
+    pieces, ops, shapes, warnings = [], [], [], []
+    boss_len = 0.0
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    on_bed = axis @ up < -0.7 and (p + axis * t) @ up - (mesh.triangles.reshape(-1, 3) @ up).min() < 0.05
+    if not through and hole_depth + HOLE_FLOOR_MM > t:
+        if boss and on_bed:  # a boss there would stand under the part and lift it off the bed
+            hole_depth = max(t - HOLE_FLOOR_MM, 0.5)
+            warnings.append(f"The part is only {t:.1f} mm thick here and sits on the bed behind it, so the hole is {hole_depth:.1f} mm deep "
+                            f"instead of {need or depth:.1f} mm" + (": the insert would stick out. Use a shorter insert or a thicker spot" if kind == "insert" else
+                                                                      ": the screw holds less. A thicker spot holds better"))
+        elif boss:
+            boss_len = hole_depth + HOLE_FLOOR_MM - t
+            R = r + need_wall
+            pieces.append(_axis_prism(f, Point(0, 0).buffer(R, HOLE_SIDES), t - OUT_MM, t + boss_len))
+            ops.append("add")
+            shapes.append(_ring_shape(f, 0.0, R, t - OUT_MM, t + boss_len, True))
+        else:
+            hole_depth = min(hole_depth, t + OUT_MM)
+            warnings.append(f"The part is only {t:.1f} mm thick here: the hole goes through" if hole_depth > t else
+                            f"Only {t - hole_depth:.1f} mm of plastic left under the hole")
+    pieces.append(_axis_prism(f, Point(0, 0).buffer(r, HOLE_SIDES), -OUT_MM, hole_depth))
+    ops.append("cut")
+    shapes.append(_ring_shape(f, 0.0, r, -OUT_MM, hole_depth, False))
+    pocket = None
+    if kind == "nut":
+        af, depth_n = spec["nut_af_mm"] + F["nut_clearance_mm"] + 0.1, spec["nut_thickness_mm"] + 0.2
+        _, u, s, _ = _frame(f)
+        side_up = np.array([up @ u, up @ s])
+        point_up = side_up / np.linalg.norm(side_up) if np.linalg.norm(side_up) > 0.3 else None
+        hexa = _hexagon(af, point_up)
+        pieces.append(_axis_prism(f, hexa, -OUT_MM, depth_n))
+        ops.append("cut")
+        c, u, s, a = _frame(f)
+        ring = np.asarray(hexa.exterior.coords)[:-1]
+        shapes.append(_prism_shape(c + ring[:, :1] * u + ring[:, 1:2] * s - a * OUT_MM, a * (depth_n + OUT_MM), add=False))
+        pocket = (af, depth_n)
+        if depth_n + 0.6 > t:
+            warnings.append(f"The part is only {t:.1f} mm thick here: the nut pocket leaves almost nothing under it")
+        if n @ up < -0.7:
+            warnings.append("The pocket opens downward, so its roof has to bridge round the bolt hole: the Counterbore bridge tool fixes that")
+    wall = _wall_round(mesh, f, min(hole_depth, t) / 2, (pocket[0] / np.sqrt(3) if pocket else r))
+    if wall is not None and wall <= 0.05:
+        warnings.append("The hole breaks out of the side here: move it away from the edge")
+    elif wall is not None and wall < need_wall - 1e-6:
+        warnings.append(f"Only {max(wall, 0):.1f} mm of plastic round the hole: {size} {('screws' if kind == 'screw' else 'inserts' if kind == 'insert' else 'bolts')} "
+                        f"want {need_wall:.1f} mm, or the side can split. Move it away from the edge")
+    if abs(axis @ up) < 0.3 and hole_d >= 5.0:
+        warnings.append("A sideways hole this big sags at its top: give it a teardrop top with the Teardrop tool")
+    what = {"screw": f"{size} screw hole (Ø{hole_d:g} mm pilot, {hole_depth:.1f} mm deep: the screw cuts its own thread)",
+            "insert": f"{size} heat-set insert hole (Ø{hole_d:g} mm, {hole_depth:.1f} mm deep)",
+            "bolt": f"{size} bolt hole (Ø{hole_d:g} mm, through)",
+            "nut": f"{size} bolt hole with a nut pocket ({pocket[0]:.1f} mm across the flats, {pocket[1]:.1f} mm deep)" if pocket else ""}[kind]
+    title = {"screw": f"{size} screw hole", "insert": f"{size} heat-set insert hole", "bolt": f"{size} bolt hole",
+             "nut": f"{size} bolt hole with nut pocket"}[kind]
+    desc = what[0].upper() + what[1:] + "."
+    if boss_len:
+        desc += f" The part is only {t:.1f} mm thick here, so a round boss {boss_len:.1f} mm tall on the back gives the hole its depth."
+    edit = _edit(edit_id, "hand_hole", title, desc, pieces, op="cut", param=None,
+                 intent=_intent("hole", {"diameter_mm": hole_d, "depth_mm": hole_depth}, shapes))
+    if "add" in ops:
+        edit["piece_ops"] = ops
+    edit["warnings"] = warnings
+    return edit

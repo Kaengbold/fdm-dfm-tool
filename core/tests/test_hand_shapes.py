@@ -126,3 +126,47 @@ def test_a_round_cap_is_filled_as_a_cone_trimmed_to_the_part():
     out = _applied(part, edit)
     assert out.volume() - part.volume() == pytest.approx(7069, rel=0.03)
     assert _hanging_area(out) < 1.0
+
+
+# ---------------------------------------------------------------- T-667 screw holes, inserts and nut pockets
+
+
+def test_bolt_and_nut_holes_go_through_with_the_table_sizes():
+    """Through the L-bracket's 5 mm base: an M3 bolt hole is Ø3.4 (π·1.7²·5 ≈ 45.4 mm³); with a nut pocket 5.8 mm
+    across the flats (5.5 + 0.3) and 2.6 mm deep at the top, the rest of the bolt hole below it: ≈ 97.5 mm³."""
+    part = _load("l_bracket")
+    bolt = api.hand_hole([15, 8, 5], UP, "M3", "bolt")
+    assert bolt["title"] == "M3 bolt hole" and bolt["op"] == "cut" and bolt["warnings"] == []
+    assert part.volume() - _applied(part, bolt).volume() == pytest.approx(np.pi * 1.7 ** 2 * 5, rel=0.01)
+    nut = api.hand_hole([15, 8, 5], UP, "M3", "nut")
+    assert part.volume() - _applied(part, nut).volume() == pytest.approx(np.sqrt(3) / 2 * 5.8 ** 2 * 2.6 + np.pi * 1.7 ** 2 * 2.4, rel=0.02)
+    kinds = sorted(s["kind"] for s in nut["intent"]["shapes"])
+    assert kinds == ["prism", "ring"]
+
+
+def test_an_insert_in_a_thin_wall_gets_a_boss_on_the_back():
+    """The L-bracket's wall is 5 mm thick; an M3 insert wants 5.7 + 0.5 = 6.2 mm and 1 mm under it: a Ø8 boss
+    (2 mm of plastic round the Ø4 hole) 2.2 mm tall on the inside, then the hole: π(16·2.2 − 4·6.2) ≈ +32.7 mm³."""
+    part = _load("l_bracket")
+    edit = api.hand_hole([-30, 8, 15], UP, "M3", "insert")
+    assert "boss 2.2 mm tall" in edit["description"] and edit["piece_ops"] == ["add", "cut"]
+    assert _applied(part, edit).volume() - part.volume() == pytest.approx(np.pi * (16 * 2.2 - 4 * 6.2), rel=0.03)
+    shallow = api.hand_hole([-30, 8, 15], UP, "M3", "insert", boss=False)
+    assert "piece_ops" not in shallow and any("goes through" in w for w in shallow["warnings"])
+
+
+def test_a_hole_with_the_bed_behind_it_stays_blind_and_says_why():
+    """A screw from the base's top: 2 × 3 mm of thread wanted, but the base is 5 mm and lies on the bed (a boss
+    under it would lift the part), so it is 4 mm deep with a warning."""
+    _load("l_bracket")
+    edit = api.hand_hole([15, 8, 5], UP, "M3", "screw")
+    assert "piece_ops" not in edit and "4.0 mm deep" in edit["description"]
+    assert any("sits on the bed" in w for w in edit["warnings"])
+
+
+def test_a_hole_too_near_the_edge_warns():
+    _load("l_bracket")
+    assert any("breaks out of the side" in w for w in api.hand_hole([28.5, 8, 5], UP, "M5", "bolt")["warnings"])
+    assert any("plastic round the hole" in w for w in api.hand_hole([26, 8, 5], UP, "M3", "screw")["warnings"])
+    with pytest.raises(ValueError, match="surface"):
+        api.hand_hole([0, 0, 20], UP, "M3", "screw")

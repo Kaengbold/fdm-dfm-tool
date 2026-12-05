@@ -157,6 +157,22 @@ def hand_ledge(point, up, angle: float = 45.0, profile: dict | None = None) -> d
                             edit_id=_hand_id("ledge", [round(v, 2) for v in point], round(float(angle), 1))))
 
 
+def hand_hole(point, up, size: str = "M3", kind: str = "insert", depth: float | None = None, boss: bool = True,
+              profile: dict | None = None) -> dict:
+    """The Tools mode's screw hole (T-667): at the clicked spot on a flat face (``point``, part coordinates), straight
+    in: ``kind`` "screw" (pilot hole), "insert" (heat-set insert), "bolt" (clearance hole through) or "nut" (bolt hole
+    with a nut pocket at this face), ``size`` M2 … M6, sizes from the fastener table. ``depth`` (screw / insert)
+    overrides the depth they need; ``boss`` adds a round boss on the back where the part is too thin for it. One design
+    edit with exact shapes and ``warnings`` in plain words."""
+    from ..handshapes import hole_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    return _hand(hole_edit(s.mesh, point, up, str(size), kind, None if depth in (None, "") else float(depth), bool(boss), p.line_width,
+                           edit_id=_hand_id("hole", [round(v, 2) for v in point], size, kind, depth, bool(boss))))
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()
