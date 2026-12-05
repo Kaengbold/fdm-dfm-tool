@@ -53,3 +53,11 @@
 @media (prefers-reduced-motion: reduce) {
   .prob-anim__svg * { animation: none !important; }
 }
+.prob-rerun { display: grid; gap: var(--s-2); min-width: min(360px, 80vw); }
+.prob-rerun__list { display: grid; gap: var(--s-1); margin: 0; padding: 0; list-style: none; }
+.prob-rerun__list li::before { display: inline-block; width: 1.5em; content: "○"; color: var(--text-3); }
+.prob-rerun__list li.is-busy::before { content: "…"; color: var(--text); }
+.prob-rerun__list li.is-busy { font-weight: 600; }
+.prob-rerun__list li.is-done::before { content: "✓"; color: var(--good); }
+.prob-rerun .ui-hint { display: grid; gap: var(--s-1); }
+.prob-rerun__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-2); }

@@ -146,6 +146,8 @@ def test_browser_state_round_trip_and_old_project_compat():
         copies: 4,
         pauses: [4.2, 9.6],
         boxes: [{ id: 'box-1', kind: 'void', up: [0, 0, 1], region: 2, box: { kind: 'void', lo: [0, 0, 0], hi: [5, 5, 5] }, notes: ['gap'] }],
+        depth: 'custom',
+        custom: { poses: 2, target: 4.5, layer_heights: [0.2], weights: { time: 2 } },
       };
       const text = writeProject({
         name: 'part.stl', stl,
@@ -173,7 +175,9 @@ def test_browser_state_round_trip_and_old_project_compat():
     assert r["copies"] == 4
     assert r["pauses"] == [4.2, 9.6]
     assert len(r["boxes"]) == 1 and r["boxes"][0]["kind"] == "void"
+    assert r["depth"] == "custom" and r["custom"] == {"poses": 2, "target": 4.5, "layer_heights": [0.2], "weights": {"time": 2}}
     old = out["oldRestored"]
+    assert "custom" not in old and "depth" not in old
     assert old["goal"] == "strong"
     assert old["environment"] == {"temp": "custom", "tempC": 65, "touches": []}
     assert old["details"] == {"duration": "always", "vibration": "no"}

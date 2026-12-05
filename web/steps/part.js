@@ -7,6 +7,7 @@ import { Button } from "../ui/button.js";
 import { openModal, showToast } from "../ui/overlay.js";
 import { registerStep } from "../shell.js";
 import { t } from "../i18n.js";
+import { nextStep } from "../flow.js";
 import { parseStl, thumbnail } from "../viewport/stage.js";
 
 const UPLOAD = ["M12 15V3m0 0-4 4m4-4 4 4", "M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"];
@@ -15,6 +16,8 @@ export const SAMPLES = [
   ["enclosure.stl", "sample.box"], ["cable_clip.stl", "sample.clip"], ["hole_block.stl", "sample.holes"],
   ["dumbbell.stl", "sample.dumbbell"], ["mushroom.stl", "sample.mushroom"],
 ];
+/** The Tools mode opens the STEP version of a sample (tools/make_step_samples.mjs, T-664): changes come back as STEP. */
+export const stepSample = (file) => file.replace(/\.stl$/i, ".step");
 /** The engine's triangle bytes as Float32Array (copied: the bytes may not start on a 4-byte boundary). */
 export const trianglesOf = (info) => new Float32Array(new Uint8Array(info.triangles).slice().buffer);
 const kindOf = (name) => (/\.(step|stp)$/i.test(name) ? "step" : /\.3mf$/i.test(name) ? "3mf" : "stl");
@@ -82,7 +85,7 @@ export async function loadPart({ name, bytes, store, go, services, rerender }) {
       };
       showToast({ message: t("part.damaged"), tone: "warn", action: { label: t("ui.more"), onClick: () => openModal({ title: t("part.damagedTitle"), body: t("part.damagedMore", counts) }) } });
     }
-    go("setup");
+    go(nextStep("part", store.get()));
   } catch (err) {
     if (err?.name === "Cancelled" || err?.constructor?.name === "Cancelled") { set({ mode: "idle" }); return; }
     set({ mode: "error", message: err?.message ?? String(err) });
@@ -124,7 +127,7 @@ async function openProject({ name, bytes, store, go, services, set }) {
       holds, loads, noLoads: false,
     }, { undoable: false });
     view = { mode: "idle" };
-    go("setup");
+    go(nextStep("part", store.get()));
   } catch (err) {
     if (err?.name === "Cancelled") { set({ mode: "idle" }); return; }
     set({ mode: "error", message: err?.message ?? String(err) });
@@ -157,10 +160,10 @@ registerStep("part", {
         h("div", { class: "drop-icon" }, icon(UPLOAD)),
         h("h2", {}, t("part.drop")),
         Button({ label: view.mode === "error" ? t("part.tryAnother") : t("part.choose"), variant: "primary", onClick: () => input.click() }),
-        h("span", { class: "ui-hint" }, t("part.formats")));
+        h("span", { class: "ui-hint" }, t(store.get().mode === "tools" ? "part.formatsTools" : "part.formats")));
     }
     const samples = Button({ label: t("part.samples"), variant: "secondary", onClick: () => openSamples(samples, services, (name, bytes) =>
-      loadPart({ name, bytes, store, go, services, rerender: services.rerender })) });
+      loadPart({ name, bytes, store, go, services, rerender: services.rerender }), store.get().mode === "tools") });
     body.append(h("div", { class: "drop-wrap" }, drop, view.mode === "idle" || view.mode === "error" ? samples : null, input));
 
     // The whole stage takes a dropped file.
@@ -183,7 +186,7 @@ registerStep("part", {
 const thumbCache = new Map();
 
 /** The sample list: a popover of thumbnails with 2–3-word names (§4). */
-function openSamples(anchor, services, onPick) {
+function openSamples(anchor, services, onPick, asStep = false) {
   closeSamples?.(false);
   document.querySelector(".sample-pop")?.remove();
   const grid = h("div", { class: "sample-grid" });
@@ -194,8 +197,9 @@ function openSamples(anchor, services, onPick) {
     const thumb = h("span", { class: ["sample-thumb", cached ? null : "is-loading"] }, img);
     const card = h("button", { type: "button", class: "sample-card", onclick: async () => {
       close(false);
-      const bytes = new Uint8Array(await (await fetch(new URL(`../samples/${file}`, import.meta.url))).arrayBuffer());
-      onPick(file, bytes);
+      const src = asStep ? stepSample(file) : file;
+      const bytes = new Uint8Array(await (await fetch(new URL(`../samples/${src}`, import.meta.url))).arrayBuffer());
+      onPick(src, bytes);
     } }, thumb, h("span", {}, t(key)));
     grid.append(card);
     if (!cached) {

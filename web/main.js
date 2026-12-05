@@ -24,6 +24,7 @@ import "./steps/tolerances.js";
 import "./steps/tools.js";
 import "./steps/lighter.js";
 import "./steps/tuned.js";
+import "./steps/workshop.js";
 import "./steps/problems.js";
 import { openGizmo } from "./viewport/gizmo.js";
 import { initSettings, openSettingsTab, restoreSettingsToEngine } from "./steps/settings.js";
@@ -119,7 +120,7 @@ const PICK_STEPS = new Set(["holds", "loads"]);
 // Steps after Options that show the part turned the way it prints.
 const TURNED = new Set(["sim", "problems", "done", "lighter", "tuned"]);
 // Quality marks its show faces on Analyse (T-563).
-const picks = (s) => PICK_STEPS.has(s.step) || s.step === "tolerances" || s.step === "tools" || (s.step === "analyse" && s.goal === "quality");
+const picks = (s) => PICK_STEPS.has(s.step) || s.step === "tolerances" || s.step === "tools" || s.step === "workshop" || (s.step === "analyse" && s.goal === "quality");
 let regionsFor = null;
 async function preparePicker() {
   const s = store.get();

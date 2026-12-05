@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import json
 from typing import TYPE_CHECKING
 
@@ -235,7 +237,8 @@ def optimise_strength(up, loads: list[dict], profile: dict | None = None, target
 def optimize(goal: str = "balanced", loads: list[dict] | None = None, depth: str = "extended", profile: dict | None = None,
              owned: list[str] | None = None, materials: list[str] | None = None, nozzles: list[str] | None = None,
              environment: dict | None = None, constraints: dict | None = None, change: str = "slicer",
-             faces: dict | None = None, budget_s: float | None = None) -> dict:
+             faces: dict | None = None, budget_s: float | None = None, weights: dict | None = None,
+             custom: dict | None = None) -> dict:
     """The new UI's optimizer (optimizer.py): 2–4 verified options for ``goal`` (strong / balanced / fast /
     light / quality) over orientation, material, nozzle, layer height and walls / top / infill, plus local
     reinforcements at Complete depth (or whenever ``change="design"``).
@@ -244,12 +247,17 @@ def optimize(goal: str = "balanced", loads: list[dict] | None = None, depth: str
     ``profile``: printer, nozzle, use_temp_c, constant_load and repeated_load (fillet advice only).
     Lock a material with ``constraints``. ``owned``: materials on the user's shelf. ``materials`` / ``nozzles``: the only ones
     to consider (nozzles = the ticked sizes). ``environment``: {"temp_c", "touches": [water, food, outdoors,
-    abrasion, oil_fuel, solvent, skin]}. ``constraints`` ("Your choices", hard limits): material, nozzle,
+    abrasion, oil_fuel, solvent, skin], "sun": in the sun (UV counts), "keep": materials chosen although they don't fit}. ``constraints`` ("Your choices", hard limits): material, nozzle,
     layer_height, walls, top, bottom, infill, up. ``change``: slicer / design / both. ``faces`` as in orientations
     (``{"clean": "visible"}``: the guessed faces people see, the Quality goal's default): orientations that put
     support on them rank lower. ``budget_s``: a time budget in seconds; when it runs out the search stops and picks from
     what it checked (``ended_early``, and "Continue the search" first among the ways out). While it runs, the best
-    options so far go to progress.partial (the web worker posts them for "Stop & show best so far")."""
+    options so far go to progress.partial (the web worker posts them for "Stop & show best so far").
+
+    ``weights``: the goal's weights changed (time, plastic, support, orientation, strength, warp, price; Settings'
+    defaults or a Custom run, T-659 / T-660). ``custom``: a Custom analysis (T-659): poses, refine_poses,
+    reinforce_poses, own_materials, target, layer_heights, reinforce, and strength_voxels (the strength grid for this
+    run). See search_defaults for the values each depth uses."""
     from .. import optimizer
 
     s = _S._require()
@@ -258,17 +266,68 @@ def optimize(goal: str = "balanced", loads: list[dict] | None = None, depth: str
     base = Profile.from_dict(d)
     env = dict(environment or {})
     env.setdefault("temp_c", base.use_temp_c)
-    return optimizer.optimize(s.mesh, goal=goal, loads=loads or None, depth=depth, base=base, owned=owned, materials=materials,
-                              nozzles=nozzles, environment=env, constraints=constraints, change=change,
-                              load_case=_load_case, climb=_climb, grams_minutes=_grams_minutes_of,
-                              evaluate=_evaluate, orientation_settings=_orient.orientation_settings,
-                              zone_info=_zones._zone_info, unit_shape=_zones._unit_shape, mark_faces=_orient._pose_marks(faces), budget_s=budget_s)
+    with _custom_grid(custom):
+        return optimizer.optimize(s.mesh, goal=goal, loads=loads or None, depth=depth, base=base, owned=owned, materials=materials,
+                                  nozzles=nozzles, environment=env, constraints=constraints, change=change,
+                                  load_case=_load_case, climb=_climb, grams_minutes=_grams_minutes_of,
+                                  evaluate=_evaluate, orientation_settings=_orient.orientation_settings,
+                                  zone_info=_zones._zone_info, unit_shape=_zones._unit_shape, mark_faces=_orient._pose_marks(faces),
+                                  budget_s=budget_s, weights=weights, custom=custom)
+
+
+@contextmanager
+def _custom_grid(custom: dict | None):
+    """A Custom run's strength grid (``custom["strength_voxels"]``, clamped like the Expert setting) for the length of
+    the run; the Expert setting is back afterwards."""
+    v = (custom or {}).get("strength_voxels")
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        yield
+        return
+    _, lo, hi, _ = _S.ANALYSIS["strength_voxels"]
+    had = "strength_voxels" in _S._analysis
+    old = _S._analysis.get("strength_voxels")
+    _S._analysis["strength_voxels"] = int(min(max(v, lo), hi))
+    try:
+        yield
+    finally:
+        if had:
+            _S._analysis["strength_voxels"] = old
+        else:
+            _S._analysis.pop("strength_voxels", None)
+
+
+def search_defaults(goal: str = "balanced", depth: str = "complete", profile: dict | None = None,
+                    change: str = "both") -> dict:
+    """What a run at ``depth`` would use, for the Custom dialog to start from (T-659): the search plan (poses,
+    refine_poses, reinforce_poses, own_materials, reinforce), the strength target and layer heights for the 0.4 nozzle,
+    the strength grid, the goal's built-in weights, and the limits for each number."""
+    from .. import optimizer
+
+    if goal not in optimizer.GOALS or depth not in optimizer.DEPTHS:
+        raise ValueError(f"Unknown goal or depth: {goal}, {depth}")
+    d = dict(profile or {})
+    d.pop("goal", None)
+    base = Profile.from_dict(d)
+    plan = optimizer.search_plan(depth)
+    zones, design = optimizer.design_runs(True, depth, change)
+    nozzle = float(d.get("nozzle") or 0.4)
+    return {
+        "depth": depth, "goal": goal,
+        "poses": plan["poses"], "refine_poses": plan["refine_poses"], "reinforce_poses": plan["reinforce_poses"],
+        "own_materials": plan["own_materials"], "reinforce": bool(zones or design),
+        "target": optimizer.target_for(goal, base.constant_load),
+        "layer_heights": optimizer.layer_heights(goal, nozzle, None, depth),
+        "strength_voxels": _S._grid("strength_voxels"),
+        "weights": dict(optimizer.GOAL_WEIGHTS[goal]),
+        "limits": {**{k: list(v) for k, v in optimizer.CUSTOM_LIMITS.items()},
+                   "strength_voxels": list(_S.ANALYSIS["strength_voxels"][1:3]), "weight": [0.0, optimizer.MAX_WEIGHT]},
+    }
 
 
 def estimate_runtime(depth: str = "extended", loads: list[dict] | None = None, profile: dict | None = None,
                      goal: str = "balanced", owned: list[str] | None = None, materials: list[str] | None = None,
                      nozzles: list[str] | None = None, environment: dict | None = None,
-                     constraints: dict | None = None, change: str = "slicer") -> dict:
+                     constraints: dict | None = None, change: str = "slicer", custom: dict | None = None) -> dict:
     """Calibrated runtime estimate for ``optimize`` on the loaded part: how long ``depth`` (fast / extended /
     complete) takes here (``seconds``) and in the browser (``browser_seconds``, ~3× slower in Pyodide).
     Computed from triangle count, size, voxel count and candidate count without running FEA or importing scipy."""
@@ -282,7 +341,8 @@ def estimate_runtime(depth: str = "extended", loads: list[dict] | None = None, p
     env.setdefault("temp_c", base.use_temp_c)
     return optimizer.estimate_runtime(s.mesh, depth=depth, loads=loads or None, base=base, goal=goal,
                                       owned=owned, materials=materials, nozzles=nozzles, environment=env,
-                                      constraints=constraints, change=change, target_voxels=_S._grid("strength_voxels"))
+                                      constraints=constraints, change=change, custom=custom,
+                                      target_voxels=int((custom or {}).get("strength_voxels") or _S._grid("strength_voxels")))
 
 
 def _stressed_for(s: _S.Session, model, up, p: Profile) -> tuple[np.ndarray, np.ndarray] | None:
