@@ -28,32 +28,34 @@ def _l_bracket_loads(kg: float) -> list[dict]:
             {"region": shelf["id"], "kind": "force", "kg": kg, "direction": "push"}]
 
 
-def test_fine_part_gets_no_thickening_or_stress_chamfer():
-    """A part whose strength verdict is 'fine' must not be offered weak-spot thickening or stress chamfers."""
+def test_fine_part_gets_no_thickening_and_an_optional_round():
+    """A part whose strength verdict is 'fine' is not offered weak-spot thickening; the round at its weak inside
+    corner is still offered, marked ``good_to_do`` (T-650), and never grows the part."""
     api.load((SAMPLES / "l_bracket.stl").read_bytes(), "l_bracket")
     up = api.orientations()["orientations"][0]["up"]
 
     fine = api.strength(up, _l_bracket_loads(1.0))
     assert fine["verdict"] == "fine", fine["safety_factor"]
-    fine_ids = {e["id"] for e in api.design(up)["edits"]}
-    assert "thicken-weak" not in fine_ids
-    assert "stress-chamfer" not in fine_ids
+    fine_edits = {e["id"]: e for e in api.design(up)["edits"]}
+    assert "thicken-weak" not in fine_edits
+    assert fine_edits["stress-chamfer"]["good_to_do"] is True
+    assert "grows_mm" not in fine_edits["stress-chamfer"]
 
     # Preserved across engine restart (session_state / restore_state).
     saved = json.loads(json.dumps(api.dispatch("session_state")))
     assert saved["strength_verdict"] == "fine"
     api.load((SAMPLES / "l_bracket.stl").read_bytes(), "l_bracket")
     api.dispatch("restore_state", json.dumps({"state": saved}))
-    restored_ids = {e["id"] for e in api.design(up)["edits"]}
-    assert "thicken-weak" not in restored_ids
-    assert "stress-chamfer" not in restored_ids
+    restored = {e["id"]: e for e in api.design(up)["edits"]}
+    assert "thicken-weak" not in restored
+    assert restored["stress-chamfer"]["good_to_do"] is True
 
     # With a heavy enough load (verdict != "fine"), both strength design edits ARE offered.
     weak = api.strength(up, _l_bracket_loads(15.0))
     assert weak["verdict"] != "fine", weak["safety_factor"]
     weak_edits = {e["id"]: e for e in api.design(up)["edits"]}
     assert "thicken-weak" in weak_edits
-    assert "stress-chamfer" in weak_edits
+    assert weak_edits["stress-chamfer"]["good_to_do"] is False
 
 
 def test_growing_edit_reports_grows_mm_and_plain_sentence():
@@ -164,3 +166,17 @@ def test_ledge_fill_clips_xy_to_thin_wall_and_narrow_ceiling():
     olo, ohi = _bbox(out)
     assert np.allclose(ohi - olo, hi0 - lo0, atol=1e-3)
     assert abs(out.volume()) > abs(part.volume())
+
+
+def test_weak_spot_near_the_end_of_a_long_inside_corner_gets_its_round():
+    """The hook sample's weak spot is 0.4 mm from the 20 mm corner at its root but 9.6 mm from that edge's middle:
+    the distance is to the edge, so the round is offered there (T-650), and the strength suggestions name it too."""
+    import base64
+    proj = json.loads((SAMPLES / "loaded_hook.json").read_text())
+    api.load(base64.b64decode(proj["part"]["stl"]), "hook.stl", proj["part"].get("face_ids"))
+    prof = {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"}
+    up = api.orientations(prof, top=3, loads=proj["loads"])["orientations"][0]["up"]
+    api.strength(up, proj["loads"], prof)
+    edits = {e["id"]: e for e in api.design(up, prof)["edits"]}
+    assert "stress-chamfer" in edits
+    assert edits["stress-chamfer"]["source"] == "strength"
