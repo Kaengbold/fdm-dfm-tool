@@ -17,7 +17,7 @@ import { openModal, showToast } from "../ui/overlay.js";
 import { registerStep } from "../shell.js";
 import { Cancelled } from "../engine.js";
 import { t } from "../i18n.js";
-import { optimizeArgs } from "./args.js";
+import { TOOLS_UP, optimizeArgs, toolsProfile } from "./args.js";
 import { simProfile } from "./simulate.js";
 import { clearMate, clearPrinted, showMate, showPrinted } from "../viewport/tolerances3d.js";
 import { gapFaces, hideGaps, hideMate, pickGapFace, renderGaps, renderMate } from "./tolgaps.js";
@@ -38,8 +38,10 @@ let wired = false;
 const designOk = { value: false }; // "This changes your model" was confirmed once (shared with tolgaps.js)
 let mode = "round"; // round | gaps | mate
 
-const upOf = (s) => s.option?.up ?? [0, 0, 1];
-const profileOf = (s) => (s.option ? simProfile(s, s.option) : optimizeArgs(s).profile);
+const upOf = (s) => (s.mode === "tools" ? TOOLS_UP : s.option?.up ?? [0, 0, 1]);
+/** Where the batch is confirmed: Problems, or in the Tools mode the Tools step (T-661). */
+export const reviewStep = (s) => (s.mode === "tools" ? "workshop" : "problems");
+const profileOf = (s) => (s.mode === "tools" ? toolsProfile(s) : s.option ? simProfile(s, s.option) : optimizeArgs(s).profile);
 const featureOf = (region) => data?.features.find((f) => f.region === region) ?? null;
 
 /** The mating part's usual size for a feature: the nearest half millimetre (a Ø2.8 hole is for a Ø3 pin). */
@@ -144,7 +146,7 @@ async function add(store, services, asSetting) {
       item = { id: `tol:${regions.join(",")}`, kind: "design", findingId: null, title: label, editIds: mine.map((e) => e.id), edits: mine };
     }
     store.set({ pending: [...store.get().pending.filter((p) => p.id !== item.id), item] });
-    showToast({ message: t("tol.added"), action: { label: t("tol.review"), onClick: () => services.go?.("problems") } });
+    showToast({ message: t(store.get().mode === "tools" ? "tol.addedTools" : "tol.added"), action: { label: t("tol.review"), onClick: () => services.go?.(reviewStep(store.get())) } });
   } catch (e) {
     if (!(e instanceof Cancelled)) error = e.message;
   } finally {
@@ -261,7 +263,7 @@ registerStep("tolerances", {
       }
       if (answer?.explanation) card.append(h("p", { class: "ui-hint" }, answer.explanation));
       if (f.same.length > 1) card.append(ToggleChip({ label: t("tol.all", { count: f.same.length, d: f.diameter }), pressed: form.all, onChange: (v) => { form.all = v; services.rerender(); } }));
-      const slicerOnly = s.change === "slicer";
+      const slicerOnly = s.change === "slicer" && s.mode !== "tools"; // the Tools mode changes the design only
       const grow = answer?.suggested_mm != null && answer.suggested_mm > answer.modelled_mm && hole && (form.mode === "fit");
       const actions = h("div", { class: "row" });
       if (slicerOnly && grow) actions.append(Button({ label: t("tol.addComp"), variant: "primary", size: "small", disabled: Boolean(busy), onClick: () => add(store, services, true) }));
@@ -280,7 +282,7 @@ registerStep("tolerances", {
 
     body.append(h("p", { class: "ui-hint" }, tol.explanation));
     const pending = s.pending.filter((p) => String(p.id).startsWith("tol:")).length;
-    if (pending) body.append(Button({ label: t("tol.review"), variant: "secondary", onClick: () => go("problems") }));
+    if (pending) body.append(Button({ label: t("tol.review"), variant: "secondary", onClick: () => go(reviewStep(s)) }));
 
     // What prints, on the stage.
     const bar = h("div", { class: "sim-views" }, h("span", { class: "tol-printed-label" }, t("tol.printed")), SegmentedControl({ label: t("tol.printed"), size: "small", value: String(printed),

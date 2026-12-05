@@ -316,3 +316,25 @@ export function optimizeArgs(state) {
     ...(custom ? { custom: pickKeys(custom, CUSTOM_ENGINE_KEYS) } : {}),
   };
 }
+
+// ---------- the Tools mode (T-661) ----------
+
+/** The Tools mode checks the part as it lies in the file (the user's own print orientation). */
+export const TOOLS_UP = [0, 0, 1];
+
+/** The printer the Tools mode checks for: the one picked before, else a common one the catalog has. */
+export function toolsPrinter(state) {
+  const printers = state?.catalog?.printers ?? {};
+  const mine = state?.profile?.printer;
+  if (mine && (mine in printers || !Object.keys(printers).length)) return mine;
+  if ("bambu_p1s" in printers || !Object.keys(printers).length) return "bambu_p1s";
+  return Object.keys(printers)[0];
+}
+
+/** The engine profile in the Tools mode: the picked printer and material (PLA when it's "Decide later"). */
+export function toolsProfile(state) {
+  const prof = state?.profile ?? {};
+  const out = { printer: toolsPrinter(state), material: prof.material || "pla" };
+  if (prof.nozzle) out.nozzle = String(prof.nozzle);
+  return out;
+}
