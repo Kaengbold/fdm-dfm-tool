@@ -1649,7 +1649,7 @@ def _tools_step(page) -> list[str]:
 
 def check_new_ui_workshop_more(browser, site: str) -> str:
     """The Tools mode's second round of hand tools (T-666 …), each on a sample opened as STEP, applied and written back
-    into the STEP: the 45° fill under the mushroom's cap (T-666)."""
+    into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667)."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1662,9 +1662,16 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         assert title == "45° fill under this ledge", title
         added = _tools_apply(page)
         assert abs(added - 13500) < 500, added  # a 45° slope from the stem out to the cap's edge, all round
+        done.append(f"{title} +{added:.0f} mm³")
+        # Screw hole (T-667): an M3 nut from the cap's top, the bolt hole through the cap and the new fill.
+        title = _tools_place(page, "hole", [10, 10, 26], lambda: page.get_by_role("radio", name="Nut").click())
+        assert title == "M3 bolt hole with nut pocket", title
+        removed = -_tools_apply(page)
+        assert 100 < removed < 250, removed
+        done.append(f"{title} −{removed:.0f} mm³")
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
-        done.append(f"{title} +{added:.0f} mm³, exact in the STEP")
+        done.append("every change exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

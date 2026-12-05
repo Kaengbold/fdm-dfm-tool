@@ -135,6 +135,7 @@ for (const file of files) {
       ["hand_gaps", { points: [[0, 15, 10.5]], up, normals: [[0, 0, 1]] }],
       ["hand_text", { point: [0, -2, 30], up, text: "AB 8", mode: "engrave", height: 8 }],
       ["hand_ledge", { point: [0, 15, 5.5], up, angle: 45 }],
+      ["hand_hole", { point: [0, 20, 10.5], up, size: "M3", kind: "nut" }],
     ];
     const made = hand.map(([m, a]) => call(m, a).title);
     console.log(`ok ${name}: hand tools ${made.join(" / ")} in ${secs(t)} s`);

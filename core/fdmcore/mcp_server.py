@@ -1159,6 +1159,21 @@ def fill_under_ledge(point: list[float], output_path: str, up: list[float], angl
             **_save_and_load_edits(api._require().mesh, [edit], output_path)}
 
 
+@server.tool()
+def add_fastener_hole(point: list[float], output_path: str, up: list[float], size: str = "M3", kind: str = "insert",
+                      depth: float | None = None, boss: bool = True, printer: str = "bambu_p1s", material: str = "pla",
+                      nozzle: str = "0.4") -> dict:
+    """The app's Tools mode screw hole: a hole for a fastener at ``point`` (part coordinates, on a flat face), straight
+    into the part. ``kind``: "screw" (pilot hole the screw cuts its thread in), "insert" (heat-set insert), "bolt"
+    (clearance hole through) or "nut" (bolt hole through with a hexagonal nut pocket at this face); ``size`` M2, M2.5,
+    M3, M4, M5 or M6. ``depth`` (screw / insert) overrides the depth they need; ``boss`` adds a round boss on the back
+    where the part is too thin. ``warnings`` in plain words: pass them on. Saved as STL at ``output_path`` and loaded
+    as the part."""
+    edit = api.hand_hole(point, up, size, kind, depth, boss, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1240,6 +1255,7 @@ API_TOOLS = {
     "hand_gaps": "add_strength_gaps",
     "hand_text": "add_text",
     "hand_ledge": "fill_under_ledge",
+    "hand_hole": "add_fastener_hole",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP
