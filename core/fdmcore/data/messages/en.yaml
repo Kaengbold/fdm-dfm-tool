@@ -419,6 +419,9 @@ split.cut:
   one: "Cut once across its {axis} side (at {at} mm) into {pieces} pieces that each fit the bed."
   other: "Cut {count}× across its {axis} side (at {at} mm) into {pieces} pieces that each fit the bed."
 split.dovetail: "Each cut has a dovetail: slide the pieces together along their {axis} side and glue them (the groove is {gap} mm wider than the tongue)."
+split.dovetail_turned: "The cut has a dovetail: slide the pieces together along the cut face and glue them (the groove is {gap} mm wider than the tongue)."
+split.placed: "Cut in two across its {axis} side (at {at} mm)."
+split.placed_turned: "Cut in two across its {axis} side, turned {angle}° (at {at} mm)."
 split.pins:
   one: "Print {count} pin (Ø{d} × {length} mm, standing up) and glue the pieces together on it; the holes are Ø{hole} mm, {depth} mm deep on each side."
   other: "Print {count} pins (Ø{d} × {length} mm, standing up) and glue the pieces together on them; the holes are Ø{hole} mm, {depth} mm deep on each side."

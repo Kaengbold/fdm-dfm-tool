@@ -142,6 +142,17 @@ for (const file of files) {
     const made = hand.map(([m, a]) => call(m, a).title);
     console.log(`ok ${name}: hand tools ${made.join(" / ")} in ${secs(t)} s`);
   }
+  // Placed split (T-675): axis-aligned and turned 45° cuts with pins and dovetail on Pyodide's older GEOS.
+  if (name === "dumbbell.stl") {
+    t = performance.now();
+    const s0 = call("split", { profile: {}, joint: "pins", purpose: "placed", plane: { axis: 0, at: 0, angle: 0 } });
+    const s45 = call("split", { profile: {}, joint: "pins", purpose: "placed", plane: { axis: 0, at: 0, angle: 45 } });
+    const dt45 = call("split", { profile: {}, joint: "dovetail", purpose: "placed", plane: { axis: 1, angle: 45 } });
+    if (s0.pin.count !== 2 || s45.pin.count !== 2 || dt45.joint !== "dovetail") {
+      throw new Error(`${name}: unexpected placed split result (${s0.pin.count}, ${s45.pin.count}, ${dt45.joint})`);
+    }
+    console.log(`ok ${name}: placed split 0° (${s0.pin.count} pins) / 45° (${s45.pin.count} pins) / 45° ${dt45.joint} in ${secs(t)} s`);
+  }
   console.log(`ok ${name}: ${opt} in ${optSec} s`);
   console.log(`ok ${name}: ${info.faces} faces, ${reg.regions.length} regions (${reg.feature_edges.meta.length} feat/${reg.concave_edges.meta.length} conc edges), ` +
     `${orientations.length} orientations, findings ${counts.join("/")}, ${edits.length} edits, ` +

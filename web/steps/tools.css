@@ -8,6 +8,7 @@
 .tools-plate { position: relative; width: 100%; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-sunken); }
 .tools-plate__part { position: absolute; border: 1px solid var(--accent); border-radius: var(--r-sm); background: color-mix(in srgb, var(--accent) 25%, transparent); }
 .tools-fields { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2); }
+.tools-slider { width: 100%; accent-color: var(--accent); }
 .tools-verdict { display: grid; gap: var(--s-1); padding: var(--s-3); border: 1px solid var(--line); border-left-width: 3px; border-radius: var(--r); font-size: var(--fs-sm); }
 .tools-verdict.is-fine { border-left-color: var(--good); }
 .tools-verdict.is-warm { border-left-color: var(--warn); }

@@ -1666,7 +1666,8 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
     """The Tools mode's second round of hand tools (T-666 …), each on a sample opened as STEP, applied and written back
     into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667), a teardrop and a flat roof on the hole block (T-668), gussets in the L-bracket's corner (T-669),
     mouse ears on its base (T-670), counterbore bridge steps and cover on the counterbore block (T-671),
-    magnet pockets (open, closed with pause layer, side slot) on the L-bracket (T-672), and Split on an edited bar (T-674)."""
+    magnet pockets (open, closed with pause layer, side slot) on the L-bracket (T-672), Split on an edited bar (T-674),
+    and placed 0° / 45° cuts with pins and dovetail on the dumbbell (T-675)."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1804,6 +1805,66 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.get_by_role("button", name="All tools").click()
         assert page.evaluate("() => fdmUI.services.stage.field == null"), "split view not cleared"
         done.append(f"split in Tools: 2 pieces + pin ({pieces_vol:.0f} mm³, reflects M5 hole)")
+        # Placed split (T-675): click the dumbbell to place a cut plane (0° and turned 45°), move it, get pieces with pin holes and a 45° dovetail.
+        _tools_open(page, site, "Dumbbell", "dumbbell.step")
+        orig_vol = page.evaluate("() => fdmUI.store.get().part.volume")
+        page.locator("[data-tool=split]").click()
+        page.wait_for_selector("[data-role=hand-split]")
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [2, 0, 18])
+        page.wait_for_selector("[data-role=split-slider]", timeout=60_000)
+        assert page.evaluate("() => fdmUI.services.stage.ghosts.length") == 1, "cut plane preview not shown"
+        page.get_by_role("button", name="Split here").click()
+        page.wait_for_selector(".tools-list li", timeout=180_000)
+        assert page.locator(".tools-list li").count() == 2
+        assert page.evaluate("() => fdmUI.services.stage.field != null"), "placed split pieces not shown"
+        dls0 = []
+        on_dl0 = lambda d: dls0.append(d)
+        page.on("download", on_dl0)
+        try:
+            with page.expect_download(timeout=120_000):
+                page.get_by_role("button", name="Download the").click()
+            for _ in range(40):
+                if len(dls0) >= 3:
+                    break
+                page.wait_for_timeout(100)
+        finally:
+            page.remove_listener("download", on_dl0)
+        by0 = {d.suggested_filename: open(d.path(), "rb").read() for d in dls0}
+        assert {"dumbbell_piece_1.stl", "dumbbell_piece_2.stl", "dumbbell_pin.stl"} <= set(by0), list(by0)
+        vol0 = _stl_volume(by0["dumbbell_piece_1.stl"]) + _stl_volume(by0["dumbbell_piece_2.stl"])
+        assert 250 < orig_vol - vol0 < 420, (orig_vol, vol0)  # 2 pins = 4 holes (~332 mm³)
+        # Turn the plane 45°, move it to 0 mm, split with pins and download.
+        page.get_by_role("radio", name="45°").click()
+        assert page.evaluate("() => fdmUI.services.stage.field == null && fdmUI.services.stage.ghosts.length === 1")
+        page.locator("[data-role=split-slider]").fill("0")
+        page.locator("[data-role=split-slider]").dispatch_event("change")
+        page.get_by_role("button", name="Split here").click()
+        page.wait_for_selector(".tools-list li", timeout=180_000)
+        assert "45°" in page.locator("[data-role=hand-split]").inner_text()
+        dls45 = []
+        on_dl45 = lambda d: dls45.append(d)
+        page.on("download", on_dl45)
+        try:
+            with page.expect_download(timeout=120_000):
+                page.get_by_role("button", name="Download the").click()
+            for _ in range(40):
+                if len(dls45) >= 3:
+                    break
+                page.wait_for_timeout(100)
+        finally:
+            page.remove_listener("download", on_dl45)
+        by45 = {d.suggested_filename: open(d.path(), "rb").read() for d in dls45}
+        assert {"dumbbell_piece_1.stl", "dumbbell_piece_2.stl", "dumbbell_pin.stl"} <= set(by45), list(by45)
+        vol45 = _stl_volume(by45["dumbbell_piece_1.stl"]) + _stl_volume(by45["dumbbell_piece_2.stl"])
+        assert 250 < orig_vol - vol45 < 420, (orig_vol, vol45)
+        # Switch to dovetail on the 45° cut.
+        page.get_by_role("radio", name="Dovetail").click()
+        page.get_by_role("button", name="Split here").click()
+        page.wait_for_selector(".tools-list li", timeout=180_000)
+        assert "dovetail" in page.locator("[data-role=hand-split]").inner_text()
+        page.get_by_role("button", name="All tools").click()
+        assert page.evaluate("() => fdmUI.services.stage.field == null && fdmUI.services.stage.ghosts.length === 0")
+        done.append(f"placed split: 0° ({vol0:.0f} mm³) + 45° ({vol45:.0f} mm³) + 45° dovetail")
         assert not errors, errors
         return "; ".join(done)
     finally:

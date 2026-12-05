@@ -18,7 +18,7 @@ BED = [256, 256, 256]
 def _pieces(part, plan):
     from fdmcore.booleans import apply_edits
 
-    return [apply_edits(part, [{**e, "mesh": np.frombuffer(e["mesh"], "<f4").reshape(-1, 3, 3)} for e in p["edits"]])
+    return [apply_edits(part, [{**e, "mesh": np.frombuffer(e["mesh"], "<f4").reshape(-1, 3, 3)} for e in p["edits"]], check=False)
             for p in plan["pieces"]]
 
 
@@ -177,3 +177,72 @@ def test_no_strength_cut_where_one_orientation_suits_it():
         api.split({}, "pins", "strength", loads)
     with pytest.raises(ValueError, match="load"):
         api.split({}, "pins", "strength", None)
+
+
+def test_placed_axis_and_45_degree_cuts_on_samples():
+    """T-675: a user-placed cut (axis-aligned and turned 45°) on a sample gives two clean pieces with pin holes
+    (or a dovetail) whose volumes sum to the original minus the joint features."""
+    pytest.importorskip("manifold3d")
+    from fdmcore.mesh import load_stl
+
+    samples = pathlib.Path(__file__).resolve().parents[2] / "web" / "samples"
+    raw = (samples / "dumbbell.stl").read_bytes()
+    part = load_stl(raw)
+    orig = abs(part.volume())
+    api.load(raw, "dumbbell.stl")
+
+    # Axis-aligned cut across X through a clicked point, with pins.
+    plan0 = api.split({}, joint="pins", purpose="placed", plane={"axis": 0, "point": [2.0, 0.0, 18.0], "angle": 0})
+    assert plan0["axis"] == 0 and plan0["angle"] == 0.0 and plan0["normal"] == pytest.approx([1.0, 0.0, 0.0])
+    assert plan0["cuts"] == [pytest.approx(2.0, abs=0.05)] and plan0["pin"]["count"] == 2
+    pieces0 = _pieces(part, plan0)
+    assert len(pieces0) == 2
+    holes0 = 2 * plan0["pin"]["count"] * np.pi * (plan0["pin"]["hole_mm"] / 2) ** 2 * 6
+    assert sum(abs(p.volume()) for p in pieces0) == pytest.approx(orig - holes0, rel=2e-3)
+    for p in pieces0:
+        assert _clean(p.triangles) == (0, 0)
+
+    # Turned 45° cut across X, with pins.
+    plan45 = api.split({}, joint="pins", purpose="placed", plane={"axis": "x", "at": 0.0, "angle": 45})
+    assert plan45["axis"] == 0 and plan45["angle"] == 45.0
+    assert plan45["normal"] == pytest.approx([np.cos(np.radians(45)), np.sin(np.radians(45)), 0.0], abs=1e-5)
+    assert plan45["pin"]["count"] == 2 and "45°" in plan45["explanation"]
+    pieces45 = _pieces(part, plan45)
+    assert len(pieces45) == 2
+    holes45 = 2 * plan45["pin"]["count"] * np.pi * (plan45["pin"]["hole_mm"] / 2) ** 2 * 6
+    assert sum(abs(p.volume()) for p in pieces45) == pytest.approx(orig - holes45, rel=3e-3)
+    for p in pieces45:
+        assert _clean(p.triangles) == (0, 0)
+
+    # Turned 45° cut across X with a dovetail on the same sample.
+    dt45 = api.split({}, joint="dovetail", purpose="placed", plane={"axis": 0, "at": 0.0, "angle": 45})
+    assert dt45["joint"] == "dovetail" and dt45["pin"]["count"] == 0 and "dovetail" in dt45["explanation"]
+    pieces_dt = _pieces(part, dt45)
+    lost = orig - sum(abs(p.volume()) for p in pieces_dt)
+    assert 0 < lost < 0.01 * orig
+    for p in pieces_dt:
+        assert _clean(p.triangles) == (0, 0)
+
+    # 45° cuts across Y and Z on hole_block (midpoint passes directly through rotated cube corners).
+    hb_raw = (samples / "hole_block.stl").read_bytes()
+    hb = load_stl(hb_raw)
+    hb_orig = abs(hb.volume())
+    api.load(hb_raw, "hole_block.stl")
+    for ax in (1, 2):
+        pl = api.split({}, joint="pins", purpose="placed", plane={"axis": ax, "angle": 45})
+        assert pl["pin"]["count"] == 2
+        ps = _pieces(hb, pl)
+        h_vol = 2 * pl["pin"]["count"] * np.pi * (pl["pin"]["hole_mm"] / 2) ** 2 * 6
+        assert sum(abs(p.volume()) for p in ps) == pytest.approx(hb_orig - h_vol, rel=3e-3)
+        for p in ps:
+            assert _clean(p.triangles) == (0, 0)
+
+    # Invalid placed planes fail cleanly.
+    with pytest.raises(ValueError, match="misses the part"):
+        api.split({}, purpose="placed", plane={"axis": 0, "at": 500.0})
+    with pytest.raises(ValueError, match="plane"):
+        api.split({}, purpose="placed")
+    with pytest.raises(ValueError, match="axis"):
+        api.split({}, purpose="placed", plane={"axis": 5, "at": 0.0})
+    with pytest.raises(ValueError, match="angle"):
+        api.split({}, purpose="placed", plane={"axis": 0, "at": 0.0, "angle": 90})
