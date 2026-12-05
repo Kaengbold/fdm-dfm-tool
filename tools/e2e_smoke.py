@@ -1649,7 +1649,8 @@ def _tools_step(page) -> list[str]:
 
 def check_new_ui_workshop_more(browser, site: str) -> str:
     """The Tools mode's second round of hand tools (T-666 …), each on a sample opened as STEP, applied and written back
-    into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667), a teardrop and a flat roof on the hole block (T-668), gussets in the L-bracket's corner (T-669)."""
+    into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667), a teardrop and a flat roof on the hole block (T-668), gussets in the L-bracket's corner (T-669),
+    mouse ears on its base (T-670)."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1694,6 +1695,22 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"{title} +{added:.0f} mm³, exact in the STEP")
+        # Mouse ears (T-670): one at a clicked corner of the L-bracket's base, then at every sharp corner (the first
+        # one's corner again: the plastic counts once), one layer on the bed.
+        title = _tools_place(page, "ears", [29.5, 14.5, 0.2])
+        assert title == "Mouse ear at this corner", title
+        page.locator("[data-tool=ears]").click()
+        page.get_by_role("radio", name="All sharp corners").click()
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        every = page.locator("[data-role=hand-preview] b").inner_text()
+        assert every == "Mouse ears at 4 corners", every
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        added = _tools_apply(page)
+        assert abs(added - 47.05) < 2, added
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"mouse ears at 4 corners +{added:.1f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:
