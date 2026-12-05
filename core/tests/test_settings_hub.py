@@ -86,7 +86,7 @@ def test_tabs_keyboard_layout_and_no_raw_controls(page):
     assert 215 <= nav_box["width"] <= 225, nav_box
     assert body_box["width"] <= 885, body_box
 
-    tabs = ["printers", "profiles", "materials", "calibration", "active"]
+    tabs = ["printers", "profiles", "materials", "calibration", "active", "optimizing"]
     first_tab = page.locator("#settings-tab-printers")
     first_tab.focus()
     assert first_tab.get_attribute("aria-selected") == "true"
@@ -103,11 +103,11 @@ def test_tabs_keyboard_layout_and_no_raw_controls(page):
     page.keyboard.press("ArrowDown")
     assert page.locator("#settings-tab-printers").get_attribute("aria-selected") == "true"
     page.keyboard.press("ArrowUp")
-    assert page.locator("#settings-tab-active").get_attribute("aria-selected") == "true"
+    assert page.locator("#settings-tab-optimizing").get_attribute("aria-selected") == "true"
     page.keyboard.press("Home")
     assert page.locator("#settings-tab-printers").get_attribute("aria-selected") == "true"
     page.keyboard.press("End")
-    assert page.locator("#settings-tab-active").get_attribute("aria-selected") == "true"
+    assert page.locator("#settings-tab-optimizing").get_attribute("aria-selected") == "true"
 
 
 def test_printers_nozzles_helper_and_orca(page):
@@ -319,3 +319,42 @@ def test_back_to_part_preserves_work(page):
     assert state["part"]["name"] == "bracket.stl"
     assert len(state["holds"]) == 1 and state["loads"][0]["kg"] == 3
     assert page.locator(".app-header .part-pill").inner_text().startswith("bracket.stl")
+
+
+BUILTIN = {"balanced": {"time": 1, "plastic": 1, "support": 0.3, "orientation": 0.25, "strength": 0.1, "warp": 1, "price": 0.4},
+           "fast": {"time": 1, "plastic": 0.05, "support": 0, "orientation": 0.2, "strength": 0, "warp": 1, "price": 0.15}}
+
+
+def _fake_defaults(page):
+    """These tests run without the engine: answer search_defaults with the built-in weights."""
+    page.evaluate("""(w) => { const e = fdmUI.services.engine; const call = e.call.bind(e);
+      e.call = async (m, a) => (m === 'search_defaults' ? { weights: w[a.goal] ?? w.balanced } : call(m, a)); }""", BUILTIN)
+
+
+def test_optimizing_weights_are_saved_and_used(page):
+    """T-660: a goal's weights changed in Settings are kept in this browser and sent with later runs; Back to the
+    built-in values clears them."""
+    _fake_defaults(page)
+    _open_settings(page)
+    page.locator("#settings-tab-optimizing").click()
+    box = page.locator("[data-role=weights]")
+    box.wait_for(timeout=10_000)
+    _assert_no_raw_controls(page, "optimizing")
+    field = box.get_by_label("Print time")
+    assert field.input_value() == "1"
+    field.fill("2.5")
+    assert page.evaluate("() => fdmUI.store.get().weights") == {"balanced": {"time": 2.5}}
+    page.get_by_role("radio", name="Fast").click()
+    box.get_by_label("Plastic used").fill("0.5")
+    args = page.evaluate("async () => (await import('./steps/args.js')).optimizeArgs({ ...fdmUI.store.get(), goal: 'fast' }).weights")
+    assert args == {"plastic": 0.5}
+    page.reload()
+    page.wait_for_selector("body[data-ready]")
+    assert page.evaluate("() => fdmUI.store.get().weights") == {"balanced": {"time": 2.5}, "fast": {"plastic": 0.5}}
+    _fake_defaults(page)
+    _open_settings(page)
+    page.locator("#settings-tab-optimizing").click()
+    page.locator("[data-role=weights]").wait_for(timeout=10_000)
+    assert "Changed (built-in 1)" in page.locator("[data-role=weights]").inner_text()
+    page.get_by_role("button", name="Back to the built-in values for Balanced").click()
+    assert page.evaluate("() => fdmUI.store.get().weights") == {"fast": {"plastic": 0.5}}
