@@ -1666,7 +1666,7 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
     """The Tools mode's second round of hand tools (T-666 …), each on a sample opened as STEP, applied and written back
     into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667), a teardrop and a flat roof on the hole block (T-668), gussets in the L-bracket's corner (T-669),
     mouse ears on its base (T-670), counterbore bridge steps and cover on the counterbore block (T-671),
-    and magnet pockets (open, closed with pause layer, side slot) on the L-bracket (T-672)."""
+    magnet pockets (open, closed with pause layer, side slot) on the L-bracket (T-672), and Split on an edited bar (T-674)."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1763,6 +1763,47 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"counterbore steps + cover +{added:.1f} mm³, exact in the STEP")
+        # Split in Tools mode (T-674): apply a bolt hole on a 300 mm bar, then split the edited part and download pieces.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", files=[{"name": "long_bar.stl", "mimeType": "model/stl", "buffer": _bar_stl(300, 30, 20)}])
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'long_bar.stl' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        _tools_place(page, "hole", [50, 15, 20], lambda: (
+            page.get_by_role("radio", name="Bolt").click(),
+            page.get_by_role("radio", name="M5").click(),
+        ))
+        removed = -_tools_apply(page)
+        assert 400 < removed < 650, removed
+        edited_vol = page.evaluate("() => fdmUI.store.get().part.volume")
+        page.locator("[data-tool=split]").click()
+        page.wait_for_selector("[data-role=hand-split]")
+        page.get_by_role("button", name="Find the cut").click()
+        page.wait_for_selector(".tools-list li", timeout=180_000)
+        assert page.locator(".tools-list li").count() == 2
+        assert page.evaluate("() => fdmUI.services.stage.field != null"), "split pieces not shown"
+        dls = []
+        on_dl = lambda d: dls.append(d)
+        page.on("download", on_dl)
+        try:
+            with page.expect_download(timeout=120_000):
+                page.get_by_role("button", name="Download the").click()
+            for _ in range(40):
+                if len(dls) >= 3:
+                    break
+                page.wait_for_timeout(100)
+        finally:
+            page.remove_listener("download", on_dl)
+        by_name = {d.suggested_filename: open(d.path(), "rb").read() for d in dls}
+        assert {"long_bar_dfm_piece_1.stl", "long_bar_dfm_piece_2.stl", "long_bar_dfm_pin.stl"} <= set(by_name), list(by_name)
+        pieces_vol = _stl_volume(by_name["long_bar_dfm_piece_1.stl"]) + _stl_volume(by_name["long_bar_dfm_piece_2.stl"])
+        assert 250 < edited_vol - pieces_vol < 450, (edited_vol, pieces_vol)
+        assert pieces_vol < 180_000 - 700, pieces_vol
+        assert _stl_volume(by_name["long_bar_dfm_pin.stl"]) > 100
+        page.get_by_role("button", name="All tools").click()
+        assert page.evaluate("() => fdmUI.services.stage.field == null"), "split view not cleared"
+        done.append(f"split in Tools: 2 pieces + pin ({pieces_vol:.0f} mm³, reflects M5 hole)")
         assert not errors, errors
         return "; ".join(done)
     finally:
@@ -1856,15 +1897,27 @@ def check_new_ui_lighter_tuned(browser, site: str) -> str:
 
 
 def _bar_stl(x: float, y: float, z: float) -> bytes:
-    """A plain box as binary STL (for a part too big for the bed)."""
+    """A plain box as binary STL (outward-wound, for a part too big for the bed)."""
     import struct
 
     v = [(a * x, b * y, c * z) for a in (0, 1) for b in (0, 1) for c in (0, 1)]
-    faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4), (2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+    faces = [(0, 3, 2), (0, 1, 3), (4, 7, 5), (4, 6, 7), (0, 5, 1), (0, 4, 5), (2, 7, 6), (2, 3, 7), (0, 6, 4), (0, 2, 6), (1, 7, 3), (1, 5, 7)]
     out = bytearray(80) + struct.pack("<I", len(faces))
     for f in faces:
         out += struct.pack("<3f", 0, 0, 0) + b"".join(struct.pack("<3f", *v[i]) for i in f) + b"\0\0"
     return bytes(out)
+
+
+def _stl_volume(raw: bytes) -> float:
+    """Volume (mm³) of a binary STL."""
+    import struct
+
+    n = struct.unpack_from("<I", raw, 80)[0]
+    vol = 0.0
+    for i in range(n):
+        ax, ay, az, bx, by, bz, cx, cy, cz = struct.unpack_from("<9f", raw, 96 + i * 50)
+        vol += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+    return abs(vol) / 6.0
 
 
 def check_new_ui_tools(browser, site: str) -> str:

@@ -8,17 +8,19 @@ import { Button } from "../../ui/button.js";
 import { SegmentedControl } from "../../ui/choice.js";
 import { t } from "../../i18n.js";
 import { simProfile } from "../simulate.js";
+import { toolsProfile } from "../args.js";
 import { baseName, busyLine, f32, run } from "./common.js";
 
 const ui = { purpose: "fit", joint: "pins", busy: null, error: null };
 let plan = null; // {key, plan, soups}
 
-const keyOf = (store) => JSON.stringify([store.deps("model", "option"), ui.purpose, ui.joint]);
+const profileOf = (s) => (s.option ? simProfile(s, s.option) : toolsProfile(s));
+const keyOf = (store) => JSON.stringify([store.deps("model", "option", "profile"), profileOf(store.get()), ui.purpose, ui.joint]);
 
 async function cut(store, services) {
   const s = store.get();
   const key = keyOf(store);
-  const p = await services.engine.call("split", { profile: simProfile(s, s.option), joint: ui.joint, purpose: ui.purpose });
+  const p = await services.engine.call("split", { profile: profileOf(s), joint: ui.joint, purpose: ui.purpose });
   const { applyEdits } = await import("../../geometry.js");
   const whole = services.stage.partTriangles();
   const soups = [];
@@ -76,3 +78,12 @@ export function render({ body, store, services }) {
   body.append(h("p", { class: "ui-hint" }, t("tools.slicerToo")));
   show(store, services);
 }
+
+/** Tools-mode wrapper (T-674): reuses the same UI and state on the current part (with changes applied so far). */
+export const splitTool = {
+  id: "split",
+  state: ui,
+  preview: () => null,
+  reset(services) { ui.error = null; plan = null; if (services) hide(services); },
+  render,
+};

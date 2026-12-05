@@ -294,6 +294,8 @@ export default {
   "hand.bridge.pick": "Click inside the stepped hole.",
   "workshop.tool.magnet": "Magnet pocket",
   "workshop.tool.magnet.line": "Click a face: an open pocket, a hidden pocket for a pause, or a snap-in slot from the side.",
+  "workshop.tool.split": "Split the part",
+  "workshop.tool.split.line": "Cut it into pieces that fit the bed or need less support, joined with pins or a dovetail.",
   "hand.magnet.how": "Enter your magnet's size, pick how it goes in, then click a flat face. Press-fit clearance (+0.2 mm width, +0.1 mm height) is added for you.",
   "hand.magnet.kind": "How it goes in",
   "hand.magnet.open": "Open",
