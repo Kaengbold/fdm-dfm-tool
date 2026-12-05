@@ -144,30 +144,57 @@ def printed_from(dep: dict, model: Model, inside: np.ndarray) -> Printed:
 
     Walls and solid layers count with their plastic share of the room in the cube (a surface cube is
     only partly part); sparse infill like the simple level (fraction^1.5), its density smoothed over
-    3×3×3 cubes because an infill cell is larger than a cube (a cube either has a line in it or not)."""
+    the available non-dense cavity space (at least ~4 mm wide so sparse infill cells don't leave
+    fake pinholes and adjacent solid walls don't dilute the cavity density).
+    Side-by-side line alignment only applies to dense welded plastic (walls and solid layers, not
+    sparse cellular infill); solid-layer tensors are smoothed over 3×3×3 cubes so alternating ±45°
+    top/bottom skins aren't split across voxel boundaries into single-layer unidirectional cubes."""
     inside = inside[tuple(model.elems.T)]
-    room = np.maximum(inside, 0.05) * model.grid.h**3
+    h = model.grid.h
+    shape = model.grid.solid.shape
+    room = np.maximum(inside, 0.05) * h**3
     dense = np.clip(dep["volume"][:, :2].sum(axis=1) / room, 0.0, 1.0)
-    sparse = _smooth(model.elems, model.grid.solid.shape, dep["volume"][:, 2] / room, inside)
-    rest = np.maximum(1 - dense, 1e-9)
-    scale = (dense + rest * np.clip(sparse / rest, 0.0, 1.0) ** INFILL_EXPONENT) * _fill(model)  # of the room, then of the cube
-    t = voigt_tensor(dep["tensor"])
+    rest = np.maximum(1.0 - dense, 0.0)
+    k_sparse = min(max(3, int(round(4.0 / h)) | 1), 7)
+    infill = np.clip(_smooth_ratio(model.elems, shape, dep["volume"][:, 2], rest * room, size=k_sparse), 0.0, 1.0)
+    eff = dense + rest * infill**INFILL_EXPONENT
+    scale = eff * _fill(model)  # of the room, then of the cube
+    if "wall_tensor" in dep and "solid_tensor" in dep:
+        solid_t = _smooth_tensor(model.elems, shape, dep["solid_tensor"], dep["volume"][:, 1])
+        t = voigt_tensor(dep["wall_tensor"] + solid_t)
+    else:
+        t = voigt_tensor(dep["tensor"])
     w, v = np.linalg.eigh(t)  # ascending; lines are horizontal, so the smallest is ~0 (the build direction)
     lines = v[:, :, 2]
-    aligned = np.where(w[:, 2] > 0, (w[:, 2] - w[:, 1]) / np.maximum(w[:, 2] + w[:, 1], 1e-12), 0.0)
-    return Printed(scale=np.maximum(scale, MIN_SCALE), fill=np.clip(dense + sparse, 0, 1), lines=lines,
+    dense_share = np.where(eff > 1e-12, dense / np.maximum(eff, 1e-12), 0.0)
+    aligned = dense_share * np.where(w[:, 2] > 0, (w[:, 2] - w[:, 1]) / np.maximum(w[:, 2] + w[:, 1], 1e-12), 0.0)
+    return Printed(scale=np.maximum(scale, MIN_SCALE), fill=np.clip(dense + rest * infill, 0, 1), lines=lines,
                    aligned=aligned, first_s=dep["first_s"])
 
 
-def _smooth(elems: np.ndarray, shape, values: np.ndarray, weight: np.ndarray) -> np.ndarray:
-    """Average over each cube and its neighbours (3×3×3), weighted by how much of each is part."""
+def _smooth_ratio(elems: np.ndarray, shape, num_vals: np.ndarray, den_vals: np.ndarray, size: int = 3) -> np.ndarray:
+    """Ratio of two voxel sums averaged over a ``size``³ box (e.g. sparse plastic / available cavity)."""
     from scipy.ndimage import uniform_filter
 
     num, den = np.zeros(shape), np.zeros(shape)
-    num[tuple(elems.T)] = values * weight
-    den[tuple(elems.T)] = weight
-    num, den = uniform_filter(num, 3, mode="constant"), uniform_filter(den, 3, mode="constant")
+    num[tuple(elems.T)] = num_vals
+    den[tuple(elems.T)] = den_vals
+    num, den = uniform_filter(num, size, mode="constant"), uniform_filter(den, size, mode="constant")
     return num[tuple(elems.T)] / np.maximum(den[tuple(elems.T)], 1e-12)
+
+
+def _smooth_tensor(elems: np.ndarray, shape, tensor: np.ndarray, volume: np.ndarray, size: int = 3) -> np.ndarray:
+    """Smooth a 6-component line-direction tensor over a ``size``³ box, scaled back to each cube's own ``volume``."""
+    from scipy.ndimage import uniform_filter
+
+    out = np.zeros_like(tensor)
+    idx = tuple(elems.T)
+    for k in range(6):
+        buf = np.zeros(shape)
+        buf[idx] = tensor[:, k]
+        out[:, k] = uniform_filter(buf, size, mode="constant")[idx]
+    trace = out[:, 0] + out[:, 1] + out[:, 2]
+    return np.where(trace[:, None] > 1e-12, out * (volume / np.maximum(trace, 1e-12))[:, None], 0.0)
 
 
 @dataclass
@@ -482,19 +509,26 @@ def material_for(profile: Profile) -> Material:
 
 
 def safety_range(case_fi, profile: Profile, safety: float, *, layer_scale: float = 1.0,
-                 material_scale: float = 1.0) -> list[float] | None:
+                 material_scale: float = 1.0, toolpath: bool = True) -> list[float] | None:
     """Recheck every load's failure limits, not its stresses: Z strength changes layer failure but
-    not stiffness. Layer bonds vary with cooling and printing, even for the same plastic."""
+    not stiffness, and on quick runs the voxel shell model differs from real sliced toolpaths within
+    ``quick_vs_gcode_range`` (measured in research/quick_vs_gcode_strength.md; buckling stays unscaled
+    so it still caps the upper bound)."""
     if not np.isfinite(safety):
         return None
     z_strength = profile.z_strength_factor
-    factors = load_data("thresholds")["strength_uncertainty"]["z_strength_factor_range"]
+    unc = load_data("thresholds")["strength_uncertainty"]
     values = [safety]
-    for factor in factors:
+    for factor in unc["z_strength_factor_range"]:
         layer = layer_scale / min(factor, 1 / z_strength)
         worst = max(failure_index(fi, layer, material_scale, 1.0) for fi in case_fi)
         if worst > 0:
             values.append(float(1 / worst))
+    if toolpath:
+        for factor in unc.get("quick_vs_gcode_range", ()):
+            worst = max(failure_index(fi, layer_scale / factor, material_scale / factor, 1.0) for fi in case_fi)
+            if worst > 0:
+                values.append(float(1 / worst))
     return [min(values), max(values)]
 
 

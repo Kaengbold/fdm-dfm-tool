@@ -419,6 +419,11 @@ grip_fins:
 strength_uncertainty:
   # Rough sensitivity trial; see process effects in research/sourced_B_strength.yaml.
   z_strength_factor_range: [0.8, 1.2]
+  # Quick voxel-shell model vs real OrcaSlicer G-code (research/quick_vs_gcode_strength.md, T-656).
+  # Across 9 sample/corpus parts in PLA and PETG at 2–4 walls, real toolpaths ran from −29 %
+  # (sharp thin corner on cable_clip at 4 walls) to +51 % (l_bracket at 2 walls), median +6 %;
+  # the low end covers the worst measured optimism and the high end stays cautious (+20 %).
+  quick_vs_gcode_range: [0.7, 1.2]
 
 shrinkage:
   # Parts shrink as they cool (linear %, per material in presets.yaml). Report when the longest

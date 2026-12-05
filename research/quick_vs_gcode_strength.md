@@ -1,0 +1,166 @@
+# Quick strength level vs the real toolpaths (T-656)
+
+Measured 2026-12-04 (Claude). Question from a user: "how confident are we that the numbers based on the number of walls
+are correct: do we simulate true wall placement, top layers and infill as the slicer would, or an approximation?"
+
+## What each level does
+
+- **Quick level** (`strength.solid_fraction`, `element_scale`): voxels; walls are `walls × line width` deep from the
+  side surfaces, top / bottom layers `layers × layer height` deep from surfaces facing up / down, sparse infill inside
+  as a homogeneous material scaled by `infill^1.5` (Gibson–Ashby). Within a layer the plastic is the same in every
+  direction. No seams, no gaps between walls and infill, no line directions.
+- **Detailed level** (`gcode.py` → `strength.printed_from`): the sliced G-code's real plastic per cube, which way its
+  lines run and when they were printed. It adds a third way to break: neighbouring lines in a layer pulling apart
+  sideways ("lines").
+
+## Measurement (round 1, before the fix below)
+
+`api.strength` both ways on parts sliced by the installed OrcaSlicer (Bambu Lab P1S, PLA, 0.4 mm, 15 % infill, 4 top /
+3 bottom layers, recommended orientation), `heat=False` so only the shell model differs. "Without lines" leaves out
+the detailed level's extra failure mode (as `test_gcode.test_detailed_strength_close_to_simple_for_the_same_print`).
+
+| Part | Walls | Quick ×SF | Detailed ×SF | Detailed without lines | Gap, all | Gap without lines | Detailed decides by |
+|---|---|---|---|---|---|---|---|
+| Bar 60×12×8, cantilever 5 kg | 2 | 1.03 | 0.69 | 0.85 | −33 % | −18 % | lines |
+| | 3 | 1.12 | 0.83 | 0.85 | −26 % | −24 % | lines |
+| | 4 | 1.21 | 0.79 | 0.93 | −35 % | −23 % | lines |
+| Hook sample (loaded_hook.json) | 2 | 7.88 | 2.91 | 6.09 | −63 % | −23 % | lines |
+| | 3 | 10.62 | 8.65 | 9.04 | −19 % | −15 % | lines |
+| | 4 | 14.60 | 14.07 | 14.07 | −4 % | −4 % | material |
+| L-bracket sample, 10 kg on the shelf | 2 | 0.89 | 0.66 | 1.30 | −26 % | +46 % | lines |
+| | 3 | 0.95 | 0.43 | 0.99 | −55 % | +4 % | lines |
+| | 4 | 1.68 | 1.50 | 1.50 | −11 % | −11 % | material |
+
+(`missed_pct`, plastic in the G-code outside the model: 0 % for bar and hook, ~4 % for the bracket.)
+
+## What it means
+
+- The quick level is **optimistic**: in 9 of 9 cases the real toolpaths give a lower safety factor, by 4–63 %.
+- Most of the gap is the "lines" failure mode, which the quick level doesn't have at all. It matters most with few
+  walls, where the stress runs across the infill / wall lines.
+- Without it the shell model itself is within about −25 % … +5 % on bar and hook; the bracket at 2 walls is +46 %
+  (detailed stronger), so it is not a single factor.
+- The L-bracket's detailed result at 3 walls (0.43) is lower than at 2 walls (0.66): worth a look at the "lines"
+  criterion's sensitivity before it is used to correct the quick level.
+
+## Left to do after round 1 (done in round 2 below)
+
+1. Give the quick level an estimate of the "lines" mode (or a knock-down calibrated on a larger set) so a recipe the
+   optimizer recommends doesn't fall below its target on the real G-code.
+2. Until then, the quick result's range (`safety_range`) should include this gap; the page could say "the real print
+   may be up to ~1/3 weaker; check with the detailed level (Simulation, sliced G-code)".
+3. More parts (the corpus) and other materials, then a test that keeps the gap inside an agreed band.
+
+Script (round 1): a scratch script, now `tools/quick_vs_gcode.py`; slicing with `mcp_server._slice(..., keep_gcode=True)`,
+then `api.load_gcode` and `api.strength(..., detailed=True, heat=False)` against `api.strength(..., walls=w,
+infill=0.15, top=4, bottom=3, heat=False)`.
+
+## Round 2 (2026-12-05): the L-bracket anomaly, a fix, more parts and PETG
+
+### Why 3 walls came out weaker than 2 on the L-bracket
+
+The "lines" failure (neighbouring lines in a layer pulled apart) read a direction from every cube's lines. Three
+artefacts of the detailed level's cube grid made it far too sensitive:
+
+1. Each line was sampled only on its centreline, so on fine grids (h ≲ 0.5 mm) a cube between two wall lines got
+   no plastic, and an outer cube only a sliver: fake gaps and fake one-direction cubes.
+2. Sparse infill counted towards "lines all one way" like solid plastic, although infill is a cellular lattice
+   whose strength the infill model already covers.
+3. Top / bottom skins alternate ±45° from layer to layer, but a cube holds one or two layers, so many cubes saw a
+   single direction and were judged as weak across it.
+
+Most likely the third wall moved the wall / infill boundary into cubes where these effects stacked up, so the
+bracket "lost" strength; with all three fixed the order is right again. Fixes in `gcode.deposit` and `strength.printed_from`: lines are spread across their real
+bead width (three offsets of the width worked out from volume / length / layer height), only walls and solid
+layers count for line alignment (weighted by their share of the cube's plastic), solid-layer directions are
+averaged over 3 × 3 × 3 cubes, and the sparse-infill density is averaged over the cavity room (about 4 mm), not
+the whole cube. `test_lines_pulled_apart_sideways_are_weak` (a solid plate with all lines one way) still fails by
+"lines", as it should. After the fix the bracket goes 1.44 → 1.59 → 2.42 for 2 / 3 / 4 walls.
+
+### Measurement
+
+`python tools/quick_vs_gcode.py` (54 cases: 9 parts × PLA / PETG × 2 / 3 / 4 walls; Bambu Lab P1S, 0.4 mm, 15 %
+infill, 4 top / 3 bottom, `heat=False`). Gap = detailed / quick − 1.
+
+| Part | Material | Walls | Shell (Q / D) | Quick ×SF | Detailed ×SF | Detailed without lines | Gap, all | Gap without lines | Detailed decides by |
+|---|---|---:|---|---:|---:|---:|---:|---:|---|
+| Bar 60×12×8, cantilever 5 kg | PLA | 2 | 40% / 38% | 0.84 | 0.86 | 0.86 | +3 % | +3 % | material |
+|  |  | 3 | 46% / 43% | 0.92 | 0.92 | 0.92 | +0 % | +0 % | material |
+|  |  | 4 | 52% / 47% | 1.02 | 1.01 | 1.01 | -2 % | -2 % | material |
+| Bar 60×12×8, cantilever 5 kg | PETG | 2 | 40% / 38% | 0.75 | 0.77 | 0.77 | +2 % | +2 % | material |
+|  |  | 3 | 46% / 43% | 0.82 | 0.83 | 0.83 | +0 % | +0 % | material |
+|  |  | 4 | 52% / 47% | 0.92 | 0.91 | 0.91 | -2 % | -2 % | material |
+| Hook sample (loaded_hook.json) | PLA | 2 | 52% / 46% | 7.88 | 8.56 | 8.56 | +9 % | +9 % | material |
+|  |  | 3 | 69% / 58% | 10.62 | 11.12 | 11.12 | +5 % | +5 % | material |
+|  |  | 4 | 85% / 71% | 14.60 | 14.00 | 14.00 | -4 % | -4 % | material |
+| Hook sample (loaded_hook.json) | PETG | 2 | 52% / 46% | 7.09 | 7.71 | 7.71 | +9 % | +9 % | material |
+|  |  | 3 | 69% / 58% | 9.56 | 10.01 | 10.01 | +5 % | +5 % | material |
+|  |  | 4 | 85% / 71% | 13.14 | 12.60 | 12.60 | -4 % | -4 % | material |
+| L-bracket sample, 10 kg on shelf | PLA | 2 | 50% / 40% | 0.95 | 1.44 | 1.44 | +51 % | +51 % | material |
+|  |  | 3 | 64% / 53% | 1.11 | 1.59 | 1.59 | +43 % | +43 % | material |
+|  |  | 4 | 79% / 65% | 2.57 | 2.42 | 2.42 | -6 % | -6 % | material |
+| L-bracket sample, 10 kg on shelf | PETG | 2 | 50% / 40% | 0.89 | 1.33 | 1.33 | +50 % | +50 % | material |
+|  |  | 3 | 64% / 53% | 1.00 | 1.43 | 1.43 | +43 % | +43 % | material |
+|  |  | 4 | 79% / 65% | 2.32 | 2.17 | 2.17 | -6 % | -6 % | material |
+| L-bracket flat, 10 kg pull on Ø6 hole | PLA | 2 | 47% / 42% | 11.30 | 11.97 | 11.97 | +6 % | +6 % | material |
+|  |  | 3 | 54% / 48% | 10.67 | 11.51 | 11.51 | +8 % | +8 % | material |
+|  |  | 4 | 61% / 55% | 11.53 | 12.06 | 12.06 | +5 % | +5 % | material |
+| L-bracket flat, 10 kg pull on Ø6 hole | PETG | 2 | 47% / 42% | 10.17 | 10.78 | 10.78 | +6 % | +6 % | material |
+|  |  | 3 | 54% / 48% | 9.60 | 10.36 | 10.36 | +8 % | +8 % | material |
+|  |  | 4 | 61% / 55% | 10.38 | 10.86 | 10.86 | +5 % | +5 % | material |
+| Shelf bracket (corpus), 10 kg on shelf | PLA | 2 | 50% / 44% | 1.45 | 1.36 | 1.36 | -6 % | -6 % | material |
+|  |  | 3 | 63% / 55% | 1.70 | 1.61 | 1.61 | -5 % | -5 % | material |
+|  |  | 4 | 76% / 65% | 1.54 | 1.74 | 1.74 | +13 % | +13 % | material |
+| Shelf bracket (corpus), 10 kg on shelf | PETG | 2 | 50% / 44% | 1.33 | 1.24 | 1.24 | -6 % | -6 % | material |
+|  |  | 3 | 63% / 55% | 1.53 | 1.45 | 1.45 | -5 % | -5 % | material |
+|  |  | 4 | 76% / 65% | 1.38 | 1.56 | 1.56 | +13 % | +13 % | material |
+| Pegboard hook (corpus), 2 kg on tip | PLA | 2 | 48% / 48% | 1.96 | 2.28 | 2.28 | +16 % | +16 % | material |
+|  |  | 3 | 60% / 56% | 2.32 | 2.59 | 2.59 | +12 % | +12 % | material |
+|  |  | 4 | 70% / 64% | 2.32 | 2.90 | 2.90 | +25 % | +25 % | material |
+| Pegboard hook (corpus), 2 kg on tip | PETG | 2 | 48% / 48% | 1.77 | 2.05 | 2.05 | +16 % | +16 % | material |
+|  |  | 3 | 60% / 56% | 2.09 | 2.33 | 2.33 | +12 % | +12 % | material |
+|  |  | 4 | 70% / 64% | 2.09 | 2.61 | 2.61 | +25 % | +25 % | material |
+| Drawer handle (corpus), 10 kg pull | PLA | 2 | 31% / 31% | 6.84 | 7.18 | 7.18 | +5 % | +5 % | material |
+|  |  | 3 | 39% / 37% | 6.45 | 7.30 | 7.30 | +13 % | +13 % | material |
+|  |  | 4 | 47% / 44% | 7.36 | 7.63 | 7.63 | +4 % | +4 % | material |
+| Drawer handle (corpus), 10 kg pull | PETG | 2 | 31% / 31% | 6.16 | 6.46 | 6.46 | +5 % | +5 % | material |
+|  |  | 3 | 39% / 37% | 5.80 | 6.57 | 6.57 | +13 % | +13 % | material |
+|  |  | 4 | 47% / 44% | 6.62 | 6.87 | 6.87 | +4 % | +4 % | material |
+| Cable clip sample, 1 kg opening arm | PLA | 2 | 68% / 58% | 2.18 | 2.33 | 2.33 | +7 % | +7 % | material |
+|  |  | 3 | 83% / 76% | 3.33 | 2.75 | 2.75 | -17 % | -17 % | material |
+|  |  | 4 | 88% / 80% | 4.11 | 2.92 | 2.92 | -29 % | -29 % | material |
+| Cable clip sample, 1 kg opening arm | PETG | 2 | 68% / 58% | 1.96 | 2.10 | 2.10 | +7 % | +7 % | material |
+|  |  | 3 | 83% / 76% | 3.00 | 2.48 | 2.48 | -17 % | -17 % | material |
+|  |  | 4 | 88% / 80% | 3.70 | 2.63 | 2.63 | -29 % | -29 % | material |
+| Tall pin (corpus), 0.5 kg sideways | PLA | 2 | 60% / 50% | 0.62 | 0.88 | 0.88 | +42 % | +42 % | layers |
+|  |  | 3 | 75% / 64% | 0.68 | 0.88 | 0.88 | +28 % | +28 % | layers |
+|  |  | 4 | 88% / 76% | 0.83 | 0.94 | 0.94 | +13 % | +13 % | layers |
+| Tall pin (corpus), 0.5 kg sideways | PETG | 2 | 60% / 50% | 0.68 | 0.95 | 0.95 | +40 % | +40 % | layers |
+|  |  | 3 | 75% / 64% | 0.74 | 0.95 | 0.95 | +27 % | +27 % | layers |
+|  |  | 4 | 88% / 76% | 0.90 | 1.01 | 1.01 | +12 % | +12 % | layers |
+
+**Summary (54 cases):** gap −29 % … +51 %, median +6 % (10th percentile −6 %, 90th +37 %). PLA and PETG give the
+same gaps (same toolpaths, the material scales both levels alike). With the fix, "lines" no longer decides any of
+these parts. The quick level's own shell model is what's left: it is pessimistic on thick parts where the
+detailed level finds more plastic (L-bracket at 2–3 walls, tall pin) and optimistic on thin parts that are nearly
+all wall (cable clip at 3–4 walls, −17 / −29 %, where the voxel shell counts the wall share higher than the real
+G-code: 88 % vs 80 %).
+
+### What the app does with it
+
+- `thresholds.yaml` `strength_uncertainty.quick_vs_gcode_range: [0.7, 1.2]`: the quick result's range
+  (`strength.safety_range`, used by `api.strength` and the optimizer) now includes the measured gap. 0.7 covers
+  the worst measured case (−29 %); the top stays cautious at 1.2 rather than the measured +51 %. The detailed
+  level gets no such range (it reads the real G-code).
+- Where a quick safety range is shown (Options, the problems summary card, Done), the hint says the real print
+  can be up to about 30 % weaker and to check important parts in Simulation.
+- `test_gcode.test_quick_vs_recorded_orcaslicer_gcode_stays_within_band` keeps the gap in band on recorded
+  OrcaSlicer G-code (bar, hook, L-bracket at 2 and 3 walls, `core/tests/gcode/quick_vs_gcode_*.gcode.gz`, 640 KB):
+  detailed ≥ the quick range's low end, within 0.7–1.6 × quick, and the bracket's 3 walls ≥ 2 walls. A PETG
+  variant slices live and skips without OrcaSlicer.
+
+### Still open (not part of T-656)
+
+- The optimizer still picks a recipe by the quick level's nominal safety, so a thin, wall-heavy part (cable clip
+  at 4 walls) can be recommended at a target the real G-code misses by up to ~30 %. Picking by the low end would
+  add plastic to every part; better to fix the quick shell model's wall share for thin parts (new task).

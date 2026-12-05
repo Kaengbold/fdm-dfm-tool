@@ -398,3 +398,25 @@ def test_estimate_runtime_api_and_corpus_accuracy(monkeypatch):
     finally:
         api.set_expert({})
 
+
+
+def test_a_dearer_material_must_earn_its_place():
+    """Same time and plastic, PC at twice PLA's price per kg ranks below PLA for every goal but Strong barely (T-655)."""
+    base = {"minutes": 60, "total_g": 30, "support_g": 0, "safety": 5.0, "target": 3, "ease": 0.1, "warp_risk": "low", "owned": False}
+    pla, pc = {**base, "price_per_kg": 20}, {**base, "price_per_kg": 40}
+    for goal in ("balanced", "fast", "light", "quality", "strong"):
+        assert optimizer.goal_cost(pc, goal, pla) > optimizer.goal_cost(pla, goal, pla), goal
+    assert optimizer.price_premium(pc, "balanced") == pytest.approx(0.4)
+    assert optimizer.price_premium({**base, "price_per_kg": None}, "balanced") == 0.0
+
+
+def test_design_hint_when_only_an_expensive_material_reaches_the_target():
+    """Point to design changes when only a costly material (≥ 1.5 × PLA's price) reaches the target and a cheap one was
+    tried; not when a cheap one reaches it too, nor when design changes are already on (T-655)."""
+    cheap = {"material": "pla", "material_name": "PLA", "price_per_kg": 20, "meets_target": False}
+    dear = {"material": "pc", "material_name": "PC", "price_per_kg": 40, "meets_target": True, "recommended": True}
+    assert optimizer.design_hint([dear], [cheap, dear], True, "slicer") == {"reason": "costly", "material": "PC", "price_per_kg": 40}
+    assert optimizer.design_hint([dear], [{**cheap, "meets_target": True}, dear], True, "slicer") is None
+    assert optimizer.design_hint([dear], [dear], True, "slicer") is None
+    assert optimizer.design_hint([dear], [cheap, dear], True, "both") is None
+    assert optimizer.design_hint([cheap], [cheap], False, "slicer") == {"reason": "infeasible"}
