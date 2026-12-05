@@ -185,6 +185,7 @@ from .strength import (
     optimise_strength,
     optimize,
     estimate_runtime,
+    search_defaults,
     _stressed_for,
     _grams_minutes,
     _zoned_story,
@@ -295,6 +296,8 @@ from .design import (
     split,
     _strength_split,
     set_gap,
+    hand_edge,
+    hand_gaps,
     _warp_points,
     _warp_closing_pair,
     _warp_squeeze_hole,
@@ -378,6 +381,8 @@ METHODS = {
     "round_features": round_features,
     "split": split,
     "set_gap": set_gap,
+    "hand_edge": hand_edge,
+    "hand_gaps": hand_gaps,
     "volume_solid": volume_solid,
     "snap_model": snap_model,
     "material_advice": material_advice,
@@ -413,6 +418,7 @@ METHODS = {
     "compare_nozzles": compare_nozzles,
     "optimize": optimize,
     "estimate_runtime": estimate_runtime,
+    "search_defaults": search_defaults,
     "topology": topology,
 }
 

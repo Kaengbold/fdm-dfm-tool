@@ -62,12 +62,15 @@ export function stateToProject(state, { profile, up, loads, faces, settings, zon
     faces,
     settings,
     excluded_settings: [...new Set(state.exportOff ?? [])],
-    environment: { temp: env.temp ?? "indoors", temp_c: tempC, touches },
+    environment: { temp: env.temp ?? "indoors", temp_c: tempC, touches,
+      ...(env.picks && Object.keys(env.picks).length ? { picks: { ...env.picks } } : {}) },
     details,
     copies: Number.isInteger(state.copies) && state.copies > 1 ? state.copies : undefined,
     pauses: Array.isArray(state.pauses) && state.pauses.length ? state.pauses.map(Number).filter(Number.isFinite) : undefined,
     boxes: Array.isArray(state.boxes) && state.boxes.length ? state.boxes : undefined,
     zones: Array.isArray(zones) && zones.length ? zones : undefined,
+    // A Custom analysis's values (T-659), and whether it is the one in use.
+    custom: state.custom && typeof state.custom === "object" ? { ...state.custom, on: state.depth === "custom" } : undefined,
   };
 }
 
@@ -81,7 +84,10 @@ export function projectToState(p, was = {}) {
     const tempC = p.environment.temp_c ?? p.environment.tempC ?? pr.use_temp_c ?? wasEnv.tempC;
     const tier = p.environment.temp ?? (Object.entries(TEMP_TIERS).find(([, v]) => v === tempC)?.[0] ?? "custom");
     const touches = Array.isArray(p.environment.touches) ? p.environment.touches.filter((x) => TOUCH_IDS.includes(x)) : [];
-    environment = { ...wasEnv, temp: tier, tempC, touches };
+    const raw = p.environment.picks;
+    const picks = raw && typeof raw === "object" ? Object.fromEntries(Object.entries(raw).filter(([, v]) => typeof v === "boolean")) : {};
+    environment = { ...wasEnv, temp: tier, tempC, touches, picks };
+    if (!Object.keys(picks).length) delete environment.picks; // older projects: the suggestion, as before
   } else if (pr.use_temp_c != null) {
     environment = { ...wasEnv, temp: "custom", tempC: pr.use_temp_c, touches: [] };
   }
@@ -113,5 +119,13 @@ export function projectToState(p, was = {}) {
     pauses: Array.isArray(p.pauses) ? p.pauses.map(Number).filter(Number.isFinite) : [],
     boxes,
     showFaces: p.faces?.clean ?? [],
+    ...customFromProject(p.custom),
   };
+}
+
+/** A project's Custom analysis (T-659) as store fields: ``custom`` and, when it was in use, depth "custom". */
+function customFromProject(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const { on, ...custom } = raw;
+  return { custom, ...(on ? { depth: "custom" } : {}) };
 }

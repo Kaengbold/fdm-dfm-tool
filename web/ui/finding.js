@@ -37,7 +37,7 @@ export function FindingRow({ finding, expanded = false, preview = null, onFocus,
     fixes,
     h("div", { class: "ui-find__links" },
       h("button", { type: "button", class: "ui-link", onclick: () => onMore?.(finding) }, t("ui.more")),
-      h("button", { type: "button", class: "ui-link is-quiet", onclick: () => onAccept?.(finding) }, t("ui.acceptIssue"))));
+      onAccept ? h("button", { type: "button", class: "ui-link is-quiet", onclick: () => onAccept(finding) }, t("ui.acceptIssue")) : null));
   const row = h("article", { class: ["ui-find", expanded && "is-open"] }, head, body);
   head.addEventListener("click", () => {
     expanded = !expanded;

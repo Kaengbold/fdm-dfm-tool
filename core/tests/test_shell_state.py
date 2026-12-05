@@ -95,6 +95,27 @@ def test_flow_skips_strength_steps_for_quality_and_no_loads():
     assert out["rail"][:4] == ["done", "done", "current", "skipped"]
 
 
+def test_tools_mode_has_its_own_short_flow():
+    """T-661: the Tools mode is Part, then the Tools step (Tolerances only while open); Optimize never shows it."""
+    out = run_js("""
+      const base = { ...S.initialState(), mode: "tools" };
+      const ids = (st) => F.visibleSteps(st).map((x) => x.id);
+      return {
+        tools: ids(base),
+        open: ids({ ...base, step: "tolerances" }),
+        next: F.nextStep("part", base),
+        back: F.prevStep("tolerances", { ...base, step: "tolerances" }),
+        rail: F.railSteps({ ...base, step: "workshop" }, "workshop").map((r) => r.id),
+        optimize: ids(S.initialState()).includes("workshop"),
+      };
+    """)
+    assert out["tools"] == ["part", "workshop"]
+    assert out["open"] == ["part", "workshop", "tolerances"]
+    assert out["next"] == "workshop" and out["back"] == "workshop"
+    assert out["rail"] == ["part", "workshop", "tolerances"]
+    assert out["optimize"] is False
+
+
 def test_rail_marks_a_done_step_stale():
     out = run_js("""
       const s = S.createStore();

@@ -87,6 +87,29 @@ export function sharedEdges(oc, solid, a, b) {
   return out;
 }
 
+/**
+ * The B-rep edges of ``solid`` through ``points`` (part coordinates, within ``tol`` mm). A round or chamfer placed in
+ * the Tools mode after an earlier change names its edge by place only: the engine's faces are the changed mesh's, not
+ * the STEP's (T-662). A point near two edges (at a corner) decides nothing.
+ */
+export function edgesThrough(oc, solid, points, tol = 0.1) {
+  const edges = [];
+  for (const e of collect(oc, solid, EDGE(oc), (s) => oc.TopoDS.Edge(s))) if (!edges.some((f) => f.IsSame(e))) edges.push(e);
+  const dist = new oc.BRepExtrema_DistShapeShape();
+  const hit = new Set();
+  for (const p of points) {
+    dist.LoadS1(new oc.BRepBuilderAPI_MakeVertex(pnt(oc, p)).Vertex());
+    const near = [];
+    for (const [i, e] of edges.entries()) {
+      dist.LoadS2(e);
+      if (dist.Perform(progress(oc)) && dist.IsDone() && dist.Value() <= tol) near.push(i);
+    }
+    if (near.length === 1) hit.add(near[0]);
+  }
+  dist.delete?.();
+  return [...hit].map((i) => edges[i]);
+}
+
 /** What kind of surface each face is ("plane", "cylinder", "torus", …), with the radius of cylinders. */
 export function surfaces(oc, shape) {
   const names = Object.fromEntries(Object.entries(oc.GeomAbs_SurfaceType).map(([k, v]) => [v, k.replace("GeomAbs_", "").toLowerCase()]));
@@ -173,13 +196,13 @@ export function shapeSolid(oc, s) {
   throw new Error(`unknown shape ${s.kind}`);
 }
 
-/** The B-rep edges an inside-corner intent names, on the solid as read (its face ids are the importer's). */
+/** The B-rep edges an inside-corner intent names, on the solid as read (its face ids are the importer's), or by the
+ * points along it when the faces aren't known. */
 function cornerEdges(oc, solid, intent) {
   const out = { fillet: [], chamfer: [] };
   for (const item of intent.refs?.edges ?? []) {
-    if (!item.faces) throw new Error("this corner has no CAD faces");
-    const edges = sharedEdges(oc, solid, item.faces[0], item.faces[1]);
-    if (!edges.length) throw new Error("these faces share no edge");
+    const edges = item.faces ? sharedEdges(oc, solid, item.faces[0], item.faces[1]) : edgesThrough(oc, solid, item.points ?? []);
+    if (!edges.length) throw new Error(item.faces ? "these faces share no edge" : "this corner has no CAD edge");
     for (const edge of edges) out[item.op === "chamfer" ? "chamfer" : "fillet"].push({ edge, size: item.size });
   }
   return out;
