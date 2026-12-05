@@ -1783,12 +1783,17 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"counterbore steps + cover +{added:.1f} mm³, exact in the STEP")
         # Split in Tools mode (T-674): apply a bolt hole on a 300 mm bar, then split the edited part and download pieces.
+        # Also verify Hollow (T-677) explains plainly that STL parts need a STEP file.
         page.evaluate("() => fdmUI.go('part')")
         page.set_input_files(".drop-wrap input[type=file]", files=[{"name": "long_bar.stl", "mimeType": "model/stl", "buffer": _bar_stl(300, 30, 20)}])
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
                                "&& fdmUI.store.get().part?.name === 'long_bar.stl' && fdmUI.store.get().catalog",
                                timeout=240_000)
         page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=hollow]").click()
+        page.wait_for_selector("[data-role=hollow-need-step]")
+        assert "STEP" in page.locator("[data-role=hollow-need-step]").inner_text()
+        page.get_by_role("button", name="All tools").click()
         _tools_place(page, "hole", [50, 15, 20], lambda: (
             page.get_by_role("radio", name="Bolt").click(),
             page.get_by_role("radio", name="M5").click(),
@@ -1883,6 +1888,21 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.get_by_role("button", name="All tools").click()
         assert page.evaluate("() => fdmUI.services.stage.field == null && fdmUI.services.stage.ghosts.length === 0")
         done.append(f"placed split: 0° ({vol0:.0f} mm³) + 45° ({vol45:.0f} mm³) + 45° dovetail")
+        # Hollow solid block (T-677): open the 40 × 30 × 20 mm STEP block, open its top face to 2 mm walls,
+        # verify the analytic volume drop (24000 -> 7152 mm³, −16848 mm³) and download the hollowed STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "solid_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'solid_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        title_hollow = _tools_place(page, "hollow", [0, 0, 20])
+        assert title_hollow == "Hollow out (2 mm walls, open face)", title_hollow
+        removed_hollow = -_tools_apply(page)
+        assert abs(removed_hollow - 16848) < 50, removed_hollow
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"hollow STEP block −{removed_hollow:.0f} mm³ (2 mm walls, STL explained), exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

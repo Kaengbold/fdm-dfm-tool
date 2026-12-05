@@ -33,6 +33,7 @@ export const TOOL_CARDS = [
   { id: "edge", group: "strong", hand: "edge" },
   { id: "gaps", group: "strong", hand: "gaps" },
   { id: "gussets", group: "strong", hand: "gussets" },
+  { id: "hollow", group: "strong", hand: "hollow" },
   { id: "ledge", group: "print", hand: "ledge" },
   { id: "roof", group: "print", hand: "roof" },
   { id: "ears", group: "print", hand: "ears" },
@@ -106,8 +107,24 @@ async function apply(store, services) {
   services.rerender();
   let loaded = false;
   try {
-    const { applyEdits } = await import("../geometry.js");
-    const out = await applyEdits(undo.soup, edits);
+    const src = undo.source ?? {};
+    let out;
+    let nextFaceIds = src.faceIds;
+    if (edits.some((e) => e.intent?.op === "hollow")) {
+      if (!src.stepBytes) throw new Error(t("hand.hollow.needStep"));
+      const { stepWithEdits } = await import("../stepwrite.js");
+      const r = await stepWithEdits(src.stepBytes, src.stepVolume, [...(src.stepEdits ?? []), ...edits]);
+      const batchIds = new Set(edits.map((e) => e.id));
+      out = {
+        soup: r.soup,
+        refused: (r.notes ?? []).filter((n) => batchIds.has(n.id) && n.how === "skipped")
+          .map((n) => ({ id: n.id, title: n.title, reason: n.why ?? t("hand.hollow.failed") })),
+      };
+      nextFaceIds = r.faceIds;
+    } else {
+      const { applyEdits } = await import("../geometry.js");
+      out = await applyEdits(undo.soup, edits);
+    }
     refused = out.refused.map((r) => ({ title: r.title, reason: r.reason }));
     const made = edits.filter((e) => !out.refused.some((r) => r.id === e.id));
     const patch = { pending: s.pending.filter((p) => !items.includes(p)) };
@@ -115,10 +132,9 @@ async function apply(store, services) {
       const original = s.part.original ?? s.part.name;
       const name = `${original.replace(/\.(stl|3mf|step|stp)$/i, "")}_dfm.stl`;
       // A STEP part keeps its original file and every edit so far, for the changed STEP download (T-637).
-      const src = undo.source ?? {};
       const step = src.stepBytes ? { stepBytes: src.stepBytes, stepVolume: src.stepVolume, stepEdits: [...(src.stepEdits ?? []), ...made] } : {};
       loaded = true;
-      patch.part = await loadSoup(out.soup, name, { ...src, ...step }, s, services);
+      patch.part = await loadSoup(out.soup, name, { ...src, ...step, faceIds: nextFaceIds }, s, services);
       patch.design = [...s.design, ...items.filter((p) => editsOf(p).some((e) => made.includes(e))).map((p) => ({ id: p.id, title: p.title, findingId: p.findingId ?? null }))];
       undos.push(undo);
     }
