@@ -4,7 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>FDM Check</title>
-    <link rel="icon" href="data:," />
+    <!-- "Install app" in Edge / Chrome (T-449): the manifest names the app and its icons (tools/make_icons.py). -->
+    <link rel="manifest" href="manifest.webmanifest" />
+    <meta name="theme-color" content="#2563EB" />
+    <link rel="icon" href="img/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="img/apple-touch-icon.png" />
     <!-- The app (plan research/redesign-2026-11/PLAN-COMBINED.md). Content Security Policy (T-312): scripts only from
          this site and the pinned CDN, WebAssembly allowed, no plugins, no inline scripts, no eval. The two hashes are the
          import map below (one line, so line endings can't change it), as served here and as rewritten by the

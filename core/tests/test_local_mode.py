@@ -78,3 +78,22 @@ def test_open_says_so_when_the_port_is_taken():
             local.serve(None, port=port, open_browser=False)
     finally:
         server.shutdown()
+
+
+def test_the_package_ships_every_web_file():
+    """`fdmdfm open` serves the installed copy of web/: a file the package-data globs miss (the step modules once)
+    leaves the page broken only for people who installed it."""
+    import glob
+    import shutil
+    import subprocess
+    import tomllib
+
+    root = SAMPLE.parents[2]
+    if shutil.which("git") is None or not (root / ".git").exists():
+        pytest.skip("needs the git checkout")
+    patterns = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]["fdmdfm_web"]
+    shipped = {Path(f).relative_to(root / "web").as_posix() for p in patterns
+               for f in glob.glob(str(root / "web" / p), recursive=True) if Path(f).is_file()}
+    tracked = subprocess.run(["git", "ls-files", "web"], cwd=root, capture_output=True, text=True, check=True).stdout.split("\n")
+    missing = sorted(f[len("web/"):] for f in tracked if f and f[len("web/"):] not in shipped)
+    assert missing == [], "add a pattern to [tool.setuptools.package-data] fdmdfm_web"
