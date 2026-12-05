@@ -860,6 +860,7 @@ export default {
   "sim.status.issues": "Print issues",
   "sim.verdict.fine": "Stays flat",
   "ranges.hint": "These ranges reflect uncertain material and printing data.",
+  "ranges.strengthHint": "These ranges reflect uncertain layer bonding and the quick shell estimate: real sliced toolpaths can be up to about 30 % weaker, so check important parts in Simulation.",
   "ranges.safety": "{nominal} (×{low} to ×{high})",
   "ranges.curl": "Base curl: {value}\u00A0mm ({low}–{high}\u00A0mm).",
   "ranges.peel.hold": "holds",

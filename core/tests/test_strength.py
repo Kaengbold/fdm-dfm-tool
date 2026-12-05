@@ -181,7 +181,14 @@ def test_hook_strongest_on_its_side():
 
 def test_safety_range_rechecks_every_load_and_keeps_material_failure_limit():
     profile = Profile.from_dict({"material": "pla"})
-    assert strength.safety_range([(0.4, 0.1), (0.2, 0.375)], profile, 2.5) == pytest.approx([2.0, 1 / 0.375])
+    # Layer-bond trial alone keeps the material limit as the ceiling.
+    assert strength.safety_range([(0.4, 0.1), (0.2, 0.375)], profile, 2.5, toolpath=False) == pytest.approx([2.0, 1 / 0.375])
+    # Default quick run also includes the measured quick-vs-G-code toolpath band (T-656).
+    low, high = strength.safety_range([(0.4, 0.1), (0.2, 0.375)], profile, 2.5)
+    assert low == pytest.approx(2.5 * 0.7) and high == pytest.approx(2.5 * 1.2)
+    # Material-governed parts still get a range on quick runs, while buckling still caps the upper bound.
+    assert strength.safety_range([(0.1, 0.5)], profile, 2.0) == pytest.approx([1.4, 2.4])
+    assert strength.safety_range([(0.1, 0.1, 1 / 0.8)], profile, 0.8)[1] == pytest.approx(0.8)
 
 
 def test_enclosure_makes_abs_stronger_across_layers():

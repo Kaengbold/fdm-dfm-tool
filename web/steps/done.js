@@ -16,7 +16,7 @@ import { holdToEngine, loadToEngine, markedFaces, optimizeArgs, printShells, SLI
 import { optionGcode, setupLine, simProfile } from "./simulate.js";
 import { openTool } from "./tools.js";
 import { exportZones } from "./tools/zones.js";
-import { formatLayerHeight, formatSafety } from "./format.js";
+import { formatLayerHeight, formatSafety, formatSafetyRange } from "./format.js";
 
 const CURA_GLOBAL_LABELS = {
   layer_height: "Layer Height",
@@ -289,6 +289,10 @@ function printMinutes(store) {
 function summaryGrid(store) {
   const s = store.get();
   const o = s.option;
+  const sim = store.isStale("simulate") ? null : store.result("simulate");
+  const range = !sim?.detailed ? formatSafetyRange(o.safety_range) : null;
+  const safetyNominal = o.safety != null ? t("done.sum.safetyValue", { sf: formatSafety(o.safety), target: o.target ?? "—" }) : t("done.sum.noStrength");
+  const safetyText = o.safety != null && range ? t("ranges.safety", { nominal: safetyNominal, ...range }) : safetyNominal;
   const cell = (label, value) => h("div", { class: "done-cell" }, h("span", {}, label), h("b", {}, value));
   return h("div", { class: "done-grid" },
     cell(t("done.sum.material"), o.material_name ?? s.catalog?.materials?.[o.material]?.name ?? o.material),
@@ -296,7 +300,7 @@ function summaryGrid(store) {
     cell(t("done.sum.walls"), t("done.sum.wallsValue", { walls: o.walls, infill: Math.round((o.infill ?? 0) * 100) })),
     cell(t("done.sum.time"), minutes(printMinutes(store))),
     cell(t("done.sum.plastic"), o.support_g ? t("done.sum.plasticSupport", { g: Math.round(o.part_g ?? o.total_g), s: Math.round(o.support_g) }) : `${Math.round(o.total_g ?? o.part_g ?? 0)} g`),
-    o.safety != null ? cell(t("done.sum.safety"), t("done.sum.safetyValue", { sf: formatSafety(o.safety), target: o.target ?? "—" })) : cell(t("done.sum.safety"), t("done.sum.noStrength")));
+    cell(t("done.sum.safety"), safetyText));
 }
 
 function settingsList(store, rows) {
@@ -322,6 +326,10 @@ registerStep("done", {
     }
     checkSlicer(services);
     body.append(summaryGrid(store));
+    const sim = store.isStale("simulate") ? null : store.result("simulate");
+    if (o.safety != null && !sim?.detailed && formatSafetyRange(o.safety_range)) {
+      body.append(h("p", { class: "ui-hint" }, t("ranges.strengthHint")));
+    }
     if (o.warning === "below_target") body.append(h("p", { class: "analyse-stale" }, t("sim.belowTarget", { sf: formatSafety(o.safety), target: o.target })));
     if (s.pending?.length) body.append(h("p", { class: "analyse-stale" }, t("done.pendingLeft", { count: s.pending.length }), " ",
       h("button", { type: "button", class: "ui-link", onclick: () => go("problems") }, t("done.toProblems"))));

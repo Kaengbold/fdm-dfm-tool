@@ -291,7 +291,7 @@ registerStep("options", {
         h("div", { class: "row" }, Button({ label: t("options.continue"), variant: "secondary", size: "small", onClick: goOn }))));
     }
     if (stale) body.append(h("p", { class: "analyse-stale" }, t("options.stale")));
-    if (s.goal !== "quality" && options.some((o) => formatSafetyRange(o.safety_range))) body.append(h("p", { class: "ui-hint" }, t("ranges.hint")));
+    if (s.goal !== "quality" && options.some((o) => formatSafetyRange(o.safety_range))) body.append(h("p", { class: "ui-hint" }, t("ranges.strengthHint")));
 
     const shown = ROWS.filter(([key]) => (key !== "safety" || s.goal !== "quality")
       && (key !== "changes" || options.some((o) => o.reinforcements?.length)));

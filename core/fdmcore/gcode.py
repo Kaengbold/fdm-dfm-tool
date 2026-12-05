@@ -856,12 +856,39 @@ def placement(tp: Toolpath, oriented_lo: np.ndarray, oriented_hi: np.ndarray, in
 
 def deposit(tp: Toolpath, grid: VoxelGrid, elems: np.ndarray, to_grid) -> dict:
     """What the printer puts in each analysis cube (``elems`` voxel indices): plastic by kind
-    (mm³), the line-direction tensor sum(volume · d dᵀ) in the grid frame, and when the cube was
-    first and last printed (s). ``to_grid(points or directions, is_direction)`` maps printer
-    coordinates to the grid's frame."""
-    sm = samples(tp, grid.h / 2)
-    pts = to_grid(sm["points"], False)
-    dirs = to_grid(sm["dirs"], True)
+    (mm³), the line-direction tensor sum(volume · d dᵀ) in the grid frame (overall, plus walls and
+    solid layers separately for side-by-side line bonding), and when the cube was first and last
+    printed (s). ``to_grid(points or directions, is_direction)`` maps printer coordinates to the
+    grid's frame.
+
+    Each extruded line is spread across three transverse offsets (−w/3, 0, +w/3) of its real bead
+    width w = volume / (length · layer_height) in printer XY: otherwise on fine grids (h ≲ 0.5 mm)
+    a zero-width centreline leaves fake empty gaps between adjacent walls and in thin outer voxels."""
+    which = tp.part()
+    a, b = bead_centres(tp)
+    a, b = a[which], b[which]
+    d = b - a
+    length = np.linalg.norm(d, axis=1)
+    n_seg = np.maximum(np.ceil(length / (grid.h / 2)).astype(int), 1)
+    seg = np.repeat(np.arange(len(a)), n_seg)
+    k = np.arange(n_seg.sum()) - np.repeat(np.cumsum(n_seg) - n_seg, n_seg)
+    f = (k + 0.5) / n_seg[seg]
+    idx_tp = np.flatnonzero(which)[seg]
+    pts0 = a[seg] + d[seg] * f[:, None]
+    dirs0 = d[seg] / np.maximum(length[seg], 1e-12)[:, None]
+    vol0 = tp.volume[idx_tp] / n_seg[seg]
+    kind0 = tp.kind[idx_tp]
+    time0 = tp.t0[idx_tp] + (tp.t1[idx_tp] - tp.t0[idx_tp]) * f
+    width = np.clip(tp.volume[idx_tp] / (np.maximum(length[seg], 1e-6) * np.maximum(tp.layer_height[idx_tp], 0.05)), 0.1, 2.0)
+    perp = np.stack([-dirs0[:, 1], dirs0[:, 0], np.zeros_like(dirs0[:, 0])], axis=1)
+    pnorm = np.linalg.norm(perp, axis=1, keepdims=True)
+    perp = np.where(pnorm > 1e-9, perp / np.maximum(pnorm, 1e-9), 0.0)
+    offsets = (-1.0 / 3.0, 0.0, 1.0 / 3.0)
+    pts = to_grid(np.concatenate([pts0 + perp * (off * width[:, None]) for off in offsets], axis=0), False)
+    dirs = to_grid(np.tile(dirs0, (len(offsets), 1)), True)
+    vol_all = np.tile(vol0 / len(offsets), len(offsets))
+    kind_all = np.tile(kind0, len(offsets))
+    time_all = np.tile(time0, len(offsets))
     idx = grid.index_of(pts)
     shape = np.array(grid.solid.shape)
     ok = np.all((idx >= 0) & (idx < shape), axis=1)
@@ -870,16 +897,20 @@ def deposit(tp: Toolpath, grid: VoxelGrid, elems: np.ndarray, to_grid) -> dict:
     e = np.full(len(pts), -1)
     e[ok] = elem_id[tuple(idx[ok].T)]
     hit = e >= 0
-    e, vol, dirs, kind, time = e[hit], sm["volume"][hit], dirs[hit], sm["kind"][hit], sm["time"][hit]
+    e, vol, dirs, kind, time = e[hit], vol_all[hit], dirs[hit], kind_all[hit], time_all[hit]
     n = len(elems)
     by_kind = np.stack([np.bincount(e, vol * (kind == k), minlength=n) for k in PART_KINDS], axis=1)
-    tensor = np.stack([np.bincount(e, vol * dirs[:, i] * dirs[:, j], minlength=n) for i, j in ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))], axis=1)
+    pairs = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
+    tensor = np.stack([np.bincount(e, vol * dirs[:, i] * dirs[:, j], minlength=n) for i, j in pairs], axis=1)
+    wall_tensor = np.stack([np.bincount(e, vol * (kind == WALL) * dirs[:, i] * dirs[:, j], minlength=n) for i, j in pairs], axis=1)
+    solid_tensor = np.stack([np.bincount(e, vol * (kind == SOLID) * dirs[:, i] * dirs[:, j], minlength=n) for i, j in pairs], axis=1)
     first = np.full(n, np.inf)
     last = np.full(n, -np.inf)
     np.minimum.at(first, e, time)
     np.maximum.at(last, e, time)
-    return {"volume": by_kind, "tensor": tensor, "first_s": first, "last_s": last,
-            "missed": float(sm["volume"][~hit].sum() / max(sm["volume"].sum(), 1e-12))}
+    return {"volume": by_kind, "tensor": tensor, "wall_tensor": wall_tensor, "solid_tensor": solid_tensor,
+            "first_s": first, "last_s": last,
+            "missed": float(vol_all[~hit].sum() / max(vol_all.sum(), 1e-12))}
 
 
 SPOT_MM = 2.0  # line-by-line heat: the bed is split into cells this wide, per layer

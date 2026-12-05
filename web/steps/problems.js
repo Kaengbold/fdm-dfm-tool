@@ -355,7 +355,7 @@ function batchCard(store, services) {
         : t("problems.safety", { sf: formatSafety(sum.safety), target: sum.target });
       const range = formatSafetyRange(sum.safetyRange);
       card.append(h("span", {}, range ? t("ranges.safety", { nominal, ...range }) : nominal));
-      if (range) card.append(h("span", { class: "ui-hint" }, t("ranges.hint")));
+      if (range) card.append(h("span", { class: "ui-hint" }, t("ranges.strengthHint")));
     }
     if (sum.gridCheck) card.append(h("span", {}, t(sum.gridCheck.reason), " ", t(sum.gridCheck.message)));
     for (const check of Object.values(sum.geometryChecks ?? {})) {

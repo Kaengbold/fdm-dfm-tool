@@ -200,3 +200,74 @@ def test_scarf_seam_ramps_make_no_layers_of_their_own():
     ramp = ~np.isclose(tp.p0[:, 2], tp.p1[:, 2])
     assert ramp.sum() == 50
     assert np.allclose(tp.layer_z[tp.layer[ramp]], np.ceil(np.round(tp.p1[ramp, 2] / LH, 3)) * LH)
+
+
+def test_quick_vs_recorded_orcaslicer_gcode_stays_within_band():
+    """Recorded OrcaSlicer G-code (Bambu P1S, PLA, 0.4 mm, 15 % infill, 4 top / 3 bottom) stays
+    inside the measured quick-vs-toolpath band, and adding a wall on the L-bracket never lowers
+    detailed strength (T-656 regression)."""
+    import base64
+    import gzip
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    fixtures = Path(__file__).resolve().parent / "gcode"
+    samples = root / "web" / "samples"
+    prof = {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"}
+
+    proj = json.loads((samples / "loaded_hook.json").read_text(encoding="utf-8"))
+    parts = [
+        ("bar", to_binary_stl(box_mesh(60, 12, 8)), None, [0.0, 0.0, 1.0],
+         [{"point": [0, 6, 4], "radius": 4, "kind": "fixed"},
+          {"point": [60, 6, 4], "radius": 4, "kind": "force", "kg": 5, "direction": "down"}],
+         2, "quick_vs_gcode_bar_w2.gcode.gz"),
+        ("hook", base64.b64decode(proj["part"]["stl"]), proj["part"].get("face_ids"), [1.0, 0.0, 0.0],
+         proj["loads"], 2, "quick_vs_gcode_hook_w2.gcode.gz"),
+        ("l_bracket", (samples / "l_bracket.stl").read_bytes(), None, [0.0, -1.0, 0.0],
+         [{"region": 1, "kind": "fixed"}, {"region": 4, "kind": "force", "kg": 10, "direction": "down"}],
+         2, "quick_vs_gcode_l_bracket_w2.gcode.gz"),
+        ("l_bracket", (samples / "l_bracket.stl").read_bytes(), None, [0.0, -1.0, 0.0],
+         [{"region": 1, "kind": "fixed"}, {"region": 4, "kind": "force", "kg": 10, "direction": "down"}],
+         3, "quick_vs_gcode_l_bracket_w3.gcode.gz"),
+    ]
+
+    detailed_sf = {}
+    for name, stl, face_ids, up, loads, walls, gz_name in parts:
+        api.load(stl, name, face_ids)
+        quick = api.strength(up, loads, prof, walls=walls, infill=0.15, top=4, bottom=3, heat=False)
+        text = gzip.decompress((fixtures / gz_name).read_bytes()).decode("utf-8")
+        api.load_gcode(text, up)
+        detailed = api.strength(up, loads, prof, detailed=True, heat=False)
+        q_sf, d_sf = quick["safety_factor"], detailed["safety_factor"]
+        assert d_sf >= quick["range"][0], f"{name} w={walls}: detailed {d_sf:.2f} below quick range low {quick['range'][0]:.2f}"
+        assert 0.70 * q_sf <= d_sf <= 1.60 * q_sf, f"{name} w={walls}: quick {q_sf:.2f} vs detailed {d_sf:.2f}"
+        detailed_sf[(name, walls)] = d_sf
+
+    # L-bracket anomaly regression: 3 walls must not be weaker than 2 walls on real OrcaSlicer G-code.
+    assert detailed_sf[("l_bracket", 3)] >= detailed_sf[("l_bracket", 2)]
+
+
+def test_quick_vs_live_orcaslicer_petg_within_band():
+    """Live OrcaSlicer check in PETG (skipped on machines without OrcaSlicer, e.g. CI)."""
+    from fdmcore import mcp_server, slicer_cli
+
+    if slicer_cli.find_orca() is None:
+        pytest.skip("OrcaSlicer is not installed")
+    api.load(to_binary_stl(box_mesh(60, 12, 8)), "bar_petg")
+    prof = {"printer": "bambu_p1s", "material": "petg", "nozzle": "0.4"}
+    up = [0.0, 0.0, 1.0]
+    loads = [
+        {"point": [0, 6, 4], "radius": 4, "kind": "fixed"},
+        {"point": [60, 6, 4], "radius": 4, "kind": "force", "kg": 5, "direction": "down"},
+    ]
+    quick = api.strength(up, loads, prof, walls=2, infill=0.15, top=4, bottom=3, heat=False)
+    sl = mcp_server._slice(
+        up, "bambu_p1s", "petg", "0.4",
+        {"wall_loops": "2", "sparse_infill_density": "15%", "top_shell_layers": "4", "bottom_shell_layers": "3"},
+        keep_gcode=True,
+    )
+    api.load_gcode(sl["orcaslicer"]["gcode"], up)
+    detailed = api.strength(up, loads, prof, detailed=True, heat=False)
+    assert detailed["safety_factor"] >= quick["range"][0]
+    assert 0.70 * quick["safety_factor"] <= detailed["safety_factor"] <= 1.30 * quick["safety_factor"]
