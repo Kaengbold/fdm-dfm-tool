@@ -105,11 +105,15 @@ def test_unattached_bracket_corner_edits_can_go_into_pending_batch():
     assert len(corner_ids) == 4
     blocked = {**design["edits"][0], "id": "blocked", "source": "other", "clash": True}
     out = run_js("""
-      const fixes = F.optionalImprovements(D, { modelLocked: true });
-      return { fixes, pending: F.pendingItem(fixes[0], null, {}) };""",
+      const rows = F.goodToDo(D, { modelLocked: true });
+      const fixes = rows.map((r) => r.fix);
+      return { rows, fixes, pending: F.pendingItem(fixes[0], null, {}) };""",
                  _no_bytes({**design, "edits": [*design["edits"], blocked]}))
-    assert sorted(i for fix in out["fixes"] for i in fix["editIds"]) == sorted(corner_ids)
+    corner_rows = [r for r in out["rows"] if any(i in corner_ids for i in r["fix"]["editIds"])]
+    assert sorted(i for r in corner_rows for i in r["fix"]["editIds"]) == sorted(corner_ids)
+    assert all(r["goodToDo"] and not r["strength"] for r in corner_rows)
     assert all(fix["changesModel"] for fix in out["fixes"])
+    assert "blocked" not in [i for fix in out["fixes"] for i in fix["editIds"]]
     first = out["fixes"][0]
     assert out["pending"] == {"id": first["id"], "kind": "design", "findingId": None,
                               "title": first["text"], "editIds": first["editIds"]}
@@ -183,3 +187,37 @@ def test_shared_number_formatters():
     assert out["rangeSame"] == [None, None, None]
     assert out["rangeDiff"] == {"low": "3.1", "high": "4.0"}
     assert out["layer"] == ["0.20", "0.16", None]
+
+
+def test_weak_spot_round_leads_good_to_do():
+    """The strength check's round at the weak spot has no finding; it comes first under Good to do (T-651), marked as
+    good practice while the part is strong enough and as help for the weak spot when it isn't."""
+    edit = lambda i, src, title, **kw: {"id": i, "rule": "r", "title": title, "description": f"{title}.", "source": src, **kw}
+    design = {"edits": [edit("chamfer-0", "other", "Round sharp corner 1"), edit("chamfer-1", "other", "Round sharp corner 1"),
+                        edit("thicken-weak", "strength", "Thicker weak spot"),
+                        edit("stress-chamfer", "strength", "Round where the part is weakest", good_to_do=True),
+                        edit("teardrop-0", "finding", "Teardrop hole")], "advice": []}
+    rows = run_js("return F.goodToDo(D);", design)
+    assert [r["title"] for r in rows] == ["Round where the part is weakest", "Thicker weak spot", "Round sharp corner 1"]
+    assert rows[0]["strength"] and rows[0]["goodToDo"] and rows[0]["line"] == "Round where the part is weakest."
+    assert rows[2]["fix"]["editIds"] == ["chamfer-0", "chamfer-1"]
+    weak = run_js("return F.goodToDo(D);", {"edits": [{**design["edits"][3], "good_to_do": False}]})
+    assert weak[0]["goodToDo"] is False
+
+
+def test_a_chosen_options_design_changes_wait_in_the_batch():
+    """Use this option on a reinforced option (T-657): its edits become batch items, a later option replaces them, and
+    the same edit offered under Good to do shows as already added."""
+    edit = {"id": "stress-chamfer", "title": "3 mm round where the part is weakest", "op": "add", "mesh": [0, 1, 2]}
+    out = run_js("""
+      const mine = { id: "fix:1", kind: "setting", changes: [] };
+      const a = F.withOptionPending([mine], { edits: [D.edit] });
+      const b = F.withOptionPending(a, { edits: [] });
+      const fix = { id: "edit:good:stress-chamfer:stress-chamfer", editIds: ["stress-chamfer"] };
+      return { a, b, added: F.inBatch(fix, a), notAdded: F.inBatch(fix, b) };
+    """, {"edit": edit})
+    assert [p["id"] for p in out["a"]] == ["fix:1", "opt:stress-chamfer"]
+    item = out["a"][1]
+    assert item["kind"] == "design" and item["fromOption"] and item["edits"][0]["mesh"] == [0, 1, 2]
+    assert [p["id"] for p in out["b"]] == ["fix:1"]
+    assert out["added"] is True and out["notAdded"] is False

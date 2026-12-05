@@ -1,0 +1,382 @@
+// The Tools mode's step (T-661): feedback on a design made for another process (often injection moulding) so it prints
+// well and holds. Design changes only, placed by hand; nothing here touches slicer settings. The part is checked as it
+// lies in the file, for the printer and material picked at the top (the ones from before, else a common printer and
+// PLA): its problems with their design fixes, and the rounds and chamfers worth adding. The tools open from cards
+// (Tolerances & fits as its own step; Round / chamfer and Strength gaps here in the panel, handtools.js, T-662). Every change waits in one batch, shown as ghosts on the part,
+// until Apply changes makes it real (web/geometry.js, the same safety checks as Problems); then the next tool works on
+// the changed part. Undo goes back one apply at a time. The part downloads as STL, and as STEP when it came as STEP
+// (the edits written into the original, stepwrite.js).
+import { h, download } from "../ui/dom.js";
+import { Button } from "../ui/button.js";
+import { Select } from "../ui/select.js";
+import { FindingRow } from "../ui/finding.js";
+import { Disclosure } from "../ui/disclosure.js";
+import { openModal } from "../ui/overlay.js";
+import { registerStep } from "../shell.js";
+import { Cancelled } from "../engine.js";
+import { t } from "../i18n.js";
+import { TOOLS_UP, orderedMaterials, toolsPrinter, toolsProfile } from "./args.js";
+import { trianglesOf } from "./part.js";
+import * as F from "./fixes.js";
+import { HAND_TOOLS } from "./handtools.js";
+import { stepNoteLines } from "./done.js";
+
+const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
+
+/** The tools, one card each: ``open(go)`` takes the user to a step, ``hand`` opens a tool in this panel. */
+export const TOOL_CARDS = [
+  { id: "tolerances", open: (go) => go("tolerances") },
+  { id: "edge", hand: "edge" },
+  { id: "gaps", hand: "gaps" },
+  { id: "text", hand: "text" },
+];
+let active = null; // the hand tool open in the panel (HAND_TOOLS key)
+let wired = false;
+
+let res = null; // {key, check, design} for the part as it is now
+let work = null; // text while checking, applying or undoing
+let error = null;
+let openId = null;
+let refused = []; // what the last apply couldn't make: [{title, reason}]
+const undos = []; // one entry per apply: {soup, source, part, design}
+let ownPart = null; // partKey of what the last apply or undo made (another part loaded empties the undo list)
+/** The store clones what it's given, so parts are compared by name and volume. */
+const partKey = (p) => (p ? `${p.name}|${p.volume}` : "");
+let ghostKey = null;
+let framed = false;
+let stepNotes = null; // {count, lines}: what the last STEP download couldn't make exactly, for that many changes
+
+const keyOf = (store) => JSON.stringify([store.deps("model", "profile"), toolsProfile(store.get())]);
+const designItems = (s) => s.pending.filter((p) => p.kind === "design");
+const editsOf = (p) => p.edits ?? (p.editIds ?? []).map((id) => res?.design?.edits.find((e) => e.id === id)).filter(Boolean);
+
+async function runCheck(store, services) {
+  const key = keyOf(store);
+  const profile = toolsProfile(store.get());
+  work = t("workshop.checking");
+  error = null;
+  services.rerender();
+  try {
+    const check = await services.engine.call("check", { up: TOOLS_UP, profile });
+    const design = await services.engine.call("design", { up: TOOLS_UP, profile, findings: check.findings });
+    res = { key, check, design: { edits: (design.edits ?? []).map((e) => ({ ...e, mesh: f32(e.mesh) })), advice: design.advice ?? [] } };
+  } catch (e) {
+    if (!(e instanceof Cancelled)) error = e.message;
+  } finally {
+    work = null;
+    services.rerender();
+  }
+}
+
+/** Put the changed triangles in the engine, the part holder and on the stage; the store's part as a patch. */
+async function loadSoup(soup, name, source, s, services) {
+  const { stlBytes } = await import("../geometry.js");
+  const bytes = stlBytes(soup);
+  const info = await services.engine.call("load", { name }, bytes);
+  services.setPart?.({ ...source, name, bytes, kind: "stl" });
+  services.stage.showPart(trianglesOf(info));
+  return { ...s.part, name, kind: "stl", original: s.part.original ?? s.part.name, size: info.size_mm, faces: info.faces, volume: info.volume_mm3 };
+}
+
+/** Apply changes: every design change in the batch goes into the part; the ones that can't be made are listed. */
+async function apply(store, services) {
+  const s = store.get();
+  const items = designItems(s);
+  const edits = items.flatMap(editsOf);
+  if (!edits.length || work) return;
+  const undo = { soup: services.stage.partTriangles(), source: services.getPart?.(), part: s.part, design: s.design };
+  work = t("workshop.applying");
+  error = null;
+  refused = [];
+  services.rerender();
+  let loaded = false;
+  try {
+    const { applyEdits } = await import("../geometry.js");
+    const out = await applyEdits(undo.soup, edits);
+    refused = out.refused.map((r) => ({ title: r.title, reason: r.reason }));
+    const made = edits.filter((e) => !out.refused.some((r) => r.id === e.id));
+    const patch = { pending: s.pending.filter((p) => !items.includes(p)) };
+    if (made.length) {
+      const original = s.part.original ?? s.part.name;
+      const name = `${original.replace(/\.(stl|3mf|step|stp)$/i, "")}_dfm.stl`;
+      // A STEP part keeps its original file and every edit so far, for the changed STEP download (T-637).
+      const src = undo.source ?? {};
+      const step = src.stepBytes ? { stepBytes: src.stepBytes, stepVolume: src.stepVolume, stepEdits: [...(src.stepEdits ?? []), ...made] } : {};
+      loaded = true;
+      patch.part = await loadSoup(out.soup, name, { ...src, ...step }, s, services);
+      patch.design = [...s.design, ...items.filter((p) => editsOf(p).some((e) => made.includes(e))).map((p) => ({ id: p.id, title: p.title, findingId: p.findingId ?? null }))];
+      undos.push(undo);
+    }
+    if (patch.part) ownPart = partKey(patch.part); // before the store re-renders the step (it checks ownPart)
+    store.set(patch, { undoable: false });
+  } catch (e) {
+    // The last good version stays.
+    if (loaded) await restore(undo, store, services).catch(() => {});
+    if (!(e instanceof Cancelled)) error = t("problems.applyFailed", { reason: e.message });
+  } finally {
+    work = null;
+    services.rerender();
+  }
+}
+
+async function restore(u, store, services) {
+  const { stlBytes } = await import("../geometry.js");
+  const info = await services.engine.call("load", { name: u.part.name }, stlBytes(u.soup));
+  if (u.source) services.setPart?.(u.source);
+  services.stage.showPart(trianglesOf(info));
+  ownPart = partKey(u.part);
+  store.set({ part: u.part, design: u.design }, { undoable: false });
+}
+
+async function undoLast(store, services) {
+  const u = undos.at(-1);
+  if (!u || work) return;
+  work = t("workshop.undoing");
+  services.rerender();
+  try {
+    await restore(u, store, services);
+    undos.pop();
+    refused = [];
+  } catch (e) {
+    if (!(e instanceof Cancelled)) error = e.message;
+  } finally {
+    work = null;
+    services.rerender();
+  }
+}
+
+/** Add a design fix to the batch, with its edits (they outlive this check). */
+function addFix(fix, finding, store) {
+  if (fix.steps) {
+    openModal({ title: fix.cad ? t("problems.cadTitle") : t("problems.stepsTitle"), body: h("p", {}, fix.text), actions: [{ label: t("ui.close"), variant: "primary" }] });
+    return;
+  }
+  const s = store.get();
+  const item = { ...F.pendingItem(fix, finding, null), edits: (fix.editIds ?? []).map((id) => res.design.edits.find((e) => e.id === id)).filter(Boolean) };
+  store.set({ pending: [...s.pending.filter((p) => p.id !== item.id), item] });
+}
+
+function editPieces(edits) {
+  return edits.flatMap((e) => {
+    let start = 0;
+    return e.pieces.map((n, i) => {
+      const piece = { mesh: e.mesh.subarray(start * 9, (start + n) * 9), op: e.piece_ops?.[i] ?? e.op };
+      start += n;
+      return piece;
+    });
+  });
+}
+
+function showGhosts(store, services, hoverFix = null) {
+  const s = store.get();
+  const hoverIds = hoverFix?.editIds ?? [];
+  const preview = active ? HAND_TOOLS[active].preview() : null;
+  const key = JSON.stringify([designItems(s).map((p) => p.id), hoverIds, store.deps("model"), preview?.id ?? null]);
+  if (key === ghostKey) return;
+  ghostKey = key;
+  const pending = designItems(s).flatMap(editsOf);
+  const hover = hoverIds.map((id) => res?.design?.edits.find((e) => e.id === id)).filter((e) => e && !pending.includes(e));
+  const shown = preview ? [{ ...preview, mesh: preview.mesh instanceof Float32Array ? preview.mesh : f32(preview.mesh) }] : [];
+  services.stage.showGhosts(editPieces([...pending, ...hover, ...shown]));
+}
+
+function frameFinding(f, services) {
+  const stage = services.stage;
+  const rotation = res?.check?.rotation;
+  if (!f.bbox || !rotation || !stage.part) { stage.clearMarker(); return; }
+  const [lo, hi] = F.turnedBounds(stage.partTriangles(), rotation);
+  const corners = F.boxToPart(f.bbox, rotation, lo, hi);
+  stage.showMarker(corners, F.severityOf(f));
+  stage.frameBox(corners);
+  framed = true;
+}
+
+function setupRow(store) {
+  const s = store.get();
+  const catalog = s.catalog;
+  const printer = toolsPrinter(s);
+  const profile = s.profile ?? {};
+  const printerSelect = Select({ label: t("setup.printer"), searchable: true, clearable: false, decideLater: false, value: printer,
+    options: Object.entries(catalog.printers).map(([id, p]) => ({ value: id, label: p.name ?? id })),
+    onChange: (id) => store.set({ profile: { ...profile, printer: id, nozzle: "" } }) });
+  const materialSelect = Select({ label: t("setup.material"), searchable: true, clearable: false, decideLater: false, value: profile.material || "pla",
+    options: orderedMaterials(catalog).map((m) => ({ value: m.id, label: m.name ?? m.id, badge: m.owned ? t("setup.owned") : null })),
+    onChange: (id) => store.set({ profile: { ...profile, material: id } }) });
+  return h("div", { class: "shop-setup" },
+    h("div", {}, h("div", { class: "ui-label" }, t("setup.printer")), printerSelect),
+    h("div", {}, h("div", { class: "ui-label" }, t("setup.material")), materialSelect));
+}
+
+function openHand(id, services) {
+  if (active) HAND_TOOLS[active].reset();
+  active = id;
+  services.rerender();
+}
+
+function toolCards(go, services) {
+  return h("div", { class: "shop-tools", dataset: { role: "shop-tools" } }, TOOL_CARDS.map((c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id },
+    onclick: () => (c.hand ? openHand(c.hand, services) : c.open(go)) },
+    h("b", {}, t(`workshop.tool.${c.id}`)), h("span", {}, t(`workshop.tool.${c.id}.line`)))));
+}
+
+function problemList(store, services) {
+  const s = store.get();
+  const findings = res.check.findings ?? [];
+  const displayFix = (fix) => ({ ...fix, added: F.inBatch(fix, s.pending) });
+  const designFixes = (f) => F.fixesFor(f, res.design).filter((x) => x.tag === "design");
+  const row = (f) => FindingRow({
+    finding: { title: f.short_title ?? f.title, place: f.instance_label, line: f.one_liner ?? f.detail, severity: F.severityOf(f),
+      state: designFixes(f).some((x) => F.inBatch(x, s.pending)) ? "pending" : null, fixes: designFixes(f).map(displayFix) },
+    expanded: openId === f.finding_id,
+    onFocus: () => { openId = f.finding_id; frameFinding(f, services); services.rerender(); },
+    onBlur: () => { if (openId === f.finding_id) { openId = null; services.stage.clearMarker(); services.rerender(); } },
+    onHoverFix: (fx) => showGhosts(store, services, fx),
+    onAdd: (fx) => addFix(designFixes(f).find((x) => x.id === fx.id), f, store),
+    onMore: () => openModal({ title: f.title ?? f.short_title, body: h("div", { class: "prob-more" }, f.why && h("p", {}, f.why), f.detail && h("p", { class: "ui-hint" }, f.detail)),
+      actions: [{ label: t("ui.close"), variant: "primary" }] }),
+  });
+  const list = h("div", { class: "prob-list", dataset: { role: "shop-problems" } });
+  const groups = F.groupFindings(findings);
+  const worse = groups.some((g) => g.impact !== "info");
+  for (const g of groups) {
+    const rows = h("div", { class: "prob-rows" }, g.findings.map(row));
+    const label = t(`problems.group.${g.impact}`);
+    if (g.impact === "info" && worse) list.append(Disclosure({ label, summary: String(g.findings.length), content: rows }));
+    else list.append(h("section", { class: "prob-group" }, h("h3", {}, label, " ", h("small", {}, String(g.findings.length))), rows));
+  }
+  const good = F.goodToDo(res.design);
+  if (good.length) {
+    list.append(h("section", { class: "prob-group prob-group--good" }, h("h3", {}, t("problems.group.good"), " ", h("small", {}, String(good.length))),
+      h("div", { class: "prob-rows" }, good.map((g) => {
+        const fix = displayFix(g.fix);
+        return FindingRow({
+          finding: { title: g.title, line: g.line, severity: "good", state: fix.added ? "pending" : null, fixes: [fix] },
+          expanded: openId === g.finding_id,
+          onFocus: () => { openId = g.finding_id; services.stage.clearMarker(); showGhosts(store, services, g.fix); services.rerender(); },
+          onBlur: () => { if (openId === g.finding_id) { openId = null; showGhosts(store, services, null); services.rerender(); } },
+          onHoverFix: (fx) => showGhosts(store, services, fx ?? (openId === g.finding_id ? g.fix : null)),
+          onAdd: () => addFix(g.fix, null, store),
+          onMore: () => openModal({ title: g.title, body: h("p", {}, g.line ?? ""), actions: [{ label: t("ui.close"), variant: "primary" }] }),
+        });
+      }))));
+  }
+  if (!groups.some((g) => g.impact !== "info")) list.prepend(h("div", { class: "prob-clear" }, h("b", {}, t("workshop.clear"))));
+  return list;
+}
+
+function batchBox(store, services) {
+  const s = store.get();
+  const items = designItems(s);
+  const box = h("section", { class: "shop-batch", dataset: { role: "shop-batch" } });
+  if (items.length) {
+    box.append(h("b", {}, t("ui.pending", { count: items.length })),
+      h("ul", { class: "prob-review" }, items.map((p) => h("li", {}, h("span", { class: "prob-review__text" }, p.title),
+        Button({ label: t("problems.remove"), size: "small", variant: "ghost", onClick: () => store.set({ pending: store.get().pending.filter((x) => x.id !== p.id) }) })))),
+      h("div", { class: "row" },
+        Button({ label: t("ui.discard"), size: "small", variant: "ghost", onClick: () => store.set({ pending: s.pending.filter((p) => !items.includes(p)) }) }),
+        Button({ label: t("workshop.apply"), variant: "primary", disabled: Boolean(work), onClick: () => apply(store, services) })));
+  }
+  for (const r of refused) box.append(h("p", { class: "is-warn" }, t("problems.refused", { title: r.title, reason: r.reason })));
+  if (s.design.length) {
+    box.append(h("p", { class: "ui-hint" }, t("workshop.made", { count: s.design.length, list: s.design.map((d) => d.title) })));
+    if (undos.length) box.append(h("div", {}, Button({ label: t("workshop.undo"), size: "small", variant: "ghost", disabled: Boolean(work), onClick: () => undoLast(store, services) })));
+  }
+  return box.childNodes.length ? box : null;
+}
+
+function downloads(store, services) {
+  const s = store.get();
+  const base = (s.part.original ?? s.part.name).replace(/\.(stl|3mf|step|stp)$/i, "") + (s.design.length ? "_dfm" : "");
+  const src = services.getPart?.();
+  const row = h("div", { class: "row shop-downloads" },
+    Button({ label: t("workshop.stl"), variant: "secondary", disabled: Boolean(work), onClick: async () => {
+      const { stlBytes } = await import("../geometry.js");
+      download(stlBytes(services.stage.partTriangles()), `${base}.stl`, "model/stl");
+    } }));
+  if (src?.stepBytes) {
+    row.append(Button({ label: t("workshop.step"), variant: "secondary", disabled: Boolean(work), onClick: async () => {
+      work = t("done.stepWorking");
+      services.rerender();
+      try {
+        const { stepWithEdits } = await import("../stepwrite.js");
+        const r = await stepWithEdits(src.stepBytes, src.stepVolume, src.stepEdits);
+        download(r.out, `${base}.step`, "model/step");
+        stepNotes = { count: store.get().design.length, lines: stepNoteLines(r.notes ?? []) };
+      } catch (e) {
+        error = e.message;
+      } finally {
+        work = null;
+        services.rerender();
+      }
+    } }));
+  }
+  return h("section", { class: "shop-sec", dataset: { role: "shop-download" } }, h("h3", {}, t("workshop.download")), row,
+    src?.stepBytes ? null : h("p", { class: "ui-hint" }, t("workshop.noStep")),
+    ...(src?.stepBytes && stepNotes?.count === s.design.length ? stepNotes.lines.map((line) => h("p", { class: "ui-hint" }, line)) : []));
+}
+
+/** Clicks on the part go to the open hand tool. */
+function wire(store, services) {
+  if (wired || !services.picker) return;
+  wired = true;
+  services.picker.on("pick", (hit) => {
+    if (store.get().step !== "workshop" || !active || !hit?.point || HAND_TOOLS[active].state.busy) return;
+    HAND_TOOLS[active].onPick(hit, store, services);
+  });
+}
+
+registerStep("workshop", {
+  render({ body, store, go, services }) {
+    const s = store.get();
+    if (!s.catalog?.printers || !s.catalog?.materials) {
+      body.append(h("p", { class: "hint step-loading" }, t("setup.loading")));
+      return;
+    }
+    if (!s.part) {
+      body.append(Button({ label: t("workshop.toPart"), onClick: () => go("part") }));
+      return;
+    }
+    if (undos.length && partKey(s.part) !== ownPart) undos.length = 0;
+    wire(store, services);
+    if (!work && res?.key !== keyOf(store)) Promise.resolve().then(() => !work && res?.key !== keyOf(store) && runCheck(store, services));
+    const workLine = () => {
+      if (work) body.append(h("div", { class: "sim-running", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, work),
+        Button({ label: t("ui.cancel"), variant: "ghost", onClick: () => services.engine.cancel() })));
+      if (error) body.append(h("p", { class: "drop-error", role: "alert" }, error));
+    };
+    if (active) {
+      // One hand tool open: its controls first (the clicks on the part are for it), then the batch and download.
+      workLine();
+      const sec = h("section", { class: "shop-sec shop-hand", dataset: { role: `hand-${active}` } },
+        h("div", { class: "shop-hand__head" }, h("h3", {}, t(`workshop.tool.${active}`)),
+          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => { HAND_TOOLS[active].reset(); active = null; services.rerender(); } })));
+      HAND_TOOLS[active].render({ body: sec, store, services });
+      body.append(sec);
+      const batch = batchBox(store, services);
+      if (batch) body.append(batch);
+      body.append(downloads(store, services));
+      showGhosts(store, services);
+      return;
+    }
+    body.append(h("p", { class: "ui-hint" }, t("workshop.intro")), setupRow(store));
+    workLine();
+    const batch = batchBox(store, services);
+    if (batch) body.append(batch);
+    body.append(h("section", { class: "shop-sec" }, h("h3", {}, t("workshop.tools")), toolCards(go, services)));
+    if (res?.key === keyOf(store)) {
+      body.append(h("section", { class: "shop-sec" }, h("h3", {}, t("workshop.problems")), h("p", { class: "ui-hint" }, t("workshop.problemsHint")),
+        problemList(store, services)));
+      showGhosts(store, services);
+    }
+    body.append(downloads(store, services));
+  },
+  leave({ services }) {
+    if (active) HAND_TOOLS[active].reset();
+    active = null;
+    services.stage.clearGhosts();
+    services.stage.clearMarker();
+    ghostKey = null;
+    if (framed) services.stage.view("iso");
+    framed = false;
+  },
+});

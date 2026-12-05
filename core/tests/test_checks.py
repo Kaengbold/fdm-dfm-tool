@@ -629,7 +629,8 @@ def test_cost_support_and_spool():
         assert stats["cost"] == pytest.approx(stats["total_g"] * 0.02, abs=0.01)
         assert stats["spool_short"] == (stats["total_g"] * 1.1 + 5 > 30)
         plain = api.check([0, 0, 1], {"material": "pla"}, "print")["stats"]
-        assert "cost" not in plain and "spool_short" not in plain
+        assert plain["cost"] == pytest.approx(plain["total_g"] * 0.02, abs=0.01)  # PLA's typical price (T-654)
+        assert "spool_short" not in plain
     finally:
         api.custom_presets()
 

@@ -155,7 +155,7 @@
   background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .ui-find__head:hover { background: var(--surface); }
 .ui-find__dot { width: 10px; height: 10px; flex: none; border-radius: 50%; }
-.ui-find__dot.is-bad { background: var(--bad); } .ui-find__dot.is-warn { background: var(--warn); } .ui-find__dot.is-info { background: var(--text-3); }
+.ui-find__dot.is-bad { background: var(--bad); } .ui-find__dot.is-warn { background: var(--warn); } .ui-find__dot.is-info { background: var(--text-3); } .ui-find__dot.is-good { background: var(--good); }
 .ui-find__title { font-weight: var(--fw-bold); }
 .ui-find__place { margin-left: auto; padding: 0 var(--s-2); border-radius: var(--r-pill); background: var(--surface-sunken); font-size: var(--fs-xs); color: var(--text-2); white-space: nowrap; }
 .ui-find__state { font-size: var(--fs-xs); font-weight: var(--fw-bold); }

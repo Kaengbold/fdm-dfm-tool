@@ -114,7 +114,7 @@ async function addGap(ctx) {
     if (!mine.length) throw new Error(t("tol.noEdit"));
     const item = { id: `tol:gap-${a}-${b}`, kind: "design", findingId: null, title: mine[0].title, editIds: mine.map((e) => e.id), edits: mine };
     store.set({ pending: [...store.get().pending.filter((p) => p.id !== item.id), item] });
-    showToast({ message: t("tol.added"), action: { label: t("tol.review"), onClick: () => services.go?.("problems") } });
+    showToast({ message: t(store.get().mode === "tools" ? "tol.addedTools" : "tol.added"), action: { label: t("tol.review"), onClick: () => services.go?.(store.get().mode === "tools" ? "workshop" : "problems") } });
   } catch (e) {
     if (!(e instanceof Cancelled)) gap.error = e.message;
   } finally {

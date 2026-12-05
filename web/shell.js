@@ -245,6 +245,10 @@ export function startShell(root, { store = createStore(), saving = autosave(stor
         pill.hidden = !s.part;
         if (s.part) pill.replaceChildren(h("b", {}, s.part.name), h("span", { class: "num" }, s.part.size ? ` · ${s.part.size.map((v) => Math.round(v)).join(" × ")} mm` : ""));
         workflow.hidden = where !== "flow";
+        // The Tools mode (T-661) changes the design only: its own name, and no 3MF (that's slicer settings).
+        const tools = s.mode === "tools";
+        workflow.textContent = t(tools ? "shell.workflowTools" : "shell.workflow");
+        exportBtn.hidden = tools;
         undo.disabled = !store.canUndo();
         redo.disabled = !store.canRedo();
         exportBtn.disabled = !s.part || STEPS.indexOf(step(s.step)) < STEPS.indexOf(step("setup"));

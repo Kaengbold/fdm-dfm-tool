@@ -5,3 +5,13 @@
 .analyse-stale { margin: 0; padding: var(--s-2) var(--s-3); border-radius: var(--r); background: var(--warn-soft); color: var(--warn); font-size: var(--fs-sm); }
 .ui-cards__item .ui-cards__meta { justify-self: end; }
 .showfaces { display: grid; gap: var(--s-1); justify-items: start; padding: var(--s-2) var(--s-3); border-radius: var(--r); background: var(--surface-sunken); font-size: var(--fs-sm); }
+/* The Custom analysis dialog (T-659). */
+.custom-dialog { display: grid; gap: var(--s-3); }
+.custom-dialog .row { display: flex; justify-content: flex-end; }
+.custom-form { display: grid; gap: var(--s-4); max-height: calc(100vh - 300px); overflow-y: auto; padding-inline-end: var(--s-2); }
+.custom-sec { display: grid; gap: var(--s-2); }
+.custom-sec h3 { margin: 0; font-size: var(--fs-md); }
+.custom-chips { display: flex; flex-wrap: wrap; gap: var(--s-1); }
+.custom-weights { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--s-2); }
+.custom-misfit:empty { display: none; }
+.ui-modal:has(.custom-dialog) { width: min(560px, 92vw); }
