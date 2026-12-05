@@ -1652,6 +1652,110 @@ Approved from T-665's list. Common to every tool below: a hand tool in the Tools
   - Done when: a hinge on a flat sample, flat on the bed; test; e2e.
   - Outcome: `handshapes.hinge_edit` (api `hand_hinge`, MCP `add_living_hinge`, card "Living hinge" under Fits and putting together): click the fold line on a flat part lying on the bed to cut a 1–4 mm (default 1.5 mm) slot across its full span (Auto across the shorter span, or Along X / Along Y), leaving a flat 2-layer strip (`2 × layer_height`, 0.40 mm at 0.2 mm layers) on the bed connecting the two halves. Only offered for PETG, nylon or TPU (warns on fibre-filled nylon like PA-CF); PLA and other brittle/stiff materials get a plain refusal with why both in the tool panel and in the engine. Refuses spots not lying flat on the bed, edge clicks with no plastic on both sides, and sheets already ≤ 2 layers thick. Exact prism in STEP. Tests in `test_hand_shapes.py` (analytic volume, 1-piece bottom strip at z=0.2 vs 2 separate halves at z=2.5, explicit X direction & 0.15 mm layer height, PETG/TPU/PA-CF allowed, PLA/PLA+/ABS/PC and overhang/edge refusals), `test_mcp.py`, `test_more_printers.py` (40 passed); Pyodide check (`pyodide_check.mjs hook`); e2e `tools mode, more tools` (L-bracket STEP: PLA refused, switched to PETG, living hinge −207 mm³ with 0.40 mm strip, exact in STEP). Stack's full test run green (2026-12-05: 1075 passed, e2e --quick 0 failures).
 
+## Tools mode round 3, designed supports and fixing failed prints (2026-12-06, tag [TM3])
+
+From the owner's feedback on 2026-12-06. Research by Gemini 4 Neon, read by Claude: `research/tools_round3.md` (seeing inside, placing by distance, new tool ideas), `research/designed_supports.md`, `research/print_failed_helper.md`. Their numbers are marked unverified there until a source or a test print backs them; check before they go into `rules.yaml` or `thresholds.yaml`. Tools here follow the round 2 rules above (ghost first, exact CAD shapes for the STEP write-back where the shape allows, MCP tool, plain warnings, a sample test, the e2e `tools mode` check grown).
+
+### Back in Tools
+
+- [x] **T-680 P1** [TM3] Tools: Back with a tool open returns to the tool list, not to the Part step. · files: `web/shell.js`, `web/steps/workshop.js`, `tools/e2e_smoke.py` · owner: Claude (`task/T-680-tools-back`)
+  - Outcome: a step can take Back for itself (`back()` beside `next()` in `registerStep`); Tools uses it while a tool is open, so Back does what "All tools" does. The e2e `tools mode` check presses Back in the edge tool and expects the tool list on the same step.
+
+### Seeing what a tool does inside the part
+
+- [ ] **T-681 P1** [TM3] Tools: inside tools turn the part see-through on their own. · files: `web/viewport/stage.js`, `web/steps/workshop.js` · owner: —
+  - Why: holes, magnet pockets, strength gaps, bridges, hollow and hinges sit inside the part; their ghosts are drawn with the depth test inside an opaque part, so the user sees nothing (the stage's `setXray` is not used in Tools).
+  - Do: a small Solid / See-through / Cut view switch on the stage while a tool is open. Inside tools open in See-through (part about 30 % opaque with edges, ghosts outlined on top, so a 0.2 mm gap shows); outside tools stay Solid; leaving the tool restores Solid.
+  - Done when: each inside tool's ghost is visible from the default camera on its sample (e2e screenshot plus a pixel check); the switch works by keyboard.
+- [ ] **T-682 P1** [TM3] Tools: Cut view through the feature. · files: `web/viewport/stage.js` (clipping plane and solid cap), `web/steps/workshop.js` · owner: — · after T-681
+  - Do: in Cut view a plane passes through the feature's centre, square to the clicked face, with a solid cap so walls read as filled; a slider moves it and a button turns it 90°. Shows the wall left around a hole, a magnet's roof, counterbore steps.
+  - Done when: Cut view on the magnet (closed) and hole samples shows the remaining wall thickness; works on phone width; e2e.
+- [ ] **T-683 P2** [TM3] Tools: labels with sizes on the ghost, a "how it prints" picture per tool, card icons. · files: `web/steps/workshop.js`, `web/steps/handtools.js`, `web/steps/handmore.js`, `web/steps/problemanim.js`, `web/messages/en.js` · owner: —
+  - Do: 2–3 small labels pinned to the ghost from what the engine already returns ("Ø 4.0 × 6.2 mm", "Roof 0.6 mm · pause at layer 23", "Wall left 2.1 mm"); a short picture strip at the top of each open tool showing the trick (magnet dropped in at the pause, extra walls forming around a gap, the bridge steps); a small icon on each tool card.
+  - Done when: every tool has its picture and icon; labels follow the ghost when the camera turns; text by key; e2e.
+- [ ] **T-684 P2** [TM3] Tools: layer view for the print tricks (strength gaps, closed magnet pocket, counterbore bridge). · files: `web/steps/handtools.js`, `web/steps/handmore.js`, engine slice helper · owner: — · after T-683
+  - Do: a small 2D layer picture in the panel with a scrubber over the 5 or so layers that matter: walls wrapping round a gap, the layer where the magnet goes in before the roof closes, the two crossing bridge layers. From the engine's own slicer, not a guess.
+  - Done when: the three tools show it on their samples and the shown pause layer matches the engine's; e2e.
+
+### Placing features by distance, like CAD
+
+- [ ] **T-685 P1** [TM3] Tools: place a feature by its distance to the face's edges. · files: `core/fdmcore/handshapes.py` (or a new pure helper), `core/fdmcore/api/design.py` (`face_frame`), `web/steps/handtools.js`, `web/steps/handmore.js`, `web/viewport/` · owner: —
+  - Do: after the click, show the distance from the feature's centre to the two nearest edges of the clicked face (dashed lines on the part, two number fields in the panel, a button to measure from the other edge). Type exact values or drag the feature on the face; it snaps to the face centre, edge midpoints, other holes' axes and a 1 mm grid (hold Shift for free). A "Centre" button. New `api.face_frame(point, up)` gives the face outline, its axes and the snap targets so dragging runs in the browser; the tools still get one exact `point`.
+  - For: screw holes, magnets, strength gaps, text, clips, catches, hinges, standoffs and feet once they exist.
+  - Done when: a hole typed at 10 mm / 15 mm from two edges lands within 0.05 mm in the STEP; snapping works; fits phone width; test; e2e.
+- [ ] **T-686 P2** [TM3] Tools: patterns (row, grid, four corners, circle of N). · files: as T-685 · owner: — · after T-685
+  - Do: a closed-by-default "Pattern" option in placement tools; one edit with N shapes, so Undo removes the lot and the STEP gets them all exact. Four corners uses the same inset from each edge.
+  - Done when: 4 corner holes and a circle of 6 magnets on samples, exact in the STEP; test; e2e.
+
+### Designed supports (support modelled into the part, as Slant 3D recommends)
+
+- [ ] **T-687 P1** [TM3] Checks and STEP know designed supports. · files: `core/fdmcore/checks.py`, `core/fdmcore/features.py` (edit metadata), `web/brep.js`, new `tools/check_brep_edits.mjs` · owner: — · before T-688–T-692
+  - Why: a designed support has a deliberate one-layer gap and thin break-off strips; the checker would flag them as fused gaps and too-thin walls, and still call the overhang above unsupported. Some supports are a separate body under a Z gap.
+  - Do: edits carry `role: "designed_support"`; findings for gaps and thin walls inside them are skipped; an overhang with a designed support one or two layers below counts as supported; the export says to leave the slicer's supports off (or blocks them there) and to use Arachne walls. Check that a separate support body survives OpenCascade's fuse, the STEP write-back and re-import.
+  - Done when: a part with a test support re-checks clean around it; the Node check passes; test.
+- [ ] **T-688 P1** [TM3] Tools: breakaway side brace for tall thin parts. · files: `core/fdmcore/handshapes.py`, `web/steps/handmore.js` · owner: — · after T-687
+  - Do: click a tall thin feature; a thin fin beside it from the bed up, joined by small break-off tabs every few mm, keeps it from wobbling. Answers the tipping and tall-thin findings. Sizes from `research/designed_supports.md` §5 (unverified until printed).
+  - Done when: on a tall thin sample the tipping finding drops; exact in the STEP; test; e2e.
+- [ ] **T-689 P1** [TM3] Tools: breakaway support walls under an overhang. · files: as T-688 · owner: — · after T-687
+  - Do: click a face that looks down; a comb of thin walls under it with a one-layer gap at the top (wider for PETG), snapped to the layer height. Answers support marks and long bridges where a 45° fill would block the space.
+  - Done when: the overhang reads as supported after re-check; exact in the STEP; test; e2e.
+- [ ] **T-690 P2** [TM3] Tools: snap-off bed anchor for small or round bases. · files: as T-688 · owner: — · after T-687
+  - Do: click a base edge; a round pad on the bed joined by a thin one-layer tab, for where mouse ears refuse (round or tiny bases). Answers small bed contact and corner warping.
+  - Done when: on a round-base sample the bed contact grows; exact in the STEP; test; e2e.
+- [ ] **T-691 P2** [TM3] Tools: support pillar under a small overhang. · files: as T-688 · owner: — · after T-687
+  - Do: click a small spot that looks down; a post with a wide foot and a small tip under a one-layer gap.
+  - Done when: a small overhang on a sample reads as supported; exact in the STEP; test; e2e.
+- [ ] **T-692 P3** [TM3] Tools: pull-out plug for big sideways holes. · files: as T-688 · owner: — · after T-687
+  - Do: click a sideways hole of 8 mm or more; a thin blade inside it with a tab for pliers keeps its top round, pulled out after printing.
+  - Done when: the sideways-hole finding on a sample is answered; exact in the STEP; test; e2e.
+
+### Fixing failed prints
+
+The Start screen's "Fix your broken prints" card is still "Coming soon" (`web/steps/start.js`): the symptom picker from T-447 is not reachable since the redesign. `symptoms.yaml`, `api.diagnose` and the MCP `diagnose_failed_print` exist. No AI is built in; photos go to the user's own AI.
+
+- [ ] **T-693 P1** [TM3] Failed prints: more symptoms and causes ranked for this printer, material and part. · files: `core/fdmcore/data/symptoms.yaml`, new `core/fdmcore/diagnose.py`, `core/fdmcore/api/check.py`, `web/img/symptoms/`, `core/tests/test_diagnose.py` · owner: —
+  - Do: grow from 11 to about 18 symptoms (layer shift, under-extrusion, bad first layer, gaps in the top, ringing, clog, support scars), each with a picture, 1–3 short questions (when did it fail, where, what does it look like) and causes with signals from the printer (open or enclosed, bed-slinger), the material (wet, warps), the answers and the part's check. Rank causes by those signals; keep `api.diagnose` working as before. Make a short summary to paste beside a photo into any AI chat.
+  - Done when: ranking tests on open / enclosed / bed-slinger / wet-material cases; Pyodide check; manifest.
+- [ ] **T-694 P1** [TM3] Failed prints: the screens, from Start and from Done. · files: new `web/steps/fix.js`, `web/steps/start.js`, `web/steps/done.js`, `web/messages/en.js` · owner: — · after T-693
+  - Do: three screens: What went wrong (picture grid, printer and material, optional file) → Tell us a little more (the questions) → Why it likely happened and what to do (ranked causes, plain confidence, slicer setting to change, test print, "Copy summary for your AI chat"). Turn on the Start card; add "Something went wrong?" on Done that carries the part, its orientation, settings and findings.
+  - Done when: one click from Start and from Done; works with and without a part; e2e covers both.
+- [ ] **T-695 P2** [TM3] Failed prints: read the G-code (or `.gcode.3mf`) for causes. · files: `core/fdmcore/gcode.py`, `core/fdmcore/diagnose.py` · owner: — · after T-693
+  - Do: record temperatures (M104/M109/M140/M190) and look for the common slip-ups: fan on in the first layer, nozzle or bed temperature outside the material's range, first layer too fast, flow above what the hotend melts, retraction too long for direct drive, no support gap, very short layer times, too few top layers. What it finds feeds the ranking.
+  - Done when: tests on OrcaSlicer, PrusaSlicer, Bambu and Cura files; dropping a G-code with a known slip-up ranks it first in the browser.
+- [ ] **T-696 P2** [TM3] Failed prints: click where it failed on the part. · files: `core/fdmcore/diagnose.py` (`inspect_spot`), `web/steps/fix.js`, `web/viewport/picker.js` · owner: — · after T-694
+  - Do: the user clicks the spot or drags a height ring on the 3D part; we name the layer and what's there (overhang, thin wall, sudden area change, corner on the bed, the check's findings, heat and warping there) and rank causes by it.
+  - Done when: tests on corpus parts (overhang, sideways hole, base corner); e2e clicks a spot and sees the clues change.
+- [ ] **T-697 P2** [TM3] Failed prints: the user's own AI gets the photo and all the context. · files: `core/fdmcore/mcp_server.py`, `agents/fdm-check/SKILL.md`, `agents/AGENTS-snippet.md` · owner: — · after T-693
+  - Do: `diagnose_failed_print` takes the answers, the spot or height and a G-code path, and returns the ranked causes plus pictures of the part (on the bed, overhangs, warping) with the spot marked, so a photo-reading AI can compare; new tools for the G-code audit and the spot. A "failed print with a photo" recipe in the agent guides.
+  - Done when: MCP tests cover the new tools and the returned pictures.
+- [ ] **T-698 P2** [TM3] Failed prints: apply the fix, print a test, remember what worked. · files: `web/steps/fix.js`, `web/mypresets.js`, `core/fdmcore/api/presets.py` · owner: — · after T-694
+  - Do: "Use this setting" puts the slicer fix into the settings Done exports; "Show the design fix" jumps to it; "Download a test print" uses the calibration parts; a small history per printer and material in this browser, with one click to save a learned value (temperature, fit gap) to My presets.
+  - Done when: a setting applied there shows in Done's export; a test print downloads; the history is there next visit.
+- [ ] **T-699 P3** [TM3] Failed prints: photo recognition in the browser (only if people ask for it). · owner: — · parked until T-693–T-698 are in use
+  - Why parked: open models big enough to recognise print defects are 85–150 MB, and the public photo sets are lab pictures with licences to check; the user's own AI does this better (T-697). If wanted: a small model (under 15 MB) trained only on licence-checked photos, loaded on request, that only highlights likely pictures and never decides alone; at least 80 % top-3 right on real phone photos.
+
+### New tool ideas (waiting for the owner's pick)
+
+From `research/tools_round3.md` §C, best value for effort first. Effort S / M / L. Breakaway support fins are T-688 above. Not started until the owner picks.
+
+- [ ] **T-700 P2** [TM3] Tools: nut slot from the side (a captive nut slid in from an edge; reuses the magnet slot's exit). S · owner: —
+- [ ] **T-701 P2** [TM3] Tools: elephant-foot chamfer on all bottom edges in one click (the engine's `_foot_chamfer` exists). S · owner: —
+- [ ] **T-702 P2** [TM3] Tools: bridge steps for nut pockets and slots that face down (today the hole tool points to Counterbore bridge, which refuses hex pockets). S · owner: —
+- [ ] **T-703 P2** [TM3] Tools: mounting boss or PCB standoff with a screw or insert hole, ribs and a rounded foot. S · owner: —
+- [ ] **T-704 P2** [TM3] Tools: recess for a rubber foot or bumper (pairs with four-corner patterns, T-686). S · owner: —
+- [ ] **T-705 P2** [TM3] Tools: keyhole slot to hang the part on a screw, with a 45° roof so it prints without support. S–M · owner: —
+- [ ] **T-706 P2** [TM3] Tools: zip-tie slot through the part, or an anchor bridge to tie to. S–M · owner: —
+- [ ] **T-707 P2** [TM3] Tools: press-fit pin and hole with crush ribs, so the fit forgives printer differences. S–M · owner: —
+- [ ] **T-708 P2** [TM3] Tools: vent grille (45° louvres or point-up hexagons, both print without support). M · owner: —
+- [ ] **T-709 P2** [TM3] Tools: thicken a thin wall where you click (the hand version of the automatic wall fix). M · owner: —
+- [ ] **T-710 P2** [TM3] Tools: print-in-place hinge with 45° cone pins, so PLA users get a hinge too. L · owner: —
+- [ ] **T-711 P3** [TM3] Tools: label plate (raised or recessed badge, several lines, a layer to swap colour at). S–M · owner: —
+- [ ] **T-712 P3** [TM3] Tools: alignment pegs and matching sockets (one socket an oval so it never binds) for two-part boxes. S · owner: —
+- [ ] **T-713 P3** [TM3] Tools: sliding dovetail rail and slot for a detachable mount. M · owner: —
+- [ ] **T-714 P3** [TM3] Tools: cable channel or snap-in wire groove along a path you click. M · owner: —
+- [ ] **T-715 P3** [TM3] Tools: modelled coarse threads (only worth it from about M8 and for caps; inserts are better below). L · owner: —
+- [ ] **T-716 P3** [TM3] Tools: diamond knurling for a grip on knobs. M–L · owner: —
+
 ## Done
 
   - Outcome: `thermal.simulate(snapshots=True)` keeps every spot's temperature when each layer is done (uint8, at most 150 layers; about 90 KB on the test part), for the run as sliced and the G-code plan's run (`api._replay`). The heat panel opens on **Replay**: 1 · Watch it print (beads coloured set / good to build on / too soft, clock, layer, fan; as sliced or with the plan), 2 · What we found (the worst layers, each with Show), 3 · What we change (the plan in sentences, Replay with the plan). Logic in `heatlogic.js` (Node-tested), e2e checks the story, the jump and that the plan's replay differs.
