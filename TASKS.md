@@ -1586,9 +1586,10 @@ Stacked on round 4 (T-650 … T-656): these build on the material picks and cost
   - Do: STEP files for the samples the tools are tried on (hook, L-bracket, enclosure, hole block, …), made by the existing OpenCascade tooling; Tools mode's sample list uses them.
   - Done when: each sample opens in the Tools mode as STEP with named faces.
   - Outcome: `tools/make_step_samples.mjs` builds the 8 listed samples from exact OpenCascade solids (volumes match the STLs); the Tools mode's sample list opens the STEP version and the drop area says STEP works best. `test_step_samples.py`; e2e `tools mode` opens the hook as STEP with face ids. Full pytest (1029) and e2e --quick (22 checks) green on the stack top, 2026-12-05.
-- [ ] **T-665 P2** [FB5] Which other tools to add or move (list for the owner's approval). · files: `research/`
+- [~] **T-665 P2** [FB5] Which other tools to add or move (list for the owner's approval). · files: `research/tools_mode_research.md` · owner: Claude (`task/T-665-tool-list`)
   - Do: from the research (Slant 3D design rules and others) a list of further hand-placed design tools and which of the existing extras move into the Tools mode; the owner approves before any is built.
   - Done when: the owner has approved a list; each approved tool becomes its own task.
+  - Outcome so far: the research and a 12-tool proposal (plus Split copied into Tools) are in `research/tools_mode_research.md`; waiting for the owner's choice.
 ## Done
 
   - Outcome: `thermal.simulate(snapshots=True)` keeps every spot's temperature when each layer is done (uint8, at most 150 layers; about 90 KB on the test part), for the run as sliced and the G-code plan's run (`api._replay`). The heat panel opens on **Replay**: 1 · Watch it print (beads coloured set / good to build on / too soft, clock, layer, fan; as sliced or with the plan), 2 · What we found (the worst layers, each with Show), 3 · What we change (the plan in sentences, Replay with the plan). Logic in `heatlogic.js` (Node-tested), e2e checks the story, the jump and that the plan's replay differs.
