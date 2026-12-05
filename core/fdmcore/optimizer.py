@@ -303,6 +303,17 @@ def design_hint(picks: list[dict], cands: list[dict], feasible: bool, change: st
     return {"reason": "costly", "material": rec.get("material_name", rec["material"]), "price_per_kg": rec["price_per_kg"]}
 
 
+def design_runs(strength_on: bool, depth: str, change: str) -> tuple[bool, bool]:
+    """Which local reinforcements a run tests: (modifier zones, design changes). Zones (slicer settings per region)
+    only at Complete; design changes (rounds, thicker weak spots, hidden gaps) whenever the user allows them, from
+    Extended up (T-657: the strength options include them), and design-only at every depth."""
+    if not strength_on:
+        return False, False
+    zones = depth == "complete" and change in ("slicer", "both")
+    design = change == "design" or (change == "both" and depth != "fast")
+    return zones, design
+
+
 def _shell_estimate(mesh, sh, p: Profile) -> tuple[float, float]:
     """Grams and minutes without a strength model (Quality, no loads): walls over the whole surface, infill inside."""
     from .checks import shell_infill_minutes
@@ -372,8 +383,7 @@ def estimate_runtime(mesh, *, depth: str = "extended", loads: list[dict] | None 
     n_own = 0 if (not strength_on or recipe_fixed or depth == "fast" or len(mats) <= 1) else min(len(mats) - 1, OWN_SEARCH_MATERIALS)
 
     # Reinforcement solves & edit mesh count
-    run_zones = strength_on and depth == "complete" and change in ("slicer", "both")
-    run_design = strength_on and ((depth == "complete" and change in ("design", "both")) or change == "design")
+    run_zones, run_design = design_runs(strength_on, depth, change)
     n_reinf_poses = min(n_poses, REINF_POSES[depth]) if (run_zones or run_design) else 0
     full_reinf = depth == "complete"
 
@@ -850,8 +860,7 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
         emit()
 
     # ---------- 7. Local reinforcements (Complete depth, and design-only at every depth). ----------
-    run_zones = strength_on and depth == "complete" and change in ("slicer", "both")
-    run_design = strength_on and ((depth == "complete" and change in ("design", "both")) or change == "design")
+    run_zones, run_design = design_runs(strength_on, depth, change)
     if (run_zones or run_design) and not over("reinforce"):
         progress.report(0.78, "Testing local reinforcements")
         reinf_poses = ranked_poses[:REINF_POSES[depth]]
@@ -868,9 +877,9 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
         if added == 0:
             skipped.append({"what": "reinforcements",
                             "why": "Tested local reinforcements at the weak spots, but none improved on the standard print here."})
-    elif strength_on and change == "both" and depth != "complete":
+    elif strength_on and change == "both" and depth == "fast":
         skipped.append({"what": "design additions",
-                        "why": "Local reinforcements and design additions run in Complete depth."})
+                        "why": "Rounds, thicker weak spots and hidden gaps are tried from Extended up."})
 
     # ---------- 8. Pick 2–4 distinct options; honest result when nothing reaches the target. ----------
     progress.report(0.92, "Picking options")

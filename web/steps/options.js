@@ -12,12 +12,13 @@ import { OptionColumn, ConstraintsBar } from "../ui/options.js";
 import { NumberField } from "../ui/numberfield.js";
 import { Select } from "../ui/select.js";
 import { ProgressCard } from "../ui/progress.js";
-import { openModal } from "../ui/overlay.js";
+import { openModal, showToast } from "../ui/overlay.js";
 import { registerStep } from "../shell.js";
 import { t } from "../i18n.js";
 import { activeNozzles, optimizeArgs, orderedMaterials } from "./args.js";
 import { STAGES, STAGE_OF, start as startAnalysis } from "./analyse.js";
 import { formatLayerHeight, formatSafety, formatSafetyRange } from "./format.js";
+import { withOptionPending } from "./fixes.js";
 
 // Comparison order: [row key, label key].
 export const ROWS = [
@@ -225,12 +226,21 @@ function valueEditor(store, services, options, i, key) {
     Button({ label: t("ui.cancel"), size: "small", variant: "ghost", onClick: cancel })));
 }
 
+const f32 = (b) => (b instanceof Float32Array ? b : new Float32Array(new Uint8Array(b).slice().buffer));
+
+/** Choose ``o``: its design changes (T-657) wait in Problems' batch, replacing an earlier option's. */
+function choose(store, o) {
+  const pending = withOptionPending(store.get().pending, o, f32);
+  store.set({ option: o, pending });
+  if (o.edits?.length) showToast({ message: t("options.editsQueued", { count: o.edits.length }) });
+}
+
 function use(store, go, o) {
-  const pick = () => { store.set({ option: o }); go("sim"); };
+  const pick = () => { choose(store, o); go("sim"); };
   if (o.meets_target === false || o.below_target) {
     // Decision 2: usable after a clear warning, and the warning travels with the export.
     openModal({ title: t("options.lowTitle"), body: t("options.lowBody", { sf: formatSafety(o.safety), target: o.target }),
-      actions: [{ label: t("ui.cancel"), variant: "ghost" }, { label: t("options.useAnyway"), variant: "primary", onClick: () => { store.set({ option: { ...o, warning: "below_target" } }); go("sim"); } }] });
+      actions: [{ label: t("ui.cancel"), variant: "ghost" }, { label: t("options.useAnyway"), variant: "primary", onClick: () => { choose(store, { ...o, warning: "below_target" }); go("sim"); } }] });
   } else pick();
 }
 

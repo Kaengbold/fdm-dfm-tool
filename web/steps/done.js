@@ -33,6 +33,7 @@ let checked = null; // {key, check, design} when Done had to run the check itsel
 let gcodeCooled = false; // Download G-code on Done: plain vs cooling-optimized (T-615)
 let slicerAvail = null; // null | true | false: whether the browser OrcaSlicer WASM is available
 let slicerChecking = false;
+let moreOpen = false; // More tools stays open across re-renders (slicer changes and checks arrive later)
 
 function checkSlicer(services) {
   if (slicerAvail !== null || slicerChecking) return;
@@ -395,7 +396,8 @@ registerStep("done", {
       h("div", {}, h("b", {}, t(`done.tool.${k}`)), " ", h("span", {}, t(`done.tool.${k}.text`))),
       Button({ label: t("done.tool.open"), size: "small", variant: "ghost", onClick: () => openTool(k, go) })));
     const inUse = extrasInUse(s);
-    body.append(Disclosure({ label: t("done.more"), summary: inUse.length ? inUse.join(" · ") : null, open: inUse.length > 0, content: h("ul", { class: "done-tools" }, tools) }));
+    body.append(Disclosure({ label: t("done.more"), summary: inUse.length ? inUse.join(" · ") : null, open: moreOpen || inUse.length > 0,
+      content: h("ul", { class: "done-tools" }, tools), onToggle: (v) => { moreOpen = v; } }));
     if (s.pauses?.length) {
       body.append(h("p", { class: "ui-hint" }, t("done.pauses", { heights: s.pauses.map((z) => `${z} mm`).join(", ") }), " ",
         h("button", { type: "button", class: "ui-link", onclick: () => store.set({ pauses: [] }) }, t("done.pausesOff"))));

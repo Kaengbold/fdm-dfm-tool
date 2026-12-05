@@ -129,7 +129,7 @@ registerStep("analyse", {
     const est = (d) => (estimates.values[d] != null ? roughTime(estimates.values[d]) : null);
     const options = [
       { value: "fast", title: t("analyse.fast"), meta: est("fast"), line: t("analyse.fastLine") },
-      { value: "extended", title: t("analyse.extended"), meta: est("extended"), line: t("analyse.extendedLine") },
+      { value: "extended", title: t("analyse.extended"), meta: est("extended"), line: t(designAllowed && !quality ? "analyse.extendedLineDesign" : "analyse.extendedLine") },
     ];
     if (!quality) options.push({ value: "complete", title: t("analyse.complete"), meta: est("complete"), line: t("analyse.completeLine"), disabled: !designAllowed });
     const depth = !quality || s.depth !== "complete" ? s.depth : "extended";
