@@ -16,3 +16,9 @@ export async function stepWithEdits(stepBytes, bodyVolume, edits) {
   const plain = edits.map(({ id, op, title, mesh, pieces, piece_ops, intent }) => ({ id, op, title, mesh, pieces, piece_ops, intent }));
   return run({ stepBytes, bodyVolume, edits: plain });
 }
+
+/** Preview hollowing a STEP solid in OpenCascade (T-677): returns {cavitySoup, beforeVolume, afterVolume, removedVolume}. */
+export async function stepHollowPreview(stepBytes, bodyVolume, edits, hollow) {
+  const plain = (edits ?? []).map(({ id, op, title, mesh, pieces, piece_ops, intent }) => ({ id, op, title, mesh, pieces, piece_ops, intent }));
+  return run({ action: "hollowPreview", stepBytes, bodyVolume, edits: plain, hollow });
+}

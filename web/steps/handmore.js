@@ -8,6 +8,7 @@
 // Counterbore bridge (T-671): click a downward-facing stepped hole; add two bridge step layers or a one-layer cover.
 // Magnet pocket (T-672): click a flat face; an open pocket, a closed pause-drop pocket, or a snap-in side slot.
 // Snap-fit clip (T-676): click a side face; a cantilever clip flat along the bed (layers along the arm) or its catch.
+// Hollow solid (T-677): on STEP parts, click a face to open (or keep closed) and shell to even 1.5–2.5 mm walls.
 import { h } from "../ui/dom.js";
 import { SegmentedControl } from "../ui/choice.js";
 import { NumberField } from "../ui/numberfield.js";
@@ -182,4 +183,57 @@ export const clipTool = makeTool("clip", clipState,
 clipTool.fresh = () => ({ point: null });
 clipTool.onPick = pickAt(clipTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool };
+// ---------- Hollow out a solid block (STEP parts) ----------
+
+const hollowState = { mode: "open", wall: 2, point: null, edit: null, error: null, busy: false };
+const hollowReady = () => hollowState.mode === "closed" || Boolean(hollowState.point);
+export const hollowTool = makeTool("hollow", hollowState,
+  async (_s, services) => {
+    const src = services.getPart?.();
+    if (!src?.stepBytes) throw new Error(t("hand.hollow.needStep"));
+    const { stepHollowPreview } = await import("../stepwrite.js");
+    const open = hollowState.mode === "open";
+    const wall = Math.min(2.5, Math.max(1.5, Number(hollowState.wall) || 2));
+    const hollow = { wall, open, point: open ? hollowState.point : null };
+    const r = await stepHollowPreview(src.stepBytes, src.stepVolume, src.stepEdits ?? [], hollow);
+    const cm3 = (r.removedVolume / 1000).toFixed(1);
+    const id = `hand-hollow-${open ? "open" : "closed"}-${wall.toFixed(1)}` +
+      (open && hollowState.point ? `-${hollowState.point.map((v) => Math.round(v * 10)).join("_")}` : "");
+    return {
+      id,
+      rule: "hand_hollow",
+      title: open ? t("hand.hollow.titleOpen", { wall }) : t("hand.hollow.titleClosed", { wall }),
+      description: open ? t("hand.hollow.descOpen", { wall, cm3 }) : t("hand.hollow.descClosed", { wall, cm3 }),
+      op: "cut",
+      mesh: r.cavitySoup,
+      pieces: r.cavitySoup.length ? [r.cavitySoup.length / 9] : [],
+      warnings: open ? [] : [t("hand.hollow.closedWarn")],
+      intent: { op: "hollow", params: { wall_mm: wall, open }, refs: open ? { point: hollowState.point } : {} },
+    };
+  },
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const src = services.getPart?.();
+    if (!src?.stepBytes) {
+      body.append(h("p", { class: "ui-hint", dataset: { role: "hollow-need-step" } }, t("hand.hollow.needStep")));
+      return;
+    }
+    const ask = () => { if (hollowReady()) tool.ask(store, services); };
+    body.append(h("p", { class: "ui-hint" }, t("hand.hollow.how")),
+      SegmentedControl({ label: t("hand.hollow.mode"), size: "small", value: st.mode,
+        options: ["open", "closed"].map((v) => ({ value: v, label: t(`hand.hollow.${v}`) })),
+        onChange: (v) => { st.mode = v; st.edit = null; ask(); services.rerender(); } }),
+      h("p", { class: "ui-hint" }, t(`hand.hollow.${st.mode}.line`)),
+      NumberField({ label: t("hand.hollow.wall"), value: st.wall, min: 1.5, max: 2.5, units: [{ value: "mm", label: "mm" }],
+        onChange: (v) => { if (v != null && v !== st.wall) { st.wall = v; ask(); } } }),
+      h("p", { class: "ui-hint" }, t("hand.hollow.wallHint")));
+    status(tool, body, store, services, hollowReady() ? null : t("hand.hollow.pick"));
+  });
+hollowTool.fresh = () => ({ point: null, mode: "open" });
+hollowTool.onPick = (hit, store, services) => {
+  if (!services.getPart?.()?.stepBytes) return;
+  hollowState.point = hit.point;
+  hollowTool.ask(store, services);
+};
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool };

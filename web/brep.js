@@ -110,6 +110,24 @@ export function edgesThrough(oc, solid, points, tol = 0.1) {
   return [...hit].map((i) => edges[i]);
 }
 
+/** The B-rep face of ``solid`` closest to ``point`` (part coordinates, within ``tol`` mm): {face, index}. */
+export function faceAt(oc, solid, point, tol = 0.5) {
+  const all = faces(oc, solid);
+  const dist = new oc.BRepExtrema_DistShapeShape();
+  dist.LoadS1(new oc.BRepBuilderAPI_MakeVertex(pnt(oc, point)).Vertex());
+  let best = -1, bestD = tol;
+  for (const [i, f] of all.entries()) {
+    dist.LoadS2(f);
+    if (dist.Perform(progress(oc)) && dist.IsDone() && dist.Value() <= bestD) {
+      bestD = dist.Value();
+      best = i;
+    }
+  }
+  dist.delete?.();
+  if (best < 0) throw new Error("Click a face on the part to open");
+  return { face: all[best], index: best };
+}
+
 /** What kind of surface each face is ("plane", "cylinder", "torus", …), with the radius of cylinders. */
 export function surfaces(oc, shape) {
   const names = Object.fromEntries(Object.entries(oc.GeomAbs_SurfaceType).map(([k, v]) => [v, k.replace("GeomAbs_", "").toLowerCase()]));
@@ -278,6 +296,71 @@ function boolean(oc, shape, tool, add) {
   return b.Shape();
 }
 
+/**
+ * Hollow a solid to even walls of thickness ``wall`` mm (T-677): ``open: true`` removes the face at ``point`` (or
+ * ``faceId``) using BRepOffsetAPI_MakeThickSolid; ``open: false`` offsets the whole solid inward with
+ * BRepOffsetAPI_MakeOffsetShape and cuts out the inner cavity so the shell stays closed. Throws a plain message when
+ * the part is too thin or complex to hollow cleanly.
+ */
+export function hollowSolid(oc, solid, { wall = 2.0, open = true, point = null, faceId = null } = {}) {
+  const t = Number(wall);
+  if (!Number.isFinite(t) || t < 0.5 || t > 10) throw new Error("Wall thickness must be between 0.5 and 10 mm");
+  const before = volume(oc, solid);
+  if (!(before > 1e-3)) throw new Error("This part has no solid volume to hollow");
+  const joins = [oc.GeomAbs_JoinType.GeomAbs_Intersection, oc.GeomAbs_JoinType.GeomAbs_Arc];
+  const mode = oc.BRepOffset_Mode.BRepOffset_Skin;
+  let lastErr = null;
+  if (open) {
+    const all = faces(oc, solid);
+    const face = faceId != null && all[faceId] ? all[faceId] : point ? faceAt(oc, solid, point).face : null;
+    if (!face) throw new Error("Click the face on the part to open");
+    for (const join of joins) {
+      const list = new oc.NCollection_List_TopoDS_Shape();
+      list.Append(face);
+      const ts = new oc.BRepOffsetAPI_MakeThickSolid();
+      try {
+        ts.MakeThickSolidByJoin(solid, list, -t, 1e-3, mode, false, false, join, false, progress(oc));
+        if (ts.IsDone()) {
+          const shape = ts.Shape();
+          const after = volume(oc, shape);
+          if (isValid(oc, shape) && after > 1e-3 && after < before - 1e-3) return shape;
+        }
+      } catch (e) {
+        lastErr = e;
+      } finally {
+        ts.delete?.();
+        list.delete?.();
+      }
+    }
+  } else {
+    for (const join of joins) {
+      const os = new oc.BRepOffsetAPI_MakeOffsetShape();
+      try {
+        os.PerformByJoin(solid, -t, 1e-3, mode, false, false, join, false, progress(oc));
+        if (os.IsDone()) {
+          const inner = os.Shape();
+          if (isValid(oc, inner) && volume(oc, inner) > 1e-3) {
+            const shape = boolean(oc, solid, inner, false);
+            const after = volume(oc, shape);
+            if (isValid(oc, shape) && after > 1e-3 && after < before - 1e-3) return shape;
+          }
+        }
+      } catch (e) {
+        lastErr = e;
+      } finally {
+        os.delete?.();
+      }
+    }
+  }
+  const detail = lastErr?.message ? ` (${lastErr.message})` : "";
+  throw new Error(`This part is too thin or complex to hollow with ${t} mm walls: try thinner walls or a simpler solid block${detail}`);
+}
+
+/** The material removed by hollowing ``solid`` into ``hollowed``, for previewing the cavity in the viewport. */
+export function hollowCavity(oc, solid, hollowed) {
+  return boolean(oc, solid, hollowed, false);
+}
+
 /** The edit's triangle pieces of one kind ("add" / "cut"), each sewn into a solid. */
 function pieceSolids(oc, edit, op) {
   const out = [];
@@ -316,34 +399,61 @@ export function applyEdits(oc, solid, edits, { exact = true } = {}) {
       toMesh(e, err);
     }
   }
-  for (const op of ["add", "cut"]) {
-    for (const e of edits) {
-      const note = notes.get(e);
-      if (note.how === "exact" && CORNER_OPS.includes(e.intent.op)) continue; // done above
-      if (note.how === "exact") {
-        try {
-          if (!e.intent.shapes?.length) throw new Error("no exact shape for this change");
-          let next = shape;
-          for (const s of e.intent.shapes) if (Boolean(s.add) === (op === "add")) next = boolean(oc, next, shapeSolid(oc, s), op === "add");
-          if (!isValid(oc, next)) throw new Error("the result wasn't a valid solid");
-          shape = next;
-          continue;
-        } catch (err) {
-          toMesh(e, err);
-        }
-      }
-      if (note.how === "skipped") continue;
+  // Group remaining edits around any hollow step so order before/after hollowing is kept, while every batch still
+  // runs additions before cuts.
+  const groups = [[]];
+  for (const e of edits) {
+    const note = notes.get(e);
+    if (note.how === "exact" && CORNER_OPS.includes(e.intent.op)) continue;
+    if (e.intent?.op === "hollow") {
+      groups.push(e, []);
+    } else {
+      groups.at(-1).push(e);
+    }
+  }
+  for (const g of groups) {
+    if (!Array.isArray(g)) {
+      const note = notes.get(g);
       try {
-        const ops = e.pieces.filter((_, i) => (e.piece_ops?.[i] ?? e.op) === op).length;
-        if (ops > MAX_FACET_PIECES) throw new Error("too many faceted pieces to add to the CAD part");
-        let next = shape;
-        for (const piece of pieceSolids(oc, e, op)) next = boolean(oc, next, piece, op === "add");
-        if (!isValid(oc, next)) throw new Error("the faceted change wasn't a valid solid either");
-        const before = volume(oc, shape);
-        if (ops && (volume(oc, next) - before) * (op === "add" ? 1 : -1) < -1e-6 * before) throw new Error("the faceted change came out the wrong way round");
-        shape = next;
+        shape = hollowSolid(oc, shape, {
+          wall: g.intent.params?.wall_mm ?? 2.0,
+          open: g.intent.params?.open ?? true,
+          point: g.intent.refs?.point ?? null,
+          faceId: g.intent.refs?.faceId ?? null,
+        });
       } catch (err) {
-        Object.assign(note, { how: "skipped", why: [note.why, err?.message ?? String(err)].filter(Boolean).join("; ") });
+        Object.assign(note, { how: "skipped", why: err?.message ?? String(err) });
+      }
+      continue;
+    }
+    for (const op of ["add", "cut"]) {
+      for (const e of g) {
+        const note = notes.get(e);
+        if (note.how === "exact") {
+          try {
+            if (!e.intent.shapes?.length) throw new Error("no exact shape for this change");
+            let next = shape;
+            for (const s of e.intent.shapes) if (Boolean(s.add) === (op === "add")) next = boolean(oc, next, shapeSolid(oc, s), op === "add");
+            if (!isValid(oc, next)) throw new Error("the result wasn't a valid solid");
+            shape = next;
+            continue;
+          } catch (err) {
+            toMesh(e, err);
+          }
+        }
+        if (note.how === "skipped") continue;
+        try {
+          const ops = e.pieces.filter((_, i) => (e.piece_ops?.[i] ?? e.op) === op).length;
+          if (ops > MAX_FACET_PIECES) throw new Error("too many faceted pieces to add to the CAD part");
+          let next = shape;
+          for (const piece of pieceSolids(oc, e, op)) next = boolean(oc, next, piece, op === "add");
+          if (!isValid(oc, next)) throw new Error("the faceted change wasn't a valid solid either");
+          const before = volume(oc, shape);
+          if (ops && (volume(oc, next) - before) * (op === "add" ? 1 : -1) < -1e-6 * before) throw new Error("the faceted change came out the wrong way round");
+          shape = next;
+        } catch (err) {
+          Object.assign(note, { how: "skipped", why: [note.why, err?.message ?? String(err)].filter(Boolean).join("; ") });
+        }
       }
     }
   }

@@ -1,5 +1,6 @@
 // Writes the STEP parts the browser test loads: tools/fixtures/l_bracket.step (an L-bracket with a sideways Ø8 and
-// an upright Ø6 hole) and counterbore_block.step (a block with two M3 counterbores opening at the bottom). Dev-only:
+// an upright Ø6 hole), counterbore_block.step (a block with two M3 counterbores opening at the bottom) and
+// solid_block.step (a 40 × 30 × 20 mm solid block for hollowing, T-677). Dev-only:
 //   npm install --no-save --prefix tools replicad-opencascadejs@1.1.0
 import Module from "replicad-opencascadejs";
 import fs from "node:fs";
@@ -35,3 +36,6 @@ for (const x of [-10, 10]) {
   block = new oc.BRepAlgoAPI_Cut(block, cylinder([x, 0, -1], [0, 0, 1], 1.7, 12), range()).Shape();
 }
 save(block, "counterbore_block.step");
+
+// 40 × 30 × 20 mm solid block for shelling / hollowing tests (T-677).
+save(box(-20, -15, 0, 40, 30, 20), "solid_block.step");

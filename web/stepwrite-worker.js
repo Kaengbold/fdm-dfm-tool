@@ -7,7 +7,7 @@
 // Content Security Policy forbids (T-327); a worker started from a file of this site doesn't take on
 // the page's policy.
 import { answerJobs, checkedFetch } from "./jobworker.js";
-import { applyEdits, solids, tessellate, volume } from "./brep.js";
+import { applyEdits, hollowCavity, hollowSolid, solids, tessellate, volume } from "./brep.js";
 
 // Resolved against this module, so the self-hosted build can swap in a relative "../vendor/..." path.
 const OC_URL = new URL("https://cdn.jsdelivr.net/npm/replicad-opencascadejs@1.1.0/dist/replicad_single.js", import.meta.url).href;
@@ -37,6 +37,21 @@ async function opencascade() {
 
 const progress = (oc) => new oc.Message_ProgressRange();
 
+/** Read ``stepBytes`` and pick the solid matching ``bodyVolume`` (mm³). */
+function readSolid(oc, stepBytes, bodyVolume) {
+  oc.FS.writeFile("/in.step", stepBytes);
+  try {
+    const reader = new oc.STEPControl_Reader();
+    if (reader.ReadFile("/in.step") !== oc.IFSelect_ReturnStatus.IFSelect_RetDone) throw new Error("Could not read the original STEP file");
+    reader.TransferRoots(progress(oc));
+    const all = solids(oc, reader.OneShape());
+    if (!all.length) throw new Error("No solid in the original STEP file");
+    return all.reduce((best, s) => (Math.abs(volume(oc, s) - bodyVolume) < Math.abs(volume(oc, best) - bodyVolume) ? s : best));
+  } finally {
+    try { oc.FS.unlink("/in.step"); } catch {}
+  }
+}
+
 /**
  * The original STEP with design edits applied: {out: STEP bytes, notes (per edit: exact, mesh or skipped, and why),
  * soup + faceIds: the result's triangles and B-rep face of each, for showing it and checking it again}.
@@ -45,23 +60,38 @@ const progress = (oc) => new oc.Message_ProgressRange();
  */
 async function stepWithEdits(stepBytes, bodyVolume, edits) {
   const oc = await opencascade();
-  oc.FS.writeFile("/in.step", stepBytes);
-  const reader = new oc.STEPControl_Reader();
-  if (reader.ReadFile("/in.step") !== oc.IFSelect_ReturnStatus.IFSelect_RetDone) throw new Error("Could not read the original STEP file");
-  reader.TransferRoots(progress(oc));
-  const all = solids(oc, reader.OneShape());
-  if (!all.length) throw new Error("No solid in the original STEP file");
-  const solid = all.reduce((best, s) => (Math.abs(volume(oc, s) - bodyVolume) < Math.abs(volume(oc, best) - bodyVolume) ? s : best));
+  const solid = readSolid(oc, stepBytes, bodyVolume);
   const { shape, notes } = applyEdits(oc, solid, edits);
   const writer = new oc.STEPControl_Writer();
   writer.Transfer(shape, oc.STEPControl_StepModelType.STEPControl_AsIs, true, progress(oc));
   if (writer.Write("/out.step") !== oc.IFSelect_ReturnStatus.IFSelect_RetDone) throw new Error("Could not write the STEP file");
   const out = oc.FS.readFile("/out.step");
-  for (const f of ["/in.step", "/out.step"]) oc.FS.unlink(f);
+  try { oc.FS.unlink("/out.step"); } catch {}
   return { out, notes, ...tessellate(oc, shape) };
 }
 
-answerJobs(async ({ stepBytes, bodyVolume, edits }) => {
+/** Preview hollowing the STEP solid (with any earlier edits applied first): returns the cavity mesh and volumes. */
+async function hollowPreview(stepBytes, bodyVolume, edits, hollow) {
+  const oc = await opencascade();
+  const solid = readSolid(oc, stepBytes, bodyVolume);
+  const current = edits?.length ? applyEdits(oc, solid, edits).shape : solid;
+  const beforeVolume = volume(oc, current);
+  const hollowed = hollowSolid(oc, current, hollow);
+  const afterVolume = volume(oc, hollowed);
+  let cavitySoup = new Float32Array(0);
+  try {
+    cavitySoup = tessellate(oc, hollowCavity(oc, current, hollowed)).soup;
+  } catch {
+    // Preview ghost is optional if cavity boolean is degenerate; the hollowed solid itself is valid.
+  }
+  return { cavitySoup, beforeVolume, afterVolume, removedVolume: Math.max(0, beforeVolume - afterVolume) };
+}
+
+answerJobs(async ({ action, stepBytes, bodyVolume, edits, hollow }) => {
+  if (action === "hollowPreview") {
+    const result = await hollowPreview(stepBytes, bodyVolume, edits, hollow);
+    return { result, transfer: [result.cavitySoup.buffer] };
+  }
   const result = await stepWithEdits(stepBytes, bodyVolume, edits);
   return { result, transfer: [result.out.buffer, result.soup.buffer, result.faceIds.buffer] };
 });
