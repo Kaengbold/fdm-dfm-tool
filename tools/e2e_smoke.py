@@ -1649,7 +1649,7 @@ def _tools_step(page) -> list[str]:
 
 def check_new_ui_workshop_more(browser, site: str) -> str:
     """The Tools mode's second round of hand tools (T-666 …), each on a sample opened as STEP, applied and written back
-    into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667), a teardrop and a flat roof on the hole block (T-668)."""
+    into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667), a teardrop and a flat roof on the hole block (T-668), gussets in the L-bracket's corner (T-669)."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1672,6 +1672,7 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append("every change exact in the STEP")
+        # Gussets (T-669) are tried on the L-bracket below; first the hole block.
         # Teardrop (T-668) on the hole block's sideways hole along X (both halves, the upright hole cuts it in two),
         # a flat roof on the one along Y.
         _tools_open(page, site, "Hole block", "hole_block.step")
@@ -1684,6 +1685,15 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"teardrop + flat roof −{removed:.0f} mm³, exact in the STEP")
+        # Gussets (T-669): three in the L-bracket's inside corner.
+        _tools_open(page, site, "L-bracket", "l_bracket.step")
+        title = _tools_place(page, "gussets", [-24.5, 0, 5.5])
+        assert title == "3 gussets in this corner", title
+        added = _tools_apply(page)
+        assert abs(added - 288) < 20, added
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"{title} +{added:.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

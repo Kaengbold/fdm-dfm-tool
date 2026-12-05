@@ -195,3 +195,38 @@ def test_an_upright_hole_needs_no_roof():
         api.hand_roof([6, 0, 25], UP)
     with pytest.raises(ValueError, match="round hole"):
         api.hand_roof([10, 10, 30], UP)
+
+
+# ---------------------------------------------------------------- T-669 45° gussets at an inside corner
+
+
+def test_gussets_spread_along_the_l_brackets_corner():
+    """Three gussets in the L-bracket's inside corner (30 mm long): 8 × 8 mm triangles, 3 mm thick (60 % of the 5 mm
+    wall): 3 × 32 × 3 = 288 mm³, centred at 5, 15 and 25 mm along it; exact prisms."""
+    part = _load("l_bracket")
+    edit = api.hand_gussets([-24.5, 0, 5.5], UP)
+    assert edit["title"] == "3 gussets in this corner" and edit["warnings"] == [] and edit["op"] == "add"
+    assert len(edit["intent"]["shapes"]) == 3 and all(s["kind"] == "prism" for s in edit["intent"]["shapes"])
+    out = _applied(part, edit)
+    assert out.volume() - part.volume() == pytest.approx(288, rel=0.03)
+    ys = sorted(np.mean(np.asarray(s["outline"])[:, 1]) + s["extrude"][1] / 2 for s in edit["intent"]["shapes"])
+    assert ys == pytest.approx([-10, 0, 10], abs=0.05)
+
+
+def test_gussets_under_a_ledge_hang_no_more_than_the_material_allows():
+    """Under the mushroom's cap the gusset's sloped face looks down: at 45° it prints, so nothing new hangs over."""
+    part = _load("mushroom")
+    edit = api.hand_gussets([5.3, 0, 19.7], UP, 10, None, 1)
+    out = _applied(part, edit)
+    assert out.volume() - part.volume() == pytest.approx(10 * 10 / 2 * 3.6, rel=0.05)  # 60 % of the 6 mm cap
+    assert _hanging_area(out) <= _hanging_area(part) + 1e-6
+    assert any("thicker than" in w.lower() for w in api.hand_gussets([5.3, 0, 19.7], UP, 10, 5.0, 1)["warnings"])
+
+
+def test_an_upright_corner_gets_no_gussets():
+    _load("enclosure")
+    with pytest.raises(ValueError, match="stands upright"):
+        api.hand_gussets([37.9, 27.9, 20], UP)
+    _load("l_bracket")
+    with pytest.raises(ValueError, match="No inside corner"):
+        api.hand_gussets([29.9, 0, 4.9], UP)  # an outside edge

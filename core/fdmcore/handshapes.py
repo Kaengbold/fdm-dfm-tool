@@ -518,3 +518,112 @@ def roof_edit(mesh: Mesh, features: list[dict], point, up, shape: str = "teardro
                                 [_prism_shape([q - half for q in kite], 2 * half, add=False)], regions=[f["region"]]))
     edit["warnings"] = ["This hole is small enough to print fine as it is"] if d < 3.0 else []
     return edit
+
+
+# ---------------------------------------------------------------- T-669 45° gussets at an inside corner
+
+GUSSET_SIZE_RANGE = (2.0, 60.0)  # mm, how far each gusset reaches along the faces
+GUSSET_WALL_SHARE = 0.6  # moulding rule: ribs and gussets at most 60 % of the wall (Protolabs, research note)
+MAX_GUSSETS = 20
+
+
+def _on_face(mesh: Mesh, p: np.ndarray, n: np.ndarray) -> bool:
+    """Is ``p`` on the part's surface, on a face looking along ``n``?"""
+    from .api.zones import _surface_normal
+
+    m = _surface_normal(mesh, p, tol=0.15)
+    return m is not None and m @ n > 0.95
+
+
+def _leg(mesh: Mesh, base: np.ndarray, t: np.ndarray, n: np.ndarray, want: float) -> float:
+    """How far a gusset can reach from the corner along a face (direction ``t``, normal ``n``) and stay on it."""
+    for k in np.linspace(1.0, 0.2, 17):
+        if _on_face(mesh, base + t * want * k, n):
+            return want * k
+    return 0.0
+
+
+def gusset_edit(mesh: Mesh, point, up, size: float = 8.0, thickness: float | None = None, count: int = 3,
+                line_width: float = 0.42, max_overhang_deg: float = 45.0, edit_id: str = "hand-gussets") -> dict:
+    """Triangular gussets in the inside corner nearest ``point``: ``count`` of them spread along the corner, each
+    reaching ``size`` mm along both faces, ``thickness`` mm thick (default 60 % of the thinner wall, at least 2 lines).
+    The sloped face is kept within ``max_overhang_deg`` of upright in build direction ``up`` (a leg is lengthened when
+    it would hang over more), so they print without support. Exact prisms for STEP."""
+    from .features import _edit, _intent, _prism, _prism_shape
+    from .handedits import edge_chain, nearest_edge, sharp_edges
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    size = float(np.clip(size, *GUSSET_SIZE_RANGE))
+    count = int(np.clip(count, 1, MAX_GUSSETS))
+    edges = sharp_edges(mesh)
+    seed = nearest_edge(edges, point)
+    if seed is None or not edges[seed]["concave"]:
+        raise ValueError("No inside corner there: click where two faces meet inside, like a wall on a base")
+    ks = edge_chain(edges, seed)
+    segs = [edges[k] for k in ks]
+    lengths = np.array([np.linalg.norm(e["b"] - e["a"]) for e in segs])
+    d0 = (segs[0]["b"] - segs[0]["a"]) / lengths[0]
+    if abs(d0 @ up) > 0.7:
+        raise ValueError("This corner stands upright: gussets across it would be flat plates hanging in the air. "
+                         "Use Round or chamfer an edge here instead")
+    e0 = segs[0]
+    walls = [thickness_at(mesh, e0["a"] * 0.5 + e0["b"] * 0.5 + e0[t] * min(size, 3.0), -e0[n]) for t, n in (("t1", "n1"), ("t2", "n2"))]
+    wall = min(w for w in walls if w > 0) if any(w > 0 for w in walls) else 2 * line_width
+    th = float(thickness) if thickness else max(2 * line_width, round(GUSSET_WALL_SHARE * wall, 1))
+    # Spread along the corner by length: a gusset every L / count, half a gap in from the ends.
+    total = float(lengths.sum())
+    at = (np.arange(count) + 0.5) * total / count
+    starts = np.concatenate([[0.0], np.cumsum(lengths)[:-1]])
+    pieces, shapes, short, steep = [], [], False, False
+    sin_max = np.sin(np.radians(max_overhang_deg))
+    for s_at in at:
+        i = int(np.clip(np.searchsorted(starts, s_at, side="right") - 1, 0, len(segs) - 1))
+        e = segs[i]
+        d = (e["b"] - e["a"]) / lengths[i]
+        base = e["a"] + d * (s_at - starts[i])
+        a, b = size, size
+        for _ in range(12):  # lengthen the more upright leg until the sloped face hangs over no more than the material can
+            p1, p2 = base + e["t1"] * a, base + e["t2"] * b
+            hyp = p2 - p1
+            nh = np.cross(hyp, d)
+            nh /= np.linalg.norm(nh)
+            if nh @ ((p1 + p2) / 2 - base) < 0:
+                nh = -nh
+            if nh @ up >= -sin_max - 1e-6:
+                break
+            if abs(e["t1"] @ up) > abs(e["t2"] @ up):
+                a *= 1.15
+            else:
+                b *= 1.15
+        else:
+            steep = True
+        a2, b2 = _leg(mesh, base, e["t1"], e["n1"], a), _leg(mesh, base, e["t2"], e["n2"], b)
+        if a2 < 1.0 or b2 < 1.0:
+            short = True
+            continue
+        short |= a2 < a - 1e-6 or b2 < b - 1e-6
+        # Each leg reaches OUT_MM into its face and as much further along it, so a2 / b2 show on the outside.
+        prof = [base - (e["n1"] + e["n2"]) * OUT_MM, base + e["t1"] * (a2 + OUT_MM) - e["n1"] * OUT_MM,
+                base + e["t2"] * (b2 + OUT_MM) - e["n2"] * OUT_MM]
+        half = d * th / 2
+        pieces.append(_prism(prof, half))
+        shapes.append(_prism_shape([q - half for q in prof], 2 * half, add=True))
+    if not pieces:
+        raise ValueError("The faces at this corner are too small for a gusset")
+    warnings = []
+    if short:
+        warnings.append("Some gussets are smaller where a face ends")
+    if steep:
+        warnings.append("These gussets' sloped face still hangs over a lot: they may need support")
+    if thickness and thickness > GUSSET_WALL_SHARE * wall + 1e-6:
+        warnings.append(f"Thicker than {GUSSET_WALL_SHARE:.0%} of the {wall:.1f} mm wall: thick gussets add weight and can leave sink marks")
+    if th < 2 * line_width - 1e-6:
+        warnings.append(f"Thinner than 2 lines of your nozzle ({2 * line_width:.2f} mm): they may not print solid")
+    count_made = len(pieces)
+    title = f"{count_made} gusset{'s' if count_made > 1 else ''} in this corner"
+    desc = (f"Triangles {size:.0f} mm along each face and {th:.1f} mm thick tie the two faces together: the corner bends "
+            "much less and breaks far later. Their sloped face prints without support.")
+    edit = _edit(edit_id, "hand_gusset", title, desc, pieces, op="add", param=None,
+                 intent=_intent("rib", {"thickness_mm": th, "count": count_made}, shapes))
+    edit["warnings"] = warnings
+    return edit

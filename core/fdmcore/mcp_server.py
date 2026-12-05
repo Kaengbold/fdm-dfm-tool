@@ -1185,6 +1185,19 @@ def shape_hole_top(point: list[float], output_path: str, up: list[float], shape:
             **_save_and_load_edits(api._require().mesh, [edit], output_path)}
 
 
+@server.tool()
+def add_gussets(point: list[float], output_path: str, up: list[float], size: float = 8.0, thickness: float | None = None,
+                count: int = 3, printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Gussets: ``count`` triangular gussets spread along the inside corner nearest ``point``
+    (part coordinates), reaching ``size`` mm along both faces, ``thickness`` mm thick (default 60 % of the wall, at
+    least 2 lines). Their sloped face is kept within the material's overhang in build direction ``up``; an upright
+    corner is refused (the plates would hang in the air). ``warnings`` in plain words. Saved as STL at
+    ``output_path`` and loaded as the part."""
+    edit = api.hand_gussets(point, up, size, thickness, count, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1268,6 +1281,7 @@ API_TOOLS = {
     "hand_ledge": "fill_under_ledge",
     "hand_hole": "add_fastener_hole",
     "hand_roof": "shape_hole_top",
+    "hand_gussets": "add_gussets",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP
