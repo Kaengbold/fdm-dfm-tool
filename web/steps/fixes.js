@@ -20,16 +20,26 @@ const designFix = (edit, findingId, modelLocked) => ({
   id: `edit:${findingId}:${edit.id}`, tag: "design", text: edit.title, editIds: [edit.id], changesModel: modelLocked,
 });
 
-/** Design edits that the engine offers without a finding. */
-export function optionalImprovements(design, { modelLocked = false } = {}) {
-  const fixes = new Map();
-  for (const e of design?.edits ?? []) {
-    if (e.source !== "other" || e.clash) continue;
-    const fix = fixes.get(e.title);
-    if (fix) fix.editIds.push(e.id);
-    else fixes.set(e.title, designFix(e, "other", modelLocked));
+const GOOD_ORDER = (e) => (e.id === "stress-chamfer" ? 0 : e.source === "strength" ? 1 : 2);
+
+/**
+ * Design good practice that no check found a failure for (T-651): the strength check's round / chamfer at the weak
+ * spot first (``source: "strength"``, which no finding owns), then the other rounds and chamfers (``"other"``). An edit
+ * that fixes a real problem (warping lifting a corner…) is under that problem instead (``source: "finding"``). Each
+ * row is shown like a finding with severity "good": {finding_id, title, line, strength, goodToDo, fix}. Edits with
+ * the same title (one round per corner) are one row.
+ */
+export function goodToDo(design, { modelLocked = false } = {}) {
+  const rows = new Map();
+  const edits = (design?.edits ?? []).filter((e) => !e.clash && (e.source === "strength" || e.source === "other"));
+  for (const e of [...edits].sort((a, b) => GOOD_ORDER(a) - GOOD_ORDER(b))) {
+    const row = rows.get(e.title);
+    if (row) { row.fix.editIds.push(e.id); continue; }
+    const fid = `good:${e.id}`;
+    rows.set(e.title, { finding_id: fid, title: e.title, line: e.description ?? null, strength: e.source === "strength",
+      goodToDo: e.source !== "strength" || e.good_to_do !== false, fix: designFix(e, fid, modelLocked) });
   }
-  return [...fixes.values()];
+  return [...rows.values()];
 }
 
 /**

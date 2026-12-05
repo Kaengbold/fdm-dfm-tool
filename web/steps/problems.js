@@ -403,15 +403,30 @@ registerStep("problems", {
       if (g.impact === "info" && worse) list.append(Disclosure({ label, summary: String(g.findings.length), content: rows }));
       else list.append(h("section", { class: "prob-group" }, h("h3", {}, label, " ", h("small", {}, String(g.findings.length))), rows));
     }
-    const improvements = F.optionalImprovements(res.design, { modelLocked });
-    if (improvements.length) {
-      const rows = improvements.map((fix) => FixRow({
-        fix: displayFix(fix),
-        onHoverFix: (fx) => showGhosts(store, services, fx),
-        onAdd: () => addFix(fix, null, store),
-      }));
-      list.append(h("section", { class: "prob-group" }, h("h3", {}, t("problems.optionalImprovements")),
-        h("div", { class: "prob-rows" }, rows)));
+    // Good to do (T-651): rounds and chamfers no check found a failure for, the weak-spot round first. Rows like a
+    // problem's, marked as optional; their one fix is the design change itself.
+    const good = F.goodToDo(res.design, { modelLocked });
+    if (good.length) {
+      const goodRow = (g) => {
+        const isOpen = openId === g.finding_id;
+        const fix = displayFix(g.fix);
+        return FindingRow({
+          finding: { title: g.title, line: [g.goodToDo ? t("problems.goodLine") : t("problems.goodWeakLine"), g.line].filter(Boolean).join(" "),
+            severity: "good", state: fix.added ? "pending" : null, fixes: [fix] },
+          expanded: isOpen,
+          onFocus: () => { openId = g.finding_id; services.stage.clearMarker(); showGhosts(store, services, g.fix); services.rerender(); },
+          onBlur: () => { if (openId === g.finding_id) { openId = null; showGhosts(store, services, null); services.rerender(); } },
+          onHoverFix: (fx) => showGhosts(store, services, fx ?? (openId === g.finding_id ? g.fix : null)),
+          onAdd: () => addFix(g.fix, null, store),
+          onAccept: () => store.set({ accepted: [...new Set([...(s.accepted ?? []), g.finding_id])] }),
+          onMore: () => openModal({ title: g.title, body: h("p", {}, g.line ?? ""), actions: [{ label: t("ui.close"), variant: "primary" }] }),
+        });
+      };
+      const shown = good.filter((g) => !(s.accepted ?? []).includes(g.finding_id));
+      if (shown.length) {
+        list.append(h("section", { class: "prob-group prob-group--good" }, h("h3", {}, t("problems.group.good"), " ", h("small", {}, String(shown.length))),
+          h("p", { class: "ui-hint" }, t("problems.goodHint")), h("div", { class: "prob-rows" }, shown.map(goodRow))));
+      }
     }
     if (!left.length) {
       const notRun = [];
