@@ -224,7 +224,7 @@ export function render({ body, store, services }) {
         },
         onCommit: () => services.rerender() });
       num.input.addEventListener("change", () => services.rerender());
-      slider = h("input", { type: "range", class: "tools-slider", min: String(lo), max: String(hi), step: "0.5",
+      slider = h("input", { type: "range", class: "tools-slider", min: String(lo), max: String(hi), step: "any",
         value: String(ui.at), "aria-label": t("tools.split.position"), dataset: { role: "split-slider" } });
       slider.addEventListener("input", () => {
         const v = round1(Number(slider.value));
