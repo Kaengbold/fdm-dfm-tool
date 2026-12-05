@@ -251,8 +251,9 @@ def test_complete_finds_stronger_or_lighter_on_bracket():
     api.set_expert({"analysis.strength_voxels": 3000})
     try:
         loads = _bracket_loads(corpus / "shelf_bracket.stl", 10)
+        # Extended tries design changes itself when they're allowed (T-657): compare with settings only.
         ext = api.optimize("balanced", loads, "extended", {"printer": "bambu_p1s"},
-                           constraints={"material": "pla"}, change="both")
+                           constraints={"material": "pla"}, change="slicer")
         comp = api.optimize("balanced", loads, "complete", {"printer": "bambu_p1s"},
                             constraints={"material": "pla"}, change="both")
         reinf = [o for o in comp["options"] if o.get("reinforced")]
@@ -276,6 +277,40 @@ def test_complete_finds_stronger_or_lighter_on_bracket():
                 assert ed["op"] in ("add", "cut")
                 assert isinstance(ed["mesh"], (bytes, bytearray)) and len(ed["mesh"]) > 0
                 assert sum(ed["pieces"]) == len(ed["mesh"]) // (9 * 4)
+    finally:
+        api.set_expert({})
+
+
+def test_design_runs_follow_depth_and_change():
+    assert optimizer.design_runs(True, "fast", "both") == (False, False)
+    assert optimizer.design_runs(True, "extended", "both") == (False, True)
+    assert optimizer.design_runs(True, "extended", "slicer") == (False, False)
+    assert optimizer.design_runs(True, "complete", "both") == (True, True)
+    assert optimizer.design_runs(True, "fast", "design") == (False, True)
+    assert optimizer.design_runs(False, "complete", "both") == (False, False)
+
+
+def test_extended_tries_design_changes_when_allowed():
+    """Settings and design at Extended: the options include the round / thicker weak spot / hidden gaps that pay
+    (T-657), as geometry edits (no slicer zones, those stay Complete's); Fast says where they start."""
+    api.set_expert({"analysis.strength_voxels": 3000})
+    try:
+        api.load((SAMPLES / "l_bracket.stl").read_bytes(), "l_bracket")
+        regs = api.regions()["regions"]
+        back = max((r for r in regs if r["normal"][0] < -0.9), key=lambda r: r["area_mm2"])["id"]
+        shelf = max((r for r in regs if r["normal"][2] > 0.9), key=lambda r: r["area_mm2"])["id"]
+        loads = [{"region": back, "kind": "fixed"}, {"region": shelf, "kind": "force", "kg": 10, "direction": "push"}]
+        ext = api.optimize("balanced", loads, "extended", {"printer": "bambu_p1s"},
+                           constraints={"material": "pla"}, change="both")
+        assert not any(s["what"] == "design additions" for s in ext["skipped"])
+        reinf = [o for o in ext["options"] if o.get("reinforced")]
+        assert reinf, f"the loaded L-bracket gains from hidden gaps; skipped={ext['skipped']}"
+        for o in reinf:
+            assert o["edits"] and all(z.get("kind") == "void" for z in o["zones"])
+        fast = api.optimize("balanced", loads, "fast", {"printer": "bambu_p1s"},
+                            constraints={"material": "pla"}, change="both")
+        assert any(s["what"] == "design additions" for s in fast["skipped"])
+        assert not any(o.get("reinforced") for o in fast["options"])
     finally:
         api.set_expert({})
 
@@ -398,3 +433,59 @@ def test_estimate_runtime_api_and_corpus_accuracy(monkeypatch):
     finally:
         api.set_expert({})
 
+
+
+def test_a_dearer_material_must_earn_its_place():
+    """Same time and plastic, PC at twice PLA's price per kg ranks below PLA for every goal but Strong barely (T-655)."""
+    base = {"minutes": 60, "total_g": 30, "support_g": 0, "safety": 5.0, "target": 3, "ease": 0.1, "warp_risk": "low", "owned": False}
+    pla, pc = {**base, "price_per_kg": 20}, {**base, "price_per_kg": 40}
+    for goal in ("balanced", "fast", "light", "quality", "strong"):
+        assert optimizer.goal_cost(pc, goal, pla) > optimizer.goal_cost(pla, goal, pla), goal
+    assert optimizer.price_premium(pc, "balanced") == pytest.approx(0.4)
+    assert optimizer.price_premium({**base, "price_per_kg": None}, "balanced") == 0.0
+
+
+def test_design_hint_when_only_an_expensive_material_reaches_the_target():
+    """Point to design changes when only a costly material (≥ 1.5 × PLA's price) reaches the target and a cheap one was
+    tried; not when a cheap one reaches it too, nor when design changes are already on (T-655)."""
+    cheap = {"material": "pla", "material_name": "PLA", "price_per_kg": 20, "meets_target": False}
+    dear = {"material": "pc", "material_name": "PC", "price_per_kg": 40, "meets_target": True, "recommended": True}
+    assert optimizer.design_hint([dear], [cheap, dear], True, "slicer") == {"reason": "costly", "material": "PC", "price_per_kg": 40}
+    assert optimizer.design_hint([dear], [{**cheap, "meets_target": True}, dear], True, "slicer") is None
+    assert optimizer.design_hint([dear], [dear], True, "slicer") is None
+    assert optimizer.design_hint([dear], [cheap, dear], True, "both") is None
+    assert optimizer.design_hint([cheap], [cheap], False, "slicer") == {"reason": "infeasible"}
+
+
+def _cand(minutes, grams, safety=4.0, material="pla", **extra):
+    return {"up": [0, 0, 1], "material": material, "material_name": material.upper(), "nozzle": "0.4", "layer_height": 0.2,
+            "walls": 2, "infill": round(grams / 100, 3), "top": 4, "bottom": 3, "minutes": minutes, "total_g": grams,
+            "support_g": 0.0, "safety": safety, "target": 3.0, "meets_target": safety >= 3.0, "ease": 0.0,
+            "price_per_kg": 20, "cost": grams * 0.02, "reinforced": False, "reinforcements": [], **extra}
+
+
+def test_best_three_for_the_goal_with_a_design_change_kept():
+    """T-658: the three best that differ, badged with what they do better; a verified design change takes the third
+    place when none of the three has one (T-657); everything else stays in More options."""
+    cands = [_cand(60, 20), _cand(50, 22), _cand(70, 15), _cand(80, 30, safety=8), _cand(61, 20.5),
+             _cand(90, 26, safety=6, reinforced=True, reinforcement_kind="fillet", reinforcements=[{"label": "3 mm round"}]),
+             _cand(40, 10, safety=2)]
+    picks = optimizer.pick_options(cands, "balanced", [])
+    assert len(picks) == optimizer.MAX_OPTIONS == 3
+    assert picks[0]["recommended"] and picks[-1]["badge"] == "Reinforced"
+    assert all(p["badge"] for p in picks)
+    more = optimizer.more_options(cands, picks, "balanced")
+    assert sum(r["shown"] for r in more) == 3
+    assert [r["meets_target"] for r in more] == sorted((r["meets_target"] for r in more), reverse=True)
+    assert more[-1]["safety"] == 2  # below the target: last, marked by meets_target
+    assert len(more) == len(cands)  # the two near-identical rows are different recipes (infill)
+
+
+def test_options_come_with_the_full_list(hook):
+    r = api.optimize("balanced", hook, "fast", {"printer": "bambu_p1s"}, constraints={"material": "pla"})
+    assert 1 <= len(r["options"]) <= 3
+    shown = [m for m in r["more"] if m["shown"]]
+    assert len(shown) == len(r["options"]) and all(m["checked"] for m in shown)
+    assert len(r["more"]) >= len(r["options"])
+    assert all(m["settings"]["wall_loops"] == str(m["walls"]) for m in r["more"])
+    json.dumps(r["more"])

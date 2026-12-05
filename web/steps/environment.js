@@ -1,7 +1,8 @@
 // Step 3: Environment ("Where will it be used?", T-532, plan §6).
 // Temperature ChoiceCards (+ custom °C NumberField), "What will it touch?" ToggleChips (with exclusive
 // "None of these"), live "Suitable: …" summary from the catalog (matching optimizer.py allowed_materials),
-// food-contact note, and an inline conflict card when a material locked in Setup doesn't fit.
+// food-contact note, an inline conflict card when a material locked in Setup doesn't fit, and every material with its
+// typical price, ticked when it fits: the user can untick one or tick a skipped one anyway (with the reason, T-654).
 import { registerStep } from "../shell.js";
 import { t } from "../i18n.js";
 import { h } from "../ui/dom.js";
@@ -9,8 +10,7 @@ import { Button } from "../ui/button.js";
 import { ChoiceCards } from "../ui/choice.js";
 import { ToggleChip } from "../ui/chip.js";
 import { NumberField } from "../ui/numberfield.js";
-import { Disclosure } from "../ui/disclosure.js";
-import { evaluateMaterials, TEMP_TIERS, TOUCH_IDS } from "./args.js";
+import { materialPicks, TEMP_TIERS, TOUCH_IDS } from "./args.js";
 
 const msg = (key, params) => ({ key, params });
 
@@ -21,6 +21,7 @@ const TOUCH_WORD_MSG = {
   oil_fuel: () => msg("env.touchWord.oil_fuel"),
   solvent: () => msg("env.touchWord.solvent"),
   skin: () => msg("env.touchWord.skin"),
+  sun: () => msg("env.touchWord.sun"),
 };
 
 function reasonMsg(reason) {
@@ -123,8 +124,9 @@ function render({ body, store }) {
     h("div", { class: "step-chips", role: "group", "aria-label": t("env.touches") }, ...touchChips, noneChip),
     touches.includes("food") && h("p", { class: "hint step-food-note" }, t("env.foodNote")));
 
-  // 3. Live "Suitable: …" summary + optional "More" details + locked-material conflict card
-  const evalRes = evaluateMaterials(catalog, s.profile, env);
+  // 3. Live "Suitable: …" summary + locked-material conflict card + the material list (T-654)
+  const picked = materialPicks(catalog, s.profile, env);
+  const evalRes = picked.eval;
   const topNames = evalRes.suitable.slice(0, 3).map((m) => m.name).join(", ");
   const extraCount = evalRes.suitable.length - 3;
   const liveTone = !evalRes.suitable.length ? "step-live--bad" : (!evalRes.hasVerified ? "step-live--warn" : "");
@@ -152,25 +154,37 @@ function render({ body, store }) {
         })));
   }
 
-  let detailsDisc = null;
-  const unverifiedList = evalRes.suitable.filter((m) => !m.verified);
-  if (evalRes.skipped.length || unverifiedList.length) {
-    const rows = [
-      ...evalRes.skipped.map((m) => h("li", {}, t("env.skippedRow", { material: m.name, reasons: m.reasons.map(reasonMsg) }))),
-      ...unverifiedList.map((m) => h("li", {}, t("env.unverifiedRow", {
-        material: m.name,
-        touches: m.unverified.map((id) => (TOUCH_WORD_MSG[id] ?? TOUCH_WORD_MSG.water)()),
-      }))),
-    ];
-    detailsDisc = Disclosure({
-      label: t("env.moreDetails"),
-      summary: evalRes.skipped.length ? t("env.moreSkipped", { count: evalRes.skipped.length }) : null,
-      content: h("ul", { class: "step-mat-list" }, ...rows),
-    });
-  }
+  const picks = env.picks ?? {};
+  const setPick = (row, on) => {
+    const next = { ...picks };
+    if (on === row.fits) delete next[row.id];
+    else next[row.id] = on;
+    patchEnv({ picks: next });
+  };
+  const note = (r) => {
+    if (!r.fits) return h("span", { class: "step-mat__note is-warn" }, r.ticked ? t("env.anyway", { material: r.name, reasons: r.reasons.map(reasonMsg) })
+      : t("env.skippedNote", { reasons: r.reasons.map(reasonMsg) }));
+    if (r.unverified.length) return h("span", { class: "step-mat__note" }, t("env.notVerifiedFor", { touches: r.unverified.map((id) => (TOUCH_WORD_MSG[id] ?? TOUCH_WORD_MSG.water)()) }));
+    return null;
+  };
+  const rows = picked.rows.map((r) => {
+    const chip = ToggleChip({ label: r.name, pressed: r.ticked, onChange: (on) => setPick(r, on) });
+    chip.dataset.focusKey = `env-mat-${r.id}`;
+    chip.dataset.material = r.id;
+    return h("li", { class: ["step-mat", !r.fits && "is-skipped", r.ticked && "is-ticked"] },
+      h("div", { class: "step-mat__row" }, chip,
+        r.price != null && h("span", { class: "step-mat__price num" }, t("env.price", { price: r.price }))),
+      note(r));
+  });
+  const matGroup = h("div", { class: "step-group", dataset: { role: "materials" } },
+    h("div", { class: "ui-label" }, t("env.materials")),
+    h("p", { class: "hint" }, t("env.materialsHint")),
+    h("ul", { class: "step-mat-list step-mat-pick" }, ...rows),
+    h("p", { class: "hint" }, t("env.priceHint"),
+      Object.keys(picks).length ? [" ", h("button", { type: "button", class: "ui-link", onclick: () => patchEnv({ picks: {} }) }, t("env.resetPicks"))] : null));
 
-  const suitableBlock = h("div", { class: "step-suitable-group" }, liveLine, conflictCard, detailsDisc);
-  body.replaceChildren(tempGroup, touchGroup, suitableBlock);
+  const suitableBlock = h("div", { class: "step-suitable-group" }, liveLine, conflictCard);
+  body.replaceChildren(tempGroup, touchGroup, suitableBlock, matGroup);
 }
 
 registerStep("env", { render });

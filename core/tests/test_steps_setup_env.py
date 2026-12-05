@@ -361,3 +361,44 @@ def test_holds_and_loads_reach_the_engine_format():
     assert out["loads"][2]["kind"] == "force" and out["loads"][2]["kg"] == pytest.approx(10) and out["loads"][2]["direction"] == [0, 0, -1]
     assert "case" not in out["loads"][2] and out["loads"][3]["case"] == 2 and out["loads"][3]["edge_kind"] == "feature"
     assert out["constant"] is True and out["none"] is None and out["quality"] is None
+
+
+def test_sun_and_hot_car_count_uv_like_python():
+    """Outdoors, sun and Hot car stand in the sun: the UV rating counts as for "Sun and rain" (T-654), in the page and
+    in the optimizer alike."""
+    cat = catalog_fixture()
+    cases = [("sun", 50), ("car", 70), ("custom", 50)]
+    js_res = run_js(f"""
+      const catalog = {json.dumps(cat)};
+      return {json.dumps(cases)}.map(([temp, tempC]) => A.evaluateMaterials(catalog, {{ printer: "bambu_x1c" }}, {{ temp, tempC, touches: [] }}));
+    """)
+    for (temp, temp_c), res in zip(cases, js_res):
+        py_keep, _, _ = optimizer.allowed_materials(Profile.from_dict({"printer": "bambu_x1c"}),
+                                                     {"temp_c": temp_c, "touches": [], "sun": temp in ("sun", "car")}, None, None)
+        assert {m["id"] for m in res["suitable"]} == set(py_keep), temp
+    sun_skipped = {m["id"]: m["reasons"] for m in js_res[0]["skipped"]}
+    assert {"kind": "poor", "touch": "sun"} in sun_skipped["abs"]  # ABS turns brittle in sunlight
+    assert "abs" in {m["id"] for m in js_res[2]["suitable"]}  # 50 °C in a warm room: no sun
+    assert all(m["price"] for m in js_res[0]["suitable"] + js_res[0]["skipped"])
+
+
+def test_material_picks_untick_and_tick_anyway():
+    """Ticked by default when it fits; the user can untick one, or tick a skipped one anyway: the optimizer then gets
+    only the ticked ones and keeps the forced one with its problems as cons (T-654)."""
+    cat = catalog_fixture()
+    out = run_js(f"""
+      const catalog = {json.dumps(cat)};
+      const env = {{ temp: "car", tempC: 70, touches: [] }};
+      const plain = A.materialPicks(catalog, {{ printer: "bambu_x1c" }}, env);
+      const changed = A.materialPicks(catalog, {{ printer: "bambu_x1c" }}, {{ ...env, picks: {{ pla: true, pc: false }} }});
+      const args = A.optimizeArgs({{ catalog, profile: {{ printer: "bambu_x1c" }}, environment: {{ ...env, picks: {{ pla: true, pc: false }} }} }});
+      return {{ plain: [plain.materials, plain.keep], ticked: changed.rows.filter((r) => r.ticked).map((r) => r.id), materials: changed.materials,
+        keep: changed.keep, env: args.environment, argMaterials: args.materials }};
+    """)
+    assert out["plain"] == [None, []]
+    assert "pla" in out["ticked"] and "pc" not in out["ticked"]
+    assert out["keep"] == ["pla"] and out["materials"] == out["argMaterials"]
+    assert out["env"]["sun"] is True and out["env"]["keep"] == ["pla"]
+    keep, skipped, cons = optimizer.allowed_materials(Profile.from_dict({"printer": "bambu_x1c"}), out["env"], None, out["materials"])
+    assert "pla" in keep and "pc" not in keep
+    assert any("softens" in c.lower() for c in cons["pla"])
