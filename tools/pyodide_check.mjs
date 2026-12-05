@@ -142,3 +142,23 @@ for (const file of files) {
     `${orientations.length} orientations, findings ${counts.join("/")}, ${edits.length} edits, ` +
     `lost detail ${lost.join("/")} mm³, gap notes ${gap} | load ${load} s, regions ${regionsSec} s, orient ${orient} s, check ${check} s each, design ${design} s, nozzles ${nozzles} s, box ${boxes} s`);
 }
+// Counterbore bridge (T-671): none of the STL samples has a counterbore, so check both kinds on a small revolved one.
+{
+  const t = performance.now();
+  const stl = py.runPython(`
+import numpy as np
+from fdmcore.mesh import Mesh, to_binary_stl
+prof = [(1.7, 10.0), (10.0, 10.0), (10.0, 0.0), (3.25, 0.0), (3.25, 3.4), (1.7, 3.4)]
+ang = np.linspace(0, 2 * np.pi, 33)
+tris = []
+for (r0, z0), (r1, z1) in zip(prof, prof[1:] + prof[:1]):
+    for a0, a1 in zip(ang[:-1], ang[1:]):
+        p00, p01 = [r0 * np.cos(a0), r0 * np.sin(a0), z0], [r0 * np.cos(a1), r0 * np.sin(a1), z0]
+        p10, p11 = [r1 * np.cos(a0), r1 * np.sin(a0), z1], [r1 * np.cos(a1), r1 * np.sin(a1), z1]
+        tris += [[p00, p10, p11], [p00, p11, p01]]
+to_binary_stl(Mesh(np.array(tris)))
+`).toJs();
+  call("load", { name: "counterbore.stl" }, stl);
+  const made = ["steps", "cover"].map((kind) => call("hand_bridge", { point: [3.25, 0, 1.7], up: [0, 0, 1], kind }).title);
+  console.log(`ok counterbore.stl: hand_bridge ${made.join(" / ")} in ${secs(t)} s`);
+}

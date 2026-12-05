@@ -5,6 +5,7 @@
 // Teardrop (T-668): click a sideways round hole; its top becomes a 90° point or a flat roof, so it doesn't sag.
 // Gussets (T-669): click an inside corner; triangles spread along it tie the two faces together.
 // Mouse ears (T-670): thin pads on the bed at a corner you click, or at every sharp corner.
+// Counterbore bridge (T-671): click a downward-facing stepped hole; add two bridge step layers or a one-layer cover.
 import { h } from "../ui/dom.js";
 import { SegmentedControl } from "../ui/choice.js";
 import { NumberField } from "../ui/numberfield.js";
@@ -119,4 +120,20 @@ export const earTool = makeTool("ears", earState,
 earTool.fresh = () => ({ point: null, where: "corner" });
 earTool.onPick = (hit, store, services) => { earState.where = "corner"; earState.point = hit.point; earTool.ask(store, services); };
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool };
+// ---------- Counterbore bridge trick ----------
+
+const bridgeState = { kind: "steps", point: null, edit: null, error: null, busy: false };
+export const bridgeTool = makeTool("bridge", bridgeState,
+  (s, services) => call(services, "hand_bridge", { point: bridgeState.point, up: TOOLS_UP, kind: bridgeState.kind, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    body.append(h("p", { class: "ui-hint" }, t("hand.bridge.how")),
+      SegmentedControl({ label: t("hand.bridge.kind"), size: "small", value: st.kind, options: ["steps", "cover"].map((v) => ({ value: v, label: t(`hand.bridge.${v}`) })),
+        onChange: (v) => { st.kind = v; again(tool, store, services); services.rerender(); } }),
+      h("p", { class: "ui-hint" }, t(`hand.bridge.${st.kind}.line`)));
+    status(tool, body, store, services, st.point ? null : t("hand.bridge.pick"));
+  });
+bridgeTool.fresh = () => ({ point: null });
+bridgeTool.onPick = pickAt(bridgeTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool };

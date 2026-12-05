@@ -1650,7 +1650,7 @@ def _tools_step(page) -> list[str]:
 def check_new_ui_workshop_more(browser, site: str) -> str:
     """The Tools mode's second round of hand tools (T-666 …), each on a sample opened as STEP, applied and written back
     into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667), a teardrop and a flat roof on the hole block (T-668), gussets in the L-bracket's corner (T-669),
-    mouse ears on its base (T-670)."""
+    mouse ears on its base (T-670), counterbore bridge steps and cover on the counterbore block (T-671)."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1711,6 +1711,23 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"mouse ears at 4 corners +{added:.1f} mm³, exact in the STEP")
+        # Counterbore bridge (T-671): two M3 counterbores opening at the bottom — 2-layer steps on the left,
+        # 1-layer cover on the right, both exact in the STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "counterbore_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'counterbore_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        title = _tools_place(page, "bridge", [-10 + 3.25, 0, 1.7])
+        assert title == "Bridge steps for the Ø6.5 → Ø3.4 mm counterbore", title
+        title2 = _tools_place(page, "bridge", [10 + 3.25, 0, 1.7], lambda: page.get_by_role("radio", name="1-layer cover").click())
+        assert title2 == "One-layer cover for the Ø6.5 → Ø3.4 mm counterbore", title2
+        added = _tools_apply(page)
+        assert abs(added - 13.39) < 0.6, added  # ≈ 6.75 (steps) + 6.64 (cover) mm³
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"counterbore steps + cover +{added:.1f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

@@ -282,3 +282,86 @@ def test_no_ears_away_from_a_corner_or_on_a_round_part():
     api.load(to_binary_stl(Mesh(np.asarray(mesh.vert_properties)[:, :3][np.asarray(mesh.tri_verts)])), "puck.stl")
     with pytest.raises(ValueError, match="no sharp corners"):
         api.hand_ears([0, 0, 0], UP, every=True)
+
+
+# ---------------------------------------------------------------- T-671 counterbore bridge trick
+
+
+def _counterbore_block() -> Mesh:
+    """40 × 20 × 10 mm block with two M3 counterbores (Ø6.5 × 3.4 mm from the bottom, Ø3.4 through) at x = ±10."""
+    m3d = pytest.importorskip("manifold3d")
+    from fdmcore.mesh import to_binary_stl
+
+    solid = m3d.Manifold.cube((40, 20, 10)).translate((-20, -10, 0))
+    for x in (-10, 10):
+        solid -= m3d.Manifold.cylinder(4.4, 3.25, 3.25, 64).translate((x, 0, -1))
+        solid -= m3d.Manifold.cylinder(12.0, 1.7, 1.7, 64).translate((x, 0, -1))
+    mesh = solid.to_mesh()
+    api.load(to_binary_stl(Mesh(np.asarray(mesh.vert_properties)[:, :3][np.asarray(mesh.tri_verts)])), "counterbore.stl")
+    return Mesh(S._require().mesh.triangles.copy())
+
+
+def test_counterbore_bridge_steps_and_cover_volumes_and_bounds():
+    """Both kinds on the counterbored block: 2-layer bridge steps on the left bore (slot then square, no clean-up)
+    and a 1-layer sacrificial cover on the right bore. Volumes match the analytical formulas and every piece stays
+    inside its wide bore."""
+    from shapely.geometry import Point
+    from fdmcore.handshapes import OUT_MM
+    from fdmcore.slicer import section
+
+    part = _counterbore_block()
+    R, r, lh = 3.25, 1.7, 0.2
+    seg_area = R ** 2 * np.arccos(r / R) - r * np.sqrt(R ** 2 - r ** 2)
+    want_steps = (2 * seg_area + np.pi * R ** 2 - 4 * r ** 2) * lh
+    want_cover = np.pi * R ** 2 * lh
+
+    steps = api.hand_bridge([-10 + R, 0, 1.7], UP, "steps")
+    assert steps["title"] == "Bridge steps for the Ø6.5 → Ø3.4 mm counterbore"
+    assert steps["op"] == "add" and steps["warnings"] == []
+    assert [s["kind"] for s in steps["intent"]["shapes"]] == ["prism"] * 4
+    # Clicking the small bore of the same stepped hole produces the exact same edit.
+    assert api.hand_bridge([-10 + r, 0, 6.0], UP, "steps")["id"] == steps["id"]
+    for s in steps["intent"]["shapes"]:
+        pts = np.asarray(s["outline"])
+        assert np.hypot(pts[:, 0] + 10, pts[:, 1]).max() <= R + OUT_MM + 1e-3
+        assert pts[:, 2].min() >= 3.4 - 2 * lh - 1e-3 and (pts[:, 2] + s["extrude"][2]).max() <= 3.4 + 1e-3
+
+    out_steps = _applied(part, steps)
+    assert out_steps.volume() - part.volume() == pytest.approx(want_steps, rel=0.02)
+    np.testing.assert_allclose(out_steps.bounds(), part.bounds(), atol=1e-4)
+    assert section(out_steps.triangles, 2.9).area == pytest.approx(section(part.triangles, 2.9).area, abs=0.02)
+    assert section(out_steps.triangles, 3.6).area == pytest.approx(section(part.triangles, 3.6).area, abs=0.02)
+    # Layer 1 (z = 3.1): slot |x + 10| < r inside the wide bore stays open; Layer 2 (z = 3.3): central 2r × 2r square stays open.
+    slot = shapely.box(-10 - r + 0.05, -R, -10 + r - 0.05, R).intersection(Point(-10, 0).buffer(R - 0.05))
+    assert section(out_steps.triangles, 3.1).intersection(slot).area < 1e-6
+    assert section(out_steps.triangles, 3.3).intersection(shapely.box(-10 - r + 0.05, -r + 0.05, -10 + r - 0.05, r - 0.05)).area < 1e-6
+    assert section(out_steps.triangles, 3.1).covers(Point(-10 + 2.5, 0))
+    assert section(out_steps.triangles, 3.3).covers(Point(-10, 2.5))
+
+    cover = api.hand_bridge([10 + R, 0, 1.7], UP, "cover")
+    assert cover["title"] == "One-layer cover for the Ø6.5 → Ø3.4 mm counterbore"
+    assert cover["op"] == "add" and cover["warnings"] == []
+    assert [s["kind"] for s in cover["intent"]["shapes"]] == ["ring"]
+    assert cover["intent"]["shapes"][0]["outer"] <= R + OUT_MM + 1e-3
+    assert cover["id"] != steps["id"]
+    assert api.hand_bridge([-10 + R, 0, 1.7], UP, "cover")["id"] != steps["id"]
+
+    out_cover = _applied(part, cover)
+    assert out_cover.volume() - part.volume() == pytest.approx(want_cover, rel=0.02)
+    np.testing.assert_allclose(out_cover.bounds(), part.bounds(), atol=1e-4)
+    assert section(out_cover.triangles, 3.1).area == pytest.approx(section(part.triangles, 3.1).area, abs=0.02)
+    assert section(out_cover.triangles, 3.3).covers(Point(10, 0))
+    assert section(out_cover.triangles, 3.6).area == pytest.approx(section(part.triangles, 3.6).area, abs=0.02)
+
+
+def test_counterbore_bridge_refuses_plain_upward_and_sideways_holes():
+    _load("l_bracket")
+    with pytest.raises(ValueError, match="same width all the way"):
+        api.hand_bridge([13, 0, 2.5], UP)
+    _counterbore_block()
+    with pytest.raises(ValueError, match="faces up"):
+        api.hand_bridge([-10 + 3.25, 0, 1.7], [0, 0, -1])
+    with pytest.raises(ValueError, match="isn't upright"):
+        api.hand_bridge([-10 + 3.25, 0, 1.7], [1, 0, 0])
+    with pytest.raises(ValueError, match="stepped hole"):
+        api.hand_bridge([0, 0, 10], UP)
