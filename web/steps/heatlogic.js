@@ -190,11 +190,23 @@ export function planText(plan) {
     params: { from: row.layers[0] + 1, to: row.layers[1] + 1, z0: r1(row.z_mm[0] ?? 0), z1: r1(row.z_mm[1] ?? 0), actions: actions(row) } }));
 }
 
-/** Where a temperature sits for a spot: "set" below the glass transition (too cold for the next layer to bond
- * well), "warm" between that and the spot's sag limit (good to build on), "hot" above it (too soft to build on),
- * with how far along that band it is (0–1). */
+/** Where a temperature sits for a spot: "set" below the glass transition, "warm" between that and the spot's sag
+ * limit (good to build on), "hot" above it (too soft to build on), with how far along that band it is (0–1).
+ * Below the glass transition is normal once a layer is covered: the next hot layer heats the joint again, and the
+ * verdict judges bonding by how well that joint heals (thermal.window), not by this temperature. */
 export function tempBand(c, tg, limit, lo, hi) {
   if (c < tg) return { band: "set", f: Math.max(0, Math.min(1, (c - lo) / Math.max(tg - lo, 1e-6))) };
   if (c < limit) return { band: "warm", f: (c - tg) / Math.max(limit - tg, 1e-6) };
   return { band: "hot", f: Math.max(0, Math.min(1, (c - limit) / Math.max(hi - limit, 1e-6))) };
+}
+
+/** The replay's colour band for a spot (T-652): its temperature band, except that "set" is only "cold" (too cold to
+ * bond) where the verdict says so for that run (``window`` code 2, or 3: slowed down for nothing) and the spot
+ * matters; otherwise it is "cooled", which is fine. So the replay never calls a spot too cold that the Too hot / too
+ * cold view, the summary and the plan call fine. */
+export function replayBand(c, tg, limit, lo, hi, windowCode, importance) {
+  const b = tempBand(c, tg, limit, lo, hi);
+  if (b.band !== "set") return b;
+  const cold = (windowCode === 2 || windowCode === 3) && importance >= FADED_BELOW;
+  return { band: cold ? "cold" : "cooled", f: b.f };
 }

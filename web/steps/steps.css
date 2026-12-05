@@ -109,3 +109,11 @@
   display: grid;
   gap: var(--s-1);
 }
+.step-mat-pick { display: grid; gap: var(--s-1); margin: 0; padding: 0; list-style: none; }
+.step-mat { display: grid; gap: var(--s-1); padding: var(--s-1) var(--s-2); border: 1px solid var(--line); border-radius: var(--r); }
+.step-mat.is-skipped:not(.is-ticked) { color: var(--text-3); }
+.step-mat.is-skipped.is-ticked { border-color: var(--warn); background: var(--warn-soft); }
+.step-mat__row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
+.step-mat__price { color: var(--text-2); font-size: var(--fs-sm); }
+.step-mat__note { font-size: var(--fs-sm); color: var(--text-2); }
+.step-mat__note.is-warn { color: var(--warn); }

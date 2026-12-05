@@ -47,13 +47,17 @@ DISTINCT_TIME, DISTINCT_GRAMS = 0.10, 0.15  # options must differ this much, or 
 MAX_OPTIONS = 4
 WARP_COST = {"high": 0.3, "medium": 0.1}  # harder-to-print materials need a real gain to be recommended
 OWNED_BONUS = 0.15
+# A material dearer than PLA must earn its place (T-655): the goal's weight × log2(price per kg / PLA's), so PC at
+# twice PLA's price costs balanced 0.4 (like 40 % more time) and nylon-CF at 3.5× about 0.7. Strong barely cares.
+PRICE_WEIGHT = {"balanced": 0.4, "fast": 0.15, "light": 0.3, "quality": 0.2, "strong": 0.03}
+COSTLY_PRICE = 1.5  # × PLA's price per kg: "an expensive material" for the design-change hint
 OWN_SEARCH_MATERIALS = 2  # Extended/Complete: materials (owned first, else PLA / PETG) that get their own recipe search
 SUPPORT_FILL = 0.25  # as api.SUPPORT_FILL: support is printed sparse
 CHANGES = ("slicer", "design", "both")
 # What the "What will it touch?" chips check in the material data (T-520 fields; outdoors = UV).
 TOUCH_FIELD = {"water": "water", "abrasion": "abrasion", "oil_fuel": "oil_fuel", "solvent": "solvent", "skin": "skin"}
 TOUCH_WORDS = {"water": "water", "abrasion": "scraping", "oil_fuel": "oil and fuel", "solvent": "cleaners", "skin": "skin",
-               "outdoors": "sun and rain", "food": "food"}
+               "outdoors": "sun and rain", "food": "food", "sun": "sunlight"}
 
 # Complete / design-only reinforcement sizing and gates.
 REINF_MIN_SAFETY_GAIN = 0.08  # reinforced option must be ≥ 8 % stronger to claim a strength win
@@ -101,11 +105,16 @@ def pose_label(up) -> str:
 def allowed_materials(base: Profile, env: dict, lock: str | None, allowed: list[str] | None) -> tuple[list[str], list[dict], dict[str, list[str]]]:
     """Materials that fit the environment and the printer: (ids, skipped [{material, why}], cons per id).
     Unknown suitability stays allowed with a con ("not verified"); a poor rating or too little heat resistance
-    drops it. A locked material is kept whatever (the user chose it), with its problems as cons."""
+    drops it. A locked material is kept whatever (the user chose it), with its problems as cons, and so are the
+    ones in ``env["keep"]`` (ticked on the Environment step although they don't fit, T-654). ``env["sun"]``: it
+    stands in the sun (Outdoors, sun / Hot car), so the UV rating counts as for "outdoors"."""
     mats = presets()["materials"]
     printer = base.printer
     temp = env.get("temp_c")
-    touches = env.get("touches") or []
+    touches = list(env.get("touches") or [])
+    if env.get("sun") and "outdoors" not in touches:
+        touches.append("sun")
+    keep_anyway = set(env.get("keep") or []) | ({lock} if lock else set())
     ids = [lock] if lock else [m for m in (allowed or mats) if m in mats]
     keep, skipped, cons = [], [], {}
     for mid in ids:
@@ -116,7 +125,7 @@ def allowed_materials(base: Profile, env: dict, lock: str | None, allowed: list[
         if (m.get("abrasive") or m.get("fibre", "none") != "none") and not printer.get("hardened_nozzle", False):
             why.append("needs a hardened nozzle")
         for touch in touches:
-            if touch == "outdoors":
+            if touch in ("outdoors", "sun"):
                 rating = m.get("uv_resistance")
             elif touch == "food":
                 con.append("Food: needs a certified spool and a coating")
@@ -125,9 +134,9 @@ def allowed_materials(base: Profile, env: dict, lock: str | None, allowed: list[
                 rating = m.get(TOUCH_FIELD.get(touch, ""), None)
             if rating == "poor":
                 why.append(f"poor with {TOUCH_WORDS.get(touch, touch)}")
-            elif rating is None and touch in TOUCH_FIELD:
+            elif rating is None and (touch in TOUCH_FIELD or touch == "sun"):
                 con.append(f"Not verified for {TOUCH_WORDS[touch]}")
-        if why and mid != lock:
+        if why and mid not in keep_anyway:
             skipped.append({"material": mid, "why": "; ".join(why)})
             continue
         if why:
@@ -160,10 +169,24 @@ def _distinct(a: dict, b: dict) -> bool:
     return dt >= DISTINCT_TIME or dg >= DISTINCT_GRAMS
 
 
+def base_price() -> float:
+    """PLA's price per kg, what other materials' prices are weighed against (20 if it has none)."""
+    return float(presets()["materials"].get("pla", {}).get("price_per_kg") or 20.0)
+
+
+def price_premium(o: dict, goal: str) -> float:
+    """How much dearer the option's material is than PLA, weighted for the goal (0 without a price)."""
+    price = o.get("price_per_kg")
+    if not price:
+        return 0.0
+    return PRICE_WEIGHT.get(goal, PRICE_WEIGHT["balanced"]) * max(0.0, float(np.log2(float(price) / base_price())))
+
+
 def goal_cost(o: dict, goal: str, ref: dict) -> float:
     """Lower is better, among options that meet the target (§10.2 "then optimise for")."""
     t, g = o["minutes"] / max(ref["minutes"], 1e-6), o["total_g"] / max(ref["total_g"], 1e-6)
-    ease = WARP_COST.get(o.get("warp_risk"), 0.0) - (OWNED_BONUS if o.get("owned") else 0.0)
+    ease = (WARP_COST.get(o.get("warp_risk"), 0.0) - (OWNED_BONUS if o.get("owned") else 0.0)
+            + price_premium(o, goal))
     pose_ease = float(o.get("ease") or 0.0)
     sup = (o["support_g"] or 0.0) / max(ref["total_g"], 1e-6)
     sf = o["safety"] if o["safety"] is not None else 0.0
@@ -260,6 +283,37 @@ def ways_out(base_change: str, material_locked: bool, best_sf: float | None, tar
     return out
 
 
+def design_hint(picks: list[dict], cands: list[dict], feasible: bool, change: str) -> dict | None:
+    """When settings alone don't do it well, point to design changes (T-655): ``{"reason": "infeasible"}`` when no
+    option reaches the target, ``{"reason": "costly", "material": name, "price_per_kg": p}`` when only materials over
+    COSTLY_PRICE × PLA's price reach it while a cheaper one was tried and fell short. None when design changes are
+    already on (``change`` design / both) or nothing needs them."""
+    if change != "slicer":
+        return None
+    if not feasible:
+        return {"reason": "infeasible"} if picks else None
+    rec = next((o for o in picks if o.get("recommended")), None)
+    limit = COSTLY_PRICE * base_price()
+    if rec is None or not rec.get("price_per_kg") or rec["price_per_kg"] < limit:
+        return None
+    if any(c["meets_target"] and (c.get("price_per_kg") or 0) < limit for c in cands):
+        return None  # a cheap material reaches it too: the ranking chose the dear one for another reason
+    if not any((c.get("price_per_kg") or limit) < limit for c in cands):
+        return None  # no cheap material was in the running (environment or the user's picks)
+    return {"reason": "costly", "material": rec.get("material_name", rec["material"]), "price_per_kg": rec["price_per_kg"]}
+
+
+def design_runs(strength_on: bool, depth: str, change: str) -> tuple[bool, bool]:
+    """Which local reinforcements a run tests: (modifier zones, design changes). Zones (slicer settings per region)
+    only at Complete; design changes (rounds, thicker weak spots, hidden gaps) whenever the user allows them, from
+    Extended up (T-657: the strength options include them), and design-only at every depth."""
+    if not strength_on:
+        return False, False
+    zones = depth == "complete" and change in ("slicer", "both")
+    design = change == "design" or (change == "both" and depth != "fast")
+    return zones, design
+
+
 def _shell_estimate(mesh, sh, p: Profile) -> tuple[float, float]:
     """Grams and minutes without a strength model (Quality, no loads): walls over the whole surface, infill inside."""
     from .checks import shell_infill_minutes
@@ -329,8 +383,7 @@ def estimate_runtime(mesh, *, depth: str = "extended", loads: list[dict] | None 
     n_own = 0 if (not strength_on or recipe_fixed or depth == "fast" or len(mats) <= 1) else min(len(mats) - 1, OWN_SEARCH_MATERIALS)
 
     # Reinforcement solves & edit mesh count
-    run_zones = strength_on and depth == "complete" and change in ("slicer", "both")
-    run_design = strength_on and ((depth == "complete" and change in ("design", "both")) or change == "design")
+    run_zones, run_design = design_runs(strength_on, depth, change)
     n_reinf_poses = min(n_poses, REINF_POSES[depth]) if (run_zones or run_design) else 0
     full_reinf = depth == "complete"
 
@@ -566,6 +619,8 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
             "minutes": round(minutes, 1), "safety": None if sf is None else round(float(sf), 2), "target": need,
             "meets_target": need is None or (sf is not None and sf >= need), "ease": poses[i].ease,
             "owned": p.material_id in owned, "warp_risk": p.material.get("warp_risk"),
+            "price_per_kg": p.material.get("price_per_kg"),
+            "cost": round(total / 1000 * float(p.material["price_per_kg"]), 2) if p.material.get("price_per_kg") else None,
             "reinforced": reinforced, "reinforcement_kind": reinforcement_kind,
             "reinforcements": list(reinforcements or []), "zones": list(zones or []), "edits": list(edits or []),
         }
@@ -706,6 +761,9 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
         if ended_at:
             out["ended_early"] = True
             out["ended_at"] = ended_at[0]
+        hint = design_hint(picks, cands, feasible, change)
+        if hint:
+            out["design_hint"] = hint
         if not feasible:
             best = max(picks, key=lambda c: (c["safety"] or 0.0) / (c["target"] or 1.0), default=None)
             checked_target = target
@@ -802,8 +860,7 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
         emit()
 
     # ---------- 7. Local reinforcements (Complete depth, and design-only at every depth). ----------
-    run_zones = strength_on and depth == "complete" and change in ("slicer", "both")
-    run_design = strength_on and ((depth == "complete" and change in ("design", "both")) or change == "design")
+    run_zones, run_design = design_runs(strength_on, depth, change)
     if (run_zones or run_design) and not over("reinforce"):
         progress.report(0.78, "Testing local reinforcements")
         reinf_poses = ranked_poses[:REINF_POSES[depth]]
@@ -820,9 +877,9 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
         if added == 0:
             skipped.append({"what": "reinforcements",
                             "why": "Tested local reinforcements at the weak spots, but none improved on the standard print here."})
-    elif strength_on and change == "both" and depth != "complete":
+    elif strength_on and change == "both" and depth == "fast":
         skipped.append({"what": "design additions",
-                        "why": "Local reinforcements and design additions run in Complete depth."})
+                        "why": "Rounds, thicker weak spots and hidden gaps are tried from Extended up."})
 
     # ---------- 8. Pick 2–4 distinct options; honest result when nothing reaches the target. ----------
     progress.report(0.92, "Picking options")
