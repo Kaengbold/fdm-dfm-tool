@@ -44,7 +44,8 @@ REFINE_POSES = {"fast": 1, "extended": 3, "complete": 3}  # poses that get the f
 REINF_POSES = {"fast": 1, "extended": 2, "complete": 2}  # poses that get reinforcement testing
 NOZZLE_GAIN = 0.15  # a bigger nozzle must save ≥ 15 % time or add ≥ 15 % safety over 0.4 to be offered (§10.3)
 DISTINCT_TIME, DISTINCT_GRAMS = 0.10, 0.15  # options must differ this much, or in material / nozzle / reinforcement
-MAX_OPTIONS = 4
+MAX_OPTIONS = 3  # shown side by side; every other candidate is under More options (T-658)
+MORE_MAX = 150  # More options' list: at most this many candidates, best for the goal first
 WARP_COST = {"high": 0.3, "medium": 0.1}  # harder-to-print materials need a real gain to be recommended
 OWNED_BONUS = 0.15
 # A material dearer than PLA must earn its place (T-655): the goal's weight × log2(price per kg / PLA's), so PC at
@@ -201,33 +202,75 @@ def goal_cost(o: dict, goal: str, ref: dict) -> float:
     return t + g + 0.3 * sup + 0.25 * pose_ease - 0.1 * min(sf / max(o["target"] or 1, 1e-6), 2.0) + ease  # balanced
 
 
+def _runner_up_badge(c: dict, rec: dict) -> str:
+    """What a runner-up does better than the recommended option, as its badge (the first that holds)."""
+    if c.get("reinforced") and not rec.get("reinforced"):
+        return "Reinforced"
+    if c["minutes"] <= rec["minutes"] * (1 - DISTINCT_TIME):
+        return "Faster"
+    if (c.get("safety") or 0.0) >= (rec.get("safety") or 0.0) * 1.1:
+        return "Stronger"
+    if c["total_g"] <= rec["total_g"] * (1 - DISTINCT_GRAMS):
+        return "Less plastic"
+    if c["support_g"] is not None and rec["support_g"] is not None and c["support_g"] < rec["support_g"] - 0.5:
+        return "Less support"
+    if c.get("cost") is not None and rec.get("cost") is not None and c["cost"] < rec["cost"] - 0.005:
+        return "Cheaper"
+    if c["material"] != rec["material"]:
+        return f"{c.get('material_name', c['material'])} instead"
+    return "Also good"
+
+
 def pick_options(cands: list[dict], goal: str, owned: list[str]) -> list[dict]:
-    """2–4 options that really differ: best for the goal, least support, a material you have (or PLA),
-    fastest, or Reinforced (Complete / design-only). Never padded (§10.3 step 8)."""
+    """The best 3 for the goal that really differ (T-658: Recommended and the next two distinct ones, each badged with
+    what it does better); a verified design change (Reinforced) takes the third place when none of them has one, so
+    allowed design changes are always offered. Never padded (§10.3 step 8)."""
     ok = [c for c in cands if c["meets_target"]]
     if not ok:
         return []
     ref = min(ok, key=lambda c: c["minutes"])
     ranked = sorted(ok, key=lambda c: goal_cost(c, goal, ref))
-    picks = [dict(ranked[0], badge="Recommended", recommended=True)]
-
-    def add(c, badge):
-        if c is not None and len(picks) < MAX_OPTIONS and all(_distinct(c, p) for p in picks):
-            picks.append(dict(c, badge=badge, recommended=False))
-
-    known = [c for c in ok if c["support_g"] is not None]
-    add(min(known, key=lambda c: (c["support_g"], goal_cost(c, goal, ref)), default=None), "Least support")
-    reinf = [c for c in ok if c.get("reinforced")]
-    if reinf:
-        best_reinf = min(reinf, key=lambda c: goal_cost(c, goal, ref))
-        add(best_reinf, "Reinforced")
-    shelf = [c for c in ok if c["material"] in owned] or [c for c in ok if c["material"] == "pla"]
-    add(min(shelf, key=lambda c: goal_cost(c, goal, ref), default=None), "Material you have" if owned else "PLA only")
-    add(min(ok, key=lambda c: c["minutes"]), "Fastest")
-    if goal != "quality":
-        add(min(ok, key=lambda c: c["total_g"]), "Least plastic")
-        add(max(ok, key=lambda c: c["safety"] or 0.0), "Strongest")
+    rec = ranked[0]
+    picks = [dict(rec, badge="Recommended", recommended=True)]
+    reinf = next((c for c in ranked if c.get("reinforced")), None)
+    for c in ranked[1:]:
+        if len(picks) >= MAX_OPTIONS:
+            break
+        if all(_distinct(c, p) for p in picks):
+            picks.append(dict(c, badge=_runner_up_badge(c, rec), recommended=False))
+    if reinf is not None and not any(p.get("reinforced") for p in picks) and all(_distinct(reinf, p) for p in picks[:2]):
+        picks = picks[:MAX_OPTIONS - 1] + [dict(reinf, badge="Reinforced", recommended=False)]
     return picks
+
+
+def more_options(cands: list[dict], picks: list[dict], goal: str) -> list[dict]:
+    """Every candidate for More options (T-658): one row per distinct recipe, those that reach the target first in the
+    goal's order, then the others by how close they come; the shown options marked ``shown``. Each row is a full option
+    (settings, pros / cons) so it can be used as it is; ``checked`` is false where only the search's estimate is known
+    (the shown options get the final strength check)."""
+    def key(c):
+        return (tuple(c["up"]), c["material"], c["nozzle"], c["layer_height"], c["walls"], c["infill"], c["top"], c["bottom"],
+                tuple(r.get("label", "") for r in c.get("reinforcements", [])))
+
+    shown = {key(p): p for p in picks}
+    ok = [c for c in cands if c["meets_target"]]
+    ref = min(ok or cands, key=lambda c: c["minutes"]) if cands else None
+    good = sorted(ok, key=lambda c: goal_cost(c, goal, ref))
+    rest = sorted((c for c in cands if not c["meets_target"]),
+                  key=lambda c: -((c["safety"] or 0.0) / (c["target"] or 1.0)))
+    out, seen = [], set()
+    for c in good + rest:
+        k = key(c)
+        if k in seen:
+            continue
+        seen.add(k)
+        row = dict(shown.get(k, c))
+        row.update(shown=k in shown, checked=k in shown, recommended=bool(row.get("recommended")))
+        row.setdefault("badge", None)
+        out.append(row)
+        if len(out) >= MORE_MAX:
+            break
+    return out
 
 
 def _shown_int(value: float) -> int:
@@ -795,12 +838,14 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
                 out["explanation"] = "Search ended early: these are the best options it found in the time. Continue the search to try the rest."
         if picks:
             out["target"] = picks[0]["target"]
-        for o in picks:
+        more = more_options(cands, picks, goal) if picks else []
+        for o in picks + more:
             o.pop("_strength_trial", None)
             o.pop("reinforcement_kind", None)
             pros_cons(o, picks[0], mat_cons)
             o["settings"] = _slicer_settings(o)
         out["options"] = picks
+        out["more"] = more
         return out
 
     def emit() -> None:
