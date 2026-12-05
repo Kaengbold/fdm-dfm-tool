@@ -1603,6 +1603,74 @@ def check_new_ui_workshop(browser, site: str) -> str:
         page.close()
 
 
+def _tools_open(page, site: str, sample: str, name: str) -> None:
+    """Start the Tools mode on a sample part (it opens as STEP there) and wait for its check."""
+    page.goto(f"{site}web/")
+    page.wait_for_selector("body[data-ready]")
+    page.get_by_role("button", name="Tools for your design").click()
+    page.get_by_role("button", name="Sample parts").click()
+    page.locator(".sample-card", has_text=sample).click()
+    page.wait_for_function(f"() => document.getElementById('step-title')?.textContent === 'Tools' && fdmUI.store.get().part?.name === '{name}' "
+                           "&& fdmUI.store.get().catalog", timeout=240_000)
+    page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+
+
+def _tools_place(page, tool: str, point, setup=None) -> str:
+    """Open a hand tool, click ``point`` on the part (sent as the picker's click), wait for its ghost and put it in
+    the batch; the change's title."""
+    page.locator(f"[data-tool={tool}]").click()
+    page.wait_for_selector(f"[data-role=hand-{tool}]")
+    if setup:
+        setup()
+    page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", point)
+    page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+    title = page.locator("[data-role=hand-preview] b").inner_text()
+    page.screenshot(path=str(OUT / f"workshop_{tool}_1280x720.png"))
+    page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+    page.get_by_role("button", name="All tools").click()
+    return title
+
+
+def _tools_apply(page) -> float:
+    """Apply changes; the part's volume change (mm³)."""
+    before = page.evaluate("() => [fdmUI.store.get().part.volume, fdmUI.store.get().design.length]")
+    page.locator("[data-role=shop-batch]").get_by_role("button", name="Apply changes").click()
+    page.wait_for_function(f"() => fdmUI.store.get().design.length > {before[1]} && !fdmUI.store.get().pending.length", timeout=300_000)
+    return page.evaluate("() => fdmUI.store.get().part.volume") - before[0]
+
+
+def _tools_step(page) -> list[str]:
+    """Download the changed part as STEP; the notes on changes that weren't made exactly."""
+    with page.expect_download(timeout=300_000) as dl:
+        page.get_by_role("button", name="Download STEP").click()
+    assert open(dl.value.path(), "rb").read().startswith(b"ISO-10303-21")
+    return page.locator("[data-role=shop-download] .ui-hint").all_inner_texts()
+
+
+def check_new_ui_workshop_more(browser, site: str) -> str:
+    """The Tools mode's second round of hand tools (T-666 …), each on a sample opened as STEP, applied and written back
+    into the STEP: the 45° fill under the mushroom's cap (T-666)."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    done = []
+    try:
+        _tools_open(page, site, "Mushroom", "mushroom.step")
+        groups = page.locator("[data-role=shop-tools] .shop-group h4").all_inner_texts()
+        assert len(groups) == 4, groups
+        title = _tools_place(page, "ledge", [12, 12, 20])
+        assert title == "45° fill under this ledge", title
+        added = _tools_apply(page)
+        assert abs(added - 13500) < 500, added  # a 45° slope from the stem out to the cap's edge, all round
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"{title} +{added:.0f} mm³, exact in the STEP")
+        assert not errors, errors
+        return "; ".join(done)
+    finally:
+        page.close()
+
+
 def check_new_ui_lighter_tuned(browser, site: str) -> str:
     """Make it lighter and Tuned settings (T-571), from Done's cards. Lighter: settings that still reach the option's
     target sit beside it and are used after a confirm; the lighter-shape guide shows on the part and downloads.
@@ -2249,6 +2317,7 @@ CHECKS = [
     ("lighter and tuned settings", "check_new_ui_lighter_tuned"),
     ("more tools", "check_new_ui_tools"),
     ("tools mode", "check_new_ui_workshop"),
+    ("tools mode, more tools", "check_new_ui_workshop_more"),
     ("quality settings and tests", "check_new_ui_quality_calibration"),
 ]
 

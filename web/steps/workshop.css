@@ -2,6 +2,9 @@
 .shop-setup { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2); }
 .shop-sec { display: grid; gap: var(--s-2); }
 .shop-sec h3 { margin: 0; font-size: var(--fs-sm); }
+.shop-groups { display: grid; gap: var(--s-3); }
+.shop-group { display: grid; gap: var(--s-1); }
+.shop-group h4 { margin: 0; font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.04em; }
 .shop-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--s-2); }
 .shop-tool { display: grid; gap: var(--s-1); align-content: start; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r);
   background: var(--surface-raised); color: var(--text); font: inherit; text-align: left; cursor: pointer; }

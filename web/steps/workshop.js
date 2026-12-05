@@ -2,7 +2,8 @@
 // well and holds. Design changes only, placed by hand; nothing here touches slicer settings. The part is checked as it
 // lies in the file, for the printer and material picked at the top (the ones from before, else a common printer and
 // PLA): its problems with their design fixes, and the rounds and chamfers worth adding. The tools open from cards
-// (Tolerances & fits as its own step; Round / chamfer and Strength gaps here in the panel, handtools.js, T-662). Every change waits in one batch, shown as ghosts on the part,
+// (Tolerances & fits as its own step; the hand tools here in the panel: handtools.js, T-662 / T-663, and handmore.js,
+// T-666 …), grouped by what they're for. Every change waits in one batch, shown as ghosts on the part,
 // until Apply changes makes it real (web/geometry.js, the same safety checks as Problems); then the next tool works on
 // the changed part. Undo goes back one apply at a time. The part downloads as STL, and as STEP when it came as STEP
 // (the edits written into the original, stepwrite.js).
@@ -19,18 +20,23 @@ import { TOOLS_UP, orderedMaterials, toolsPrinter, toolsProfile } from "./args.j
 import { trianglesOf } from "./part.js";
 import * as F from "./fixes.js";
 import { HAND_TOOLS } from "./handtools.js";
+import { MORE_TOOLS } from "./handmore.js";
 import { stepNoteLines } from "./done.js";
 
 const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
 
-/** The tools, one card each: ``open(go)`` takes the user to a step, ``hand`` opens a tool in this panel. */
+const TOOLS = { ...HAND_TOOLS, ...MORE_TOOLS };
+/** The tools, one card each, in groups by what they're for: ``open(go)`` takes the user to a step, ``hand`` opens a
+ * tool in this panel. */
 export const TOOL_CARDS = [
-  { id: "tolerances", open: (go) => go("tolerances") },
-  { id: "edge", hand: "edge" },
-  { id: "gaps", hand: "gaps" },
-  { id: "text", hand: "text" },
+  { id: "edge", group: "strong", hand: "edge" },
+  { id: "gaps", group: "strong", hand: "gaps" },
+  { id: "ledge", group: "print", hand: "ledge" },
+  { id: "tolerances", group: "fit", open: (go) => go("tolerances") },
+  { id: "text", group: "label", hand: "text" },
 ];
-let active = null; // the hand tool open in the panel (HAND_TOOLS key)
+const GROUPS = ["strong", "print", "fit", "label"];
+let active = null; // the hand tool open in the panel (TOOLS key)
 let wired = false;
 
 let res = null; // {key, check, design} for the part as it is now
@@ -170,7 +176,7 @@ function editPieces(edits) {
 function showGhosts(store, services, hoverFix = null) {
   const s = store.get();
   const hoverIds = hoverFix?.editIds ?? [];
-  const preview = active ? HAND_TOOLS[active].preview() : null;
+  const preview = active ? TOOLS[active].preview() : null;
   const key = JSON.stringify([designItems(s).map((p) => p.id), hoverIds, store.deps("model"), preview?.id ?? null]);
   if (key === ghostKey) return;
   ghostKey = key;
@@ -208,15 +214,16 @@ function setupRow(store) {
 }
 
 function openHand(id, services) {
-  if (active) HAND_TOOLS[active].reset();
+  if (active) TOOLS[active].reset();
   active = id;
   services.rerender();
 }
 
 function toolCards(go, services) {
-  return h("div", { class: "shop-tools", dataset: { role: "shop-tools" } }, TOOL_CARDS.map((c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id },
-    onclick: () => (c.hand ? openHand(c.hand, services) : c.open(go)) },
-    h("b", {}, t(`workshop.tool.${c.id}`)), h("span", {}, t(`workshop.tool.${c.id}.line`)))));
+  const card = (c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id }, onclick: () => (c.hand ? openHand(c.hand, services) : c.open(go)) },
+    h("b", {}, t(`workshop.tool.${c.id}`)), h("span", {}, t(`workshop.tool.${c.id}.line`)));
+  return h("div", { class: "shop-groups", dataset: { role: "shop-tools" } }, GROUPS.map((g) => h("div", { class: "shop-group" },
+    h("h4", {}, t(`workshop.group.${g}`)), h("div", { class: "shop-tools" }, TOOL_CARDS.filter((c) => c.group === g).map(card)))));
 }
 
 function problemList(store, services) {
@@ -320,8 +327,8 @@ function wire(store, services) {
   if (wired || !services.picker) return;
   wired = true;
   services.picker.on("pick", (hit) => {
-    if (store.get().step !== "workshop" || !active || !hit?.point || HAND_TOOLS[active].state.busy) return;
-    HAND_TOOLS[active].onPick(hit, store, services);
+    if (store.get().step !== "workshop" || !active || !hit?.point || TOOLS[active].state.busy) return;
+    TOOLS[active].onPick(hit, store, services);
   });
 }
 
@@ -349,8 +356,8 @@ registerStep("workshop", {
       workLine();
       const sec = h("section", { class: "shop-sec shop-hand", dataset: { role: `hand-${active}` } },
         h("div", { class: "shop-hand__head" }, h("h3", {}, t(`workshop.tool.${active}`)),
-          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => { HAND_TOOLS[active].reset(); active = null; services.rerender(); } })));
-      HAND_TOOLS[active].render({ body: sec, store, services });
+          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => { TOOLS[active].reset(); active = null; services.rerender(); } })));
+      TOOLS[active].render({ body: sec, store, services });
       body.append(sec);
       const batch = batchBox(store, services);
       if (batch) body.append(batch);
@@ -371,7 +378,7 @@ registerStep("workshop", {
     body.append(downloads(store, services));
   },
   leave({ services }) {
-    if (active) HAND_TOOLS[active].reset();
+    if (active) TOOLS[active].reset();
     active = null;
     services.stage.clearGhosts();
     services.stage.clearMarker();

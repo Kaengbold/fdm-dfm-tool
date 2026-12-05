@@ -22,7 +22,7 @@ export function handItem(edit) {
   return { id: `hand:${e.id}`, kind: "design", findingId: null, title: e.title, editIds: [e.id], edits: [e] };
 }
 
-function makeTool(id, state, request, body) {
+export function makeTool(id, state, request, body) {
   const tool = {
     id,
     state,
@@ -56,7 +56,7 @@ function makeTool(id, state, request, body) {
   return tool;
 }
 
-const call = (services, name, args) => services.engine.call(name, args);
+export const call = (services, name, args) => services.engine.call(name, args);
 
 // ---------- Round / chamfer ----------
 
@@ -139,7 +139,7 @@ textTool.onPick = (hit, store, services) => {
 };
 
 /** The busy line, the error, what to click, and the ghost's title with Add. */
-function status(tool, body, store, services, prompt) {
+export function status(tool, body, store, services, prompt) {
   const st = tool.state;
   if (st.busy) body.append(h("div", { class: "sim-running", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, t("hand.working"))));
   if (st.error) body.append(h("p", { class: "drop-error", role: "alert" }, st.error));
