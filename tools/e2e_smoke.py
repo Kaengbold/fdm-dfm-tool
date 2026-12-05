@@ -829,7 +829,7 @@ def check_new_ui_options(browser, site: str) -> str:
         if total > n:
             more_btn.click()
             panel = page.locator("[data-role=more-options]")
-            assert panel.is_visible()
+            panel.wait_for(state="visible", timeout=10_000)
             shown = panel.locator(".more-row").count()
             assert shown >= n and f"of {total} options" in panel.inner_text()
             panel.get_by_role("radio", name="Time").click()
@@ -839,7 +839,7 @@ def check_new_ui_options(browser, site: str) -> str:
             panel.get_by_role("button", name="Clear filters").click()
             page.screenshot(path=str(OUT / "options_more_1280x720.png"))
             panel.get_by_role("button", name="Close").click()
-            assert page.locator("[data-role=more-options]").count() == 0
+            page.wait_for_selector("[data-role=more-options]", state="detached", timeout=10_000)
         else:
             assert more_btn.count() == 0
         mats = page.evaluate("() => fdmUI.store.result('optimize').options.map((o) => o.material)")
