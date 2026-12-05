@@ -18,6 +18,7 @@ export function heatColors() {
     fan: new THREE.Color(token("--heat-fan", "#7C3AED")), lowImportance: new THREE.Color(token("--heat-low", "#E5E7EB")),
     highImportance: new THREE.Color(token("--heat-high", "#7C3AED")),
     set: new THREE.Color(token("--heat-set", "#1E3A8A")), warm: new THREE.Color(token("--heat-warm", "#EAB308")),
+    cooled: new THREE.Color(token("--heat-cooled", "#94A3B8")),
   };
 }
 

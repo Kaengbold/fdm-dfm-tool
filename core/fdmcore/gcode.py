@@ -501,7 +501,7 @@ def parse(source, settings: dict | None = None) -> Toolpath:
     fan_of = _fan_levels(fan[part_events, 0], fan[part_events, 3].astype(np.float32), len(src_of))
     pa = np.array(pa_ev, dtype=float).reshape(-1, 3)
 
-    layer_z, layer, lh = _layers(kinds, p1[:, 2])
+    layer_z, layer, lh = _layers(kinds, p1[:, 2], p0[:, 2])
     speed = feeds / 60
     slicer = ("bambu" if "BambuStudio" in generator else "orca" if style == "FEATURE" else
               "prusa" if style == "TYPE" and "PrusaSlicer" in generator else "cura" if style == "TYPE" else "unknown")
@@ -576,13 +576,17 @@ def _number(text: str | None, default: float, index: int = 0) -> float:
         return default
 
 
-def _layers(kinds: np.ndarray, z1: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Layer heights, each line's layer and layer height. Layers are the heights the part's own lines
+def _layers(kinds: np.ndarray, z1: np.ndarray, z0: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Layer heights, each line's layer and layer height. Layers are the heights the part's own flat lines
     are printed at (support may use its own layer heights); every other line belongs to the part
-    layer at or above it."""
+    layer at or above it. Lines that climb while they print (``z0`` → ``z1``: a scarf seam ramps from the
+    layer below up to its own, OrcaSlicer's default on Bambu printers) don't make layers of their own: each
+    step of the ramp became a layer, 3,673 instead of 150 on a 30 mm cone (T-652). Only when no part line
+    is flat (spiral vase) do the climbing ones decide."""
     z = np.round(z1.astype(float), 3)
     part = np.isin(kinds, PART_KINDS)
-    layer_z = np.unique(z[part]) if part.any() else np.unique(z)
+    flat = part if z0 is None else part & (np.abs(np.round(z0.astype(float), 3) - z) < 1e-3)
+    layer_z = np.unique(z[flat]) if flat.any() else np.unique(z[part]) if part.any() else np.unique(z)
     layer = np.minimum(np.searchsorted(layer_z, z - 1e-3), len(layer_z) - 1).astype(np.int32)
     below = np.concatenate([[0.0], layer_z[:-1]])
     lh = (layer_z - below)[layer]
