@@ -21,11 +21,12 @@ import { trianglesOf } from "./part.js";
 import * as F from "./fixes.js";
 import { HAND_TOOLS } from "./handtools.js";
 import { MORE_TOOLS } from "./handmore.js";
+import { splitTool } from "./tools/split.js";
 import { stepNoteLines } from "./done.js";
 
 const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
 
-const TOOLS = { ...HAND_TOOLS, ...MORE_TOOLS };
+const TOOLS = { ...HAND_TOOLS, ...MORE_TOOLS, split: splitTool };
 /** The tools, one card each, in groups by what they're for: ``open(go)`` takes the user to a step, ``hand`` opens a
  * tool in this panel. */
 export const TOOL_CARDS = [
@@ -39,6 +40,7 @@ export const TOOL_CARDS = [
   { id: "tolerances", group: "fit", open: (go) => go("tolerances") },
   { id: "hole", group: "fit", hand: "hole" },
   { id: "magnet", group: "fit", hand: "magnet" },
+  { id: "split", group: "fit", hand: "split" },
   { id: "text", group: "label", hand: "text" },
 ];
 const GROUPS = ["strong", "print", "fit", "label"];
@@ -220,7 +222,7 @@ function setupRow(store) {
 }
 
 function openHand(id, services) {
-  if (active) TOOLS[active].reset();
+  if (active) TOOLS[active].reset(services);
   active = id;
   services.rerender();
 }
@@ -334,7 +336,7 @@ function wire(store, services) {
   wired = true;
   services.picker.on("pick", (hit) => {
     if (store.get().step !== "workshop" || !active || !hit?.point || TOOLS[active].state.busy) return;
-    TOOLS[active].onPick(hit, store, services);
+    TOOLS[active].onPick?.(hit, store, services);
   });
 }
 
@@ -362,7 +364,7 @@ registerStep("workshop", {
       workLine();
       const sec = h("section", { class: "shop-sec shop-hand", dataset: { role: `hand-${active}` } },
         h("div", { class: "shop-hand__head" }, h("h3", {}, t(`workshop.tool.${active}`)),
-          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => { TOOLS[active].reset(); active = null; services.rerender(); } })));
+          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => { TOOLS[active].reset(services); active = null; services.rerender(); } })));
       TOOLS[active].render({ body: sec, store, services });
       body.append(sec);
       const batch = batchBox(store, services);
@@ -384,10 +386,11 @@ registerStep("workshop", {
     body.append(downloads(store, services));
   },
   leave({ services }) {
-    if (active) TOOLS[active].reset();
+    if (active) TOOLS[active].reset(services);
     active = null;
     services.stage.clearGhosts();
     services.stage.clearMarker();
+    services.stage.hideField();
     ghostKey = null;
     if (framed) services.stage.view("iso");
     framed = false;
