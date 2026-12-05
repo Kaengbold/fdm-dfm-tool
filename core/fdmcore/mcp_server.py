@@ -1132,6 +1132,20 @@ def add_strength_gaps(points: list[list[float]], output_path: str, up: list[floa
             **_save_and_load_edits(api._require().mesh, [edit], output_path)}
 
 
+@server.tool()
+def add_text(point: list[float], text: str, output_path: str, up: list[float], mode: str = "engrave", height: float = 8.0,
+             depth: float | None = None, stroke: float | None = None, angle: float = 0.0, printer: str = "bambu_p1s",
+             material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Text: ``text`` engraved into ("engrave") or raised on ("emboss") the flat face at
+    ``point`` (part coordinates), capitals ``height`` mm tall, turned ``angle`` degrees, in a single-stroke font
+    (A–Z, 0–9, common signs). ``depth`` and ``stroke`` (line width, mm) left out follow the nozzle and layer height.
+    ``warnings`` says in plain words what would print badly (too thin, too shallow, over the face's edge, missing
+    characters): pass them on. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_text(point, up, text, mode, height, depth, stroke, angle, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1211,6 +1225,7 @@ API_TOOLS = {
     "search_defaults": "custom_analysis_defaults",
     "hand_edge": "round_edge",
     "hand_gaps": "add_strength_gaps",
+    "hand_text": "add_text",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP
