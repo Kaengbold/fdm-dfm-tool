@@ -1489,6 +1489,68 @@ def check_new_ui_tolerances(browser, site: str) -> str:
         page.close()
 
 
+def check_new_ui_workshop(browser, site: str) -> str:
+    """The Tools mode (T-661): Start's Tools card → Part → a STEP part lands on the Tools step, checked as it lies;
+    Tolerances & fits opens from its card (Back returns), a snug fit on the Ø6 hole goes into the batch; Apply changes
+    makes it; a round from Good to do is the next change; Undo takes that one back; STL and STEP download."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="Tools for your design").click()
+        assert page.locator("#step-title").inner_text() == "Part"
+        rail = page.locator(".ui-rail").inner_text()
+        assert "Tools" in rail and "Setup" not in rail, rail
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "l_bracket.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' && fdmUI.store.get().catalog", timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        assert page.locator("[data-role=shop-tools] [data-tool=tolerances]").count() == 1
+        assert page.locator(".app-header .workflow").inner_text() == "Tools for your design"
+        assert not page.locator(".app-header").get_by_role("button", name="Export 3MF").is_visible(), "3MF export in the Tools mode"
+        # Tolerances & fits, then back with a snug fit on the Ø6 hole waiting.
+        page.locator("[data-tool=tolerances]").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tolerances & fits'")
+        page.wait_for_selector(".tol-row", timeout=120_000)
+        page.locator(".tol-row", has_text="Ø6").first.click()
+        page.get_by_role("radio", name="Snug").click()
+        page.get_by_role("button", name="Add to my changes").click()
+        page.wait_for_function("() => fdmUI.store.get().pending.some((p) => p.id.startsWith('tol:'))", timeout=120_000)
+        assert "Apply them on the Tools step" in page.locator(".ui-toast").first.inner_text()
+        assert page.locator(".panel-foot").get_by_role("button", name="Back").count() == 1
+        page.get_by_role("button", name="Review changes").first.click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools'", timeout=60_000)
+        vol0 = page.evaluate("() => fdmUI.store.get().part.volume")
+        page.locator("[data-role=shop-batch]").get_by_role("button", name="Apply changes").click()
+        page.wait_for_function("() => fdmUI.store.get().design.length === 1 && !fdmUI.store.get().pending.length", timeout=300_000)
+        vol1 = page.evaluate("() => fdmUI.store.get().part.volume")
+        assert vol1 != vol0, (vol0, vol1)
+        # The next tool works on the changed part: a round from Good to do.
+        page.wait_for_selector(".prob-group--good .ui-find__head", timeout=240_000)
+        page.locator(".prob-group--good .ui-find__head").first.click()
+        page.locator(".prob-group--good .ui-fix").first.get_by_role("button", name="Add").click()
+        page.locator("[data-role=shop-batch]").get_by_role("button", name="Apply changes").click()
+        page.wait_for_function("() => fdmUI.store.get().design.length === 2", timeout=300_000)
+        page.get_by_role("button", name="Undo last change").click()
+        page.wait_for_function("() => fdmUI.store.get().design.length === 1", timeout=120_000)
+        assert abs(page.evaluate("() => fdmUI.store.get().part.volume") - vol1) < 1
+        assert page.evaluate("() => fdmUI.services.getPart().stepEdits.length") >= 1
+        with page.expect_download(timeout=120_000) as dl:
+            page.get_by_role("button", name="Download STL").click()
+        stl = open(dl.value.path(), "rb").read()
+        assert dl.value.suggested_filename == "l_bracket_dfm.stl" and len(stl) > 84, (dl.value.suggested_filename, len(stl))
+        with page.expect_download(timeout=300_000) as dl:
+            page.get_by_role("button", name="Download STEP").click()
+        step = open(dl.value.path(), "rb").read()
+        assert dl.value.suggested_filename == "l_bracket_dfm.step" and step.startswith(b"ISO-10303-21"), (dl.value.suggested_filename, step[:20])
+        page.screenshot(path=str(OUT / "workshop_1280x720.png"))
+        assert not errors, errors
+        return f"STEP part on Tools; snug Ø6 fit applied (volume {vol0:.0f} → {vol1:.0f} mm³); round applied and undone; STL {len(stl) // 1024} kB, STEP {len(step) // 1024} kB"
+    finally:
+        page.close()
+
+
 def check_new_ui_lighter_tuned(browser, site: str) -> str:
     """Make it lighter and Tuned settings (T-571), from Done's cards. Lighter: settings that still reach the option's
     target sit beside it and are used after a confirm; the lighter-shape guide shows on the part and downloads.
@@ -2134,6 +2196,7 @@ CHECKS = [
     ("tolerances extras and the hold brush", "check_new_ui_later_extras"),
     ("lighter and tuned settings", "check_new_ui_lighter_tuned"),
     ("more tools", "check_new_ui_tools"),
+    ("tools mode", "check_new_ui_workshop"),
     ("quality settings and tests", "check_new_ui_quality_calibration"),
 ]
 

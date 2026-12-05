@@ -1,0 +1,12 @@
+/* The Tools mode's step (T-661). */
+.shop-setup { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2); }
+.shop-sec { display: grid; gap: var(--s-2); }
+.shop-sec h3 { margin: 0; font-size: var(--fs-sm); }
+.shop-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--s-2); }
+.shop-tool { display: grid; gap: var(--s-1); align-content: start; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r);
+  background: var(--surface-raised); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.shop-tool:hover { border-color: var(--accent); background: var(--accent-soft); }
+.shop-tool span { font-size: var(--fs-sm); color: var(--text-2); }
+.shop-batch { display: grid; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--accent); border-radius: var(--r); background: var(--surface-raised); }
+.shop-batch p { margin: 0; }
+.shop-downloads { flex-wrap: wrap; }

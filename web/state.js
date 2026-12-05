@@ -28,6 +28,7 @@ const UNDO_LIMIT = 100;
 export function initialState() {
   return {
     step: "part",
+    mode: "optimize", // optimize | tools (T-661: design changes by hand, start page's Tools card)
     visited: ["part"],
     part: null, // {name, size: [x, y, z], triangles, faceIds?, kind: "stl" | "3mf" | "step"}
     design: [], // committed design changes (versions)

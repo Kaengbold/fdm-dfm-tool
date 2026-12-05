@@ -24,6 +24,7 @@ import "./steps/tolerances.js";
 import "./steps/tools.js";
 import "./steps/lighter.js";
 import "./steps/tuned.js";
+import "./steps/workshop.js";
 import "./steps/problems.js";
 import { openGizmo } from "./viewport/gizmo.js";
 import { initSettings, openSettingsTab, restoreSettingsToEngine } from "./steps/settings.js";
