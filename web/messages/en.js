@@ -291,6 +291,7 @@ export default {
   "part.drop": "Drop your part here",
   "part.choose": "Choose file",
   "part.formats": "STL, 3MF, STEP or a saved project",
+  "part.formatsTools": "STEP works best: your changes come back as STEP. STL and 3MF work too.",
   "part.noProject": "This page has no part inside: share it from FDM Check with Share report.",
   "part.projectHold": "Hold {n}",
   "part.samples": "Sample parts",
