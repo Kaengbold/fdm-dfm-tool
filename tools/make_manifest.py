@@ -2,6 +2,7 @@
 
 Usage: python tools/make_manifest.py            # file list (committed; changes only when files are added / removed)
        python tools/make_manifest.py --hashes   # {file: content hash} (Pages build only)
+       python tools/make_manifest.py --app-version _site/web   # the built app's app-version.json (Pages build only)
 
 With hashes the worker and sw.js cache each file until its content changes. They are not
 committed: every engine edit would then need a re-run, parallel branches would conflict on
@@ -31,7 +32,23 @@ def build_manifest(pkg: Path = PKG) -> dict[str, str]:
     return dict(entries)
 
 
+def app_version(web: Path) -> str:
+    """One hash over every file of the built app (paths and contents). sw.js serves the app's files cache-first
+    while the site's app-version.json stays the same, and fetches them fresh once it changes (T-647). Only the
+    Pages build writes it: a dev server without the file keeps fetching every file fresh."""
+    h = hashlib.sha256()
+    for p in sorted(q for q in web.rglob("*") if q.is_file() and q.name != "app-version.json"):
+        h.update(p.relative_to(web).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
 if __name__ == "__main__":
+    if "--app-version" in sys.argv:
+        web = Path(sys.argv[sys.argv.index("--app-version") + 1])
+        version = app_version(web)
+        (web / "app-version.json").write_text(json.dumps({"version": version}) + "\n", encoding="utf-8")
+        print("app version", version)
+        sys.exit(0)
     manifest = build_manifest()
     if "--hashes" not in sys.argv:
         manifest = list(manifest)
