@@ -1649,7 +1649,7 @@ def _tools_step(page) -> list[str]:
 
 def check_new_ui_workshop_more(browser, site: str) -> str:
     """The Tools mode's second round of hand tools (T-666 …), each on a sample opened as STEP, applied and written back
-    into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667)."""
+    into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667), a teardrop and a flat roof on the hole block (T-668)."""
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1672,6 +1672,18 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append("every change exact in the STEP")
+        # Teardrop (T-668) on the hole block's sideways hole along X (both halves, the upright hole cuts it in two),
+        # a flat roof on the one along Y.
+        _tools_open(page, site, "Hole block", "hole_block.step")
+        title = _tools_place(page, "roof", [15, 0, 21])
+        assert title == "Teardrop for the sideways Ø12.0 mm hole", title
+        title2 = _tools_place(page, "roof", [0, 15, 21], lambda: page.get_by_role("radio", name="Flat roof").click())
+        assert title2.startswith("Flat roof"), title2
+        removed = -_tools_apply(page)
+        assert 150 < removed < 260, removed  # ≈ 138 + 61 mm³
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"teardrop + flat roof −{removed:.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

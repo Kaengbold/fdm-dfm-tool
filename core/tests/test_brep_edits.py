@@ -95,3 +95,25 @@ def test_all_together_write_one_valid_step(applied):
     assert applied["written"] == {"solids": 1, "faces": every["faces"], "valid": True}
     assert every["meshFaces"] == every["faces"] and every["triangles"] > 0  # shown and re-checked with its face ids
 
+
+
+def test_an_outline_a_hair_off_flat_is_made_flat(tmp_path):
+    """T-668: an outline across a hole fitted from a STEP part's triangles comes 0.1 µm off flat after rounding, and
+    OpenCascade refuses to make a face of it. brep.flattened moves such points onto one plane, and leaves an outline
+    that is really bent alone."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    copy = tmp_path / "brep.mjs"
+    copy.write_text((ROOT / "web" / "brep.js").read_text(encoding="utf-8"), encoding="utf-8")
+    script = (f'import {{ flattened }} from "{copy.as_uri()}";\n'
+              "const hair = [[0.0002, -15.0501, 12], [4.2499, -15.0501, 19.25], [2.09, -15.0501, 21.4], [-2.09, -15.0502, 21.4], [-4.2495, -15.0502, 19.25]];\n"
+              "const bent = hair.map((p, i) => (i === 2 ? [p[0], p[1] + 0.5, p[2]] : p));\n"
+              "console.log(JSON.stringify([flattened(hair).outline, flattened(bent).outline]));\n")
+    out = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout
+    flat, bent = (np.asarray(o) for o in json.loads(out))
+    n = np.cross(flat[1] - flat[0], flat[2] - flat[0])
+    n /= np.linalg.norm(n)
+    assert np.abs((flat - flat[0]) @ n).max() < 1e-9
+    assert np.abs(flat[:, 1] + 15.05015).max() < 2e-4  # moved by a hair only
+    assert bent[2][1] == pytest.approx(-14.5501)  # really bent: left for OpenCascade to refuse

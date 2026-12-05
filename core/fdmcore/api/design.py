@@ -173,6 +173,21 @@ def hand_hole(point, up, size: str = "M3", kind: str = "insert", depth: float | 
                            edit_id=_hand_id("hole", [round(v, 2) for v in point], size, kind, depth, bool(boss))))
 
 
+def hand_roof(point, up, shape: str = "teardrop", profile: dict | None = None) -> dict:
+    """The Tools mode's Teardrop (T-668): the sideways round hole clicked at ``point`` gets a top that prints without
+    support, ``shape`` "teardrop" (a 90° point) or "flat" (a flat roof 0.4 mm above the circle). Any size, also below
+    the automatic teardrops' 5 mm. One design edit (a cut) with its exact prism."""
+    from ..handshapes import roof_edit
+    from ..regions import find_regions
+
+    s = _S._require()
+    if s.regions is None:
+        s.regions = find_regions(s.mesh)
+    point = [float(v) for v in point]
+    return _hand(roof_edit(s.mesh, _load._features(), point, up, shape,
+                           edit_id=_hand_id("roof", [round(v, 2) for v in point], shape, [round(float(v), 3) for v in up])))
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()

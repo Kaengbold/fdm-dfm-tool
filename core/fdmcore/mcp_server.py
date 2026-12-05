@@ -1174,6 +1174,17 @@ def add_fastener_hole(point: list[float], output_path: str, up: list[float], siz
             **_save_and_load_edits(api._require().mesh, [edit], output_path)}
 
 
+@server.tool()
+def shape_hole_top(point: list[float], output_path: str, up: list[float], shape: str = "teardrop") -> dict:
+    """The app's Tools mode Teardrop: the sideways round hole clicked at ``point`` (part coordinates, on its wall) gets
+    a top that prints without support in build direction ``up``: ``shape`` "teardrop" (a 90° point) or "flat" (a flat
+    roof 0.4 mm above the circle, keeps the hole nearly round). Saved as STL at ``output_path`` and loaded as the
+    part."""
+    edit = api.hand_roof(point, up, shape)
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1256,6 +1267,7 @@ API_TOOLS = {
     "hand_text": "add_text",
     "hand_ledge": "fill_under_ledge",
     "hand_hole": "add_fastener_hole",
+    "hand_roof": "shape_hole_top",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP
