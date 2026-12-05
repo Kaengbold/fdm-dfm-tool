@@ -1528,7 +1528,7 @@ Gemini 4 Neon, headless Edge at 1440×900 (software WebGL, which makes stage wor
   - Seen: Confirm all changes re-checks inside the panel only (a line of text), and the Simulation step's results quietly go stale.
   - Do: a dialog while it re-runs ("Re-running the checks on the changed model": print checks, strength) with progress, ending in what changed and that warping / heat need Run simulations again (button to go there).
   - Done when: confirming a design change shows the dialog; e2e smoke passes.
-- [ ] **T-654 P2** [FB4] Material choice: UV, price per kg, pick and unpick. · files: `core/fdmcore/data/presets.yaml`, `web/steps/environment.js`, `web/steps/args.js`, `core/fdmcore/optimizer.py`, `web/messages/en.js` · owner: —
+- [~] **T-654 P2** [FB4] Material choice: UV, price per kg, pick and unpick. · files: `core/fdmcore/data/presets.yaml`, `web/steps/environment.js`, `web/steps/args.js`, `core/fdmcore/optimizer.py`, `web/messages/en.js` · owner: Claude (`task/T-654-materials`)
   - Seen: Environment only shows "Suitable: PLA, PETG, …". Sun / hot car temperatures don't count the sun's UV; no prices; the user can't drop a material they don't want or add one we skipped (the engine already takes `materials`, the page never sets it).
   - Do: typical price per kg for each material (sourced, a date on it, editable under My materials); "Outdoors, sun" and "Hot car" also check UV. Show every material with its price, ticked when it fits; the user can untick, or tick a skipped one and gets the reason ("PLA in a hot car softens near 60 °C"). The ticked list goes to the optimizer.
   - Done when: the list, the warnings and the optimizer's material set agree; tests for args.js and the optimizer.
