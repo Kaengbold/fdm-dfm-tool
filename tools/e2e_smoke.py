@@ -822,6 +822,26 @@ def check_new_ui_options(browser, site: str) -> str:
         }"""), "Comparison rows are misaligned"
         shared.get_by_role("button", name="Hide", exact=True).click()
         assert page.locator(".ui-col").first.locator(".ui-col__cell").count() == before
+        # T-658: at most 3 in front; More options lists every candidate in a side panel, with filters and a sort.
+        assert n <= 3, f"{n} columns in front"
+        total = page.evaluate("() => fdmUI.store.result('optimize').more.length")
+        more_btn = page.get_by_role("button", name=f"More options ({total})")
+        if total > n:
+            more_btn.click()
+            panel = page.locator("[data-role=more-options]")
+            panel.wait_for(state="visible", timeout=10_000)
+            shown = panel.locator(".more-row").count()
+            assert shown >= n and f"of {total} options" in panel.inner_text()
+            panel.get_by_role("radio", name="Time").click()
+            assert panel.get_by_role("radio", name="Time").get_attribute("aria-checked") == "true"
+            panel.get_by_role("button", name="Also below the target").click()
+            assert panel.locator(".more-row").count() >= shown
+            panel.get_by_role("button", name="Clear filters").click()
+            page.screenshot(path=str(OUT / "options_more_1280x720.png"))
+            panel.get_by_role("button", name="Close").click()
+            page.wait_for_selector("[data-role=more-options]", state="detached", timeout=10_000)
+        else:
+            assert more_btn.count() == 0
         mats = page.evaluate("() => fdmUI.store.result('optimize').options.map((o) => o.material)")
         i = mats.index("pla") if "pla" in mats else 0
         cell = show_comparison_row(page, "material").nth(i)
@@ -865,8 +885,16 @@ def check_new_ui_options(browser, site: str) -> str:
         page.get_by_role("button", name="Use it anyway").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Simulation'")
         assert page.evaluate("() => fdmUI.store.get().option.warning") == "below_target"
+        # Using a row from More options works like a card.
+        if page.evaluate("() => fdmUI.store.result('optimize').more.filter((o) => o.meets_target !== false).length") > 1:
+            page.evaluate("() => fdmUI.go('options')")
+            page.get_by_role("button", name=re.compile(r"^More options \(")).click()
+            row = page.locator("[data-role=more-options] .more-row").nth(1)
+            row.get_by_role("button", name="Use this").click()
+            page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Simulation'")
+            assert page.evaluate("() => { const o = fdmUI.store.get().option; return Boolean(o && o.settings && o.more === undefined); }")
         assert not errors, errors
-        return f"{n} aligned columns; pinned {pinned}, re-optimized: {after}; walls edited to {want} in a column, re-optimized with it; below-target warns and is carried"
+        return f"{n} aligned columns, {total} under More options; pinned {pinned}, re-optimized: {after}; walls edited to {want} in a column, re-optimized with it; below-target warns and is carried"
     finally:
         page.close()
 

@@ -6,6 +6,8 @@
 // Click a value (material, nozzle, layer, walls, infill) to edit it in the column (T-553): the value becomes a chip in
 // Your choices, and that column says "Needs a re-check" (it can't be used) until Re-optimize, which uses the value.
 // Removing the chip takes the edit back.
+// The best 3 for the goal are in front; More options opens every other candidate in a side panel with filters (T-658,
+// moreoptions.js). An option's design changes go into Problems' batch when it is used (T-657).
 import { h } from "../ui/dom.js";
 import { Button } from "../ui/button.js";
 import { OptionColumn, ConstraintsBar } from "../ui/options.js";
@@ -19,6 +21,7 @@ import { activeNozzles, optimizeArgs, orderedMaterials } from "./args.js";
 import { STAGES, STAGE_OF, start as startAnalysis } from "./analyse.js";
 import { formatLayerHeight, formatSafety, formatSafetyRange } from "./format.js";
 import { withOptionPending } from "./fixes.js";
+import { MorePanel, NO_FILTERS } from "./moreoptions.js";
 
 // Comparison order: [row key, label key].
 export const ROWS = [
@@ -95,6 +98,7 @@ let focused = 0;
 let editing = null; // {col, key} while a value is being edited
 let edits = { result: null, cols: {} }; // per column: constraint key → edited value, for the result they were made on
 let showShared = false;
+let more = { open: false, filters: { ...NO_FILTERS } }; // More options' side panel (T-658)
 let framedPart = null;
 
 function framePreview(stage) {
@@ -245,7 +249,7 @@ function use(store, go, o) {
 }
 
 registerStep("options", {
-  leave() { framedPart = null; },
+  leave() { framedPart = null; more.open = false; },
   render({ body, stage, store, go, services }) {
     const s = store.get();
     const result = store.result("optimize");
@@ -265,6 +269,7 @@ registerStep("options", {
       edits = { result, cols: {} }; // A new run incorporates the edits.
       editing = null;
       showShared = false;
+      more = { open: false, filters: { ...NO_FILTERS } };
     }
     focused = Math.min(focused, Math.max(options.length - 1, 0));
     services.stage?.orient(options[focused]?.up ?? null);
@@ -338,6 +343,19 @@ registerStep("options", {
       cols.style.setProperty("--option-count", String(columns.length));
       cols.style.setProperty("--comparison-rows", String(visible.length + 1));
       body.append(cols);
+    }
+    const extra = result.more ?? [];
+    if (extra.length > options.length) {
+      body.append(h("div", { class: "options-more" },
+        Button({ label: t("options.more", { count: extra.length }), variant: "secondary", size: "small",
+          onClick: () => { more.open = !more.open; services.rerender(); } })));
+    }
+    if (more.open && extra.length) {
+      body.append(MorePanel({ rows: extra, filters: more.filters,
+        onFilters: (next) => { more.filters = next; services.rerender(); },
+        onUse: (row) => { more.open = false; use(store, go, row); },
+        onHover: (row) => services.stage?.orient((row ?? options[focused])?.up ?? null),
+        onClose: () => { more.open = false; services.rerender(); } }));
     }
     if (shared.length) {
       const settings = shared.map((key) =>
