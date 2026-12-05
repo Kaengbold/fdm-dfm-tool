@@ -1591,10 +1591,54 @@ Stacked on round 4 (T-650 … T-656): these build on the material picks and cost
   - Do: STEP files for the samples the tools are tried on (hook, L-bracket, enclosure, hole block, …), made by the existing OpenCascade tooling; Tools mode's sample list uses them.
   - Done when: each sample opens in the Tools mode as STEP with named faces.
   - Outcome: `tools/make_step_samples.mjs` builds the 8 listed samples from exact OpenCascade solids (volumes match the STLs); the Tools mode's sample list opens the STEP version and the drop area says STEP works best. `test_step_samples.py`; e2e `tools mode` opens the hook as STEP with face ids. Full pytest (1029) and e2e --quick (22 checks) green on the stack top, 2026-12-05.
-- [~] **T-665 P2** [FB5] Which other tools to add or move (list for the owner's approval). · files: `research/tools_mode_research.md` · owner: Claude (`task/T-665-tool-list`)
+- [x] **T-665 P2** [FB5] Which other tools to add or move (list for the owner's approval). · files: `research/tools_mode_research.md` · owner: Claude (`task/T-665-tool-list`)
   - Do: from the research (Slant 3D design rules and others) a list of further hand-placed design tools and which of the existing extras move into the Tools mode; the owner approves before any is built.
   - Done when: the owner has approved a list; each approved tool becomes its own task.
-  - Outcome so far: the research and a 12-tool proposal (plus Split copied into Tools) are in `research/tools_mode_research.md`; waiting for the owner's choice.
+  - Outcome: the research and a 12-tool proposal (plus Split copied into Tools) are in `research/tools_mode_research.md`; waiting for the owner's choice. Approved by the owner on 2026-12-05: all 12 and the Split copy, as T-666 … T-678.
+## Tools mode, round 2 (2026-12-05, tag [TM2])
+
+Approved from T-665's list. Common to every tool below: a hand tool in the Tools mode (click on the part, ghost first, Add to my changes, then Apply), an engine function with exact CAD shapes for the STEP write-back where the shape allows, an MCP tool for agents, plain warnings, tests on a sample, and the e2e `tools mode` check grown to cover it. Numbers come from `research/tools_mode_research.md` (only verified ones go into rules).
+
+- [~] **T-666 P1** [TM2] Tools: 45° fill under a ledge or undercut you pick. · files: `core/fdmcore/handshapes.py`, `core/fdmcore/additions.py`, `web/steps/handmore.js` · owner: Claude (`task/T-666-overhang-fill`)
+  - Do: click a face that looks down (a ledge, an undercut lip, a roof); the engine fills under it with a 45° slope down to the part (or to the bed), so it prints without support. Angle 45° by default (30–60 allowed). Uses the automatic `ledge_chamfers` logic, limited to the clicked face.
+  - Done when: a ledge on a sample gets a support-free fill (no down-facing area steeper than the angle left there); test; e2e.
+- [ ] **T-667 P1** [TM2] Tools: screw hole, heat-set insert or nut pocket on a face you click. · files: `core/fdmcore/handshapes.py`, `web/steps/handmore.js`
+  - Do: click a flat face; choose M2–M6 and screw hole / heat-set insert / nut pocket; depth. Bore from the research (insert M3: 4.2 mm, holes print about 0.25 mm small, wall ≥ 1× the screw), a boss added when the plastic round the hole would be thinner than that; hex nut pocket with 0.1 mm a side. Warns when it would break through.
+  - Done when: each kind cuts the right size into a sample; test; e2e.
+- [ ] **T-668 P2** [TM2] Tools: teardrop or flat roof for a sideways hole you pick. · files: `core/fdmcore/handshapes.py`, `core/fdmcore/features.py`, `web/steps/handmore.js`
+  - Do: click a sideways round hole; choose a 90° teardrop or a flat roof (0.4 mm above the circle, Rahix); works below the automatic 5 mm too.
+  - Done when: both shapes cut into the hole block sample; test; e2e.
+- [ ] **T-669 P2** [TM2] Tools: 45° gussets and ribs at a corner you pick. · files: `core/fdmcore/handshapes.py`, `web/steps/handmore.js`
+  - Do: click an inside corner; choose how many gussets, their thickness (default ≤ 60 % of the wall, at least 2 lines) and size; triangles at 45° so they print without support (turned to the build direction).
+  - Done when: gussets on the L-bracket's corner, support-free in the build direction; test; e2e.
+- [ ] **T-670 P2** [TM2] Tools: mouse ears at the corners on the bed. · files: `core/fdmcore/handshapes.py`, `web/steps/handmore.js`
+  - Do: click near a corner that sits on the bed (or "all sharp bed corners"); thin round pads (1–2 layers, about 10 mm) joined to the part, to snap off after printing.
+  - Done when: ears on a sample's bed corners, first layer only; test; e2e.
+- [ ] **T-671 P2** [TM2] Tools: counterbore bridge trick. · files: `core/fdmcore/handshapes.py`, `core/fdmcore/additions.py`, `web/steps/handmore.js`
+  - Do: click a stepped hole whose wide part faces down; choose a one-layer cover over the small hole (drill it out after) or the two-layer bridge steps (no clean-up).
+  - Done when: both on a counterbored test part; test; e2e.
+- [ ] **T-672 P2** [TM2] Tools: magnet pocket. · files: `core/fdmcore/handshapes.py`, `core/fdmcore/additions.py`, `web/steps/handmore.js`
+  - Do: click a face; magnet diameter × height; a pocket open to that face, a closed pocket for a pause (with the layer to pause at), or a slot from the side with small bumps to hold it.
+  - Done when: each kind on a sample, the pause layer reported; test; e2e.
+- [ ] **T-673 P2** [TM2] Tools: strength gaps in more sizes, and slots. · files: `core/fdmcore/handedits.py`, `web/steps/handtools.js`
+  - Do: the Strength gaps tool gets the gap size (0.6 mm pins or Slant 3D's 0.2 mm) and a slot shape along a row (thin wall-like slits), with the plastic round them kept.
+  - Done when: slots and small gaps on a sample; test; e2e.
+- [ ] **T-674 P2** [TM2] Tools: Split the part. · files: `web/steps/workshop.js`, `web/steps/tools/split.js`
+  - Do: the existing Split (More tools in Optimize) as a card in Tools too, on the part as it is now (with the changes applied so far).
+  - Done when: Split works from the Tools mode and downloads the pieces; e2e.
+- [ ] **T-675 P2** [TM2] Tools: split along a plane you place, with pins or a dovetail. · files: `core/fdmcore/split.py`, `core/fdmcore/api/design.py`, `web/steps/tools/split.js`
+  - Do: click the part to place a cut plane (across X, Y or Z, or turned 45°), move it, choose pins or a dovetail; the pieces as now.
+  - Done when: a placed cut (also a turned one) on a sample gives the pieces with pin holes; test; e2e.
+- [ ] **T-676 P2** [TM2] Tools: snap-fit clip. · files: `core/fdmcore/handshapes.py`, `web/steps/handmore.js`
+  - Do: click a flat face; a cantilever clip with its hook (base ≥ 1 mm thick, hook 1 mm, root round ≥ ½ the thickness, 0.5 mm clearance: Hubs), along the build plate so the layers run along the arm; the matching catch as a second option. Warns for PLA (brittle).
+  - Done when: a clip on a sample, the arm's layers along its length in the build direction; test; e2e.
+- [ ] **T-677 P2** [TM2] Tools: hollow out a solid block to even walls (STEP parts). · files: `web/brep.js`, `web/stepwrite*.js`, `web/steps/handmore.js`
+  - Do: on a STEP part, click a thick solid block and the face to open (or keep it closed); OpenCascade's thick solid makes even walls (1.5–2.5 mm, Protolabs). STL parts: explain that this needs STEP.
+  - Done when: a solid STEP sample hollowed with even walls; test (Node); e2e.
+- [ ] **T-678 P2** [TM2] Tools: living hinge. · files: `core/fdmcore/handshapes.py`, `web/steps/handmore.js`
+  - Do: click the line where a lid should fold, on a part lying flat on the bed; a thin flat strip (2 layers) across it, the rest cut free. Only offered for PETG / nylon / TPU; PLA gets a plain no with why.
+  - Done when: a hinge on a flat sample, flat on the bed; test; e2e.
+
 ## Done
 
   - Outcome: `thermal.simulate(snapshots=True)` keeps every spot's temperature when each layer is done (uint8, at most 150 layers; about 90 KB on the test part), for the run as sliced and the G-code plan's run (`api._replay`). The heat panel opens on **Replay**: 1 · Watch it print (beads coloured set / good to build on / too soft, clock, layer, fan; as sliced or with the plan), 2 · What we found (the worst layers, each with Show), 3 · What we change (the plan in sentences, Replay with the plan). Logic in `heatlogic.js` (Node-tested), e2e checks the story, the jump and that the plan's replay differs.
