@@ -176,3 +176,12 @@ def test_the_replay_tells_the_story():
     assert text == {"key": "heat.story.foundHot", "params": {"layer": 5, "z": 1.0, "hot": 1, "cold": 0, "count": 1}}
     assert plan[0]["key"] == "heat.story.changeOne" and [a["key"] for a in plan[0]["params"]["actions"]] == ["heat.do.fan", "heat.do.park"]
     assert (c1, c2) == ("1:15", "1:02:05") and bands == ["set", "warm", "hot"]
+
+
+def test_the_replay_calls_a_spot_too_cold_only_where_the_verdict_does():
+    """Below the glass transition is normal once a layer is covered (T-652): the replay shows it as cooled unless the
+    window says too cold to bond (code 2) or slowed for nothing (3) and the spot matters; warm and hot are kept."""
+    out = run_js(DATA + """return [M.replayBand(50, 60, 90, 20, 220, 0, 1).band, M.replayBand(50, 60, 90, 20, 220, 2, 1).band,
+        M.replayBand(50, 60, 90, 20, 220, 3, 0.9).band, M.replayBand(50, 60, 90, 20, 220, 2, 0.1).band,
+        M.replayBand(70, 60, 90, 20, 220, 2, 1).band, M.replayBand(120, 60, 90, 20, 220, 0, 1).band];""")
+    assert out == ["cooled", "cold", "cold", "cooled", "warm", "hot"]

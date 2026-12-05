@@ -904,7 +904,7 @@ export default {
   "heat.stageLegend.importance": "How much each spot affects part strength",
   "heat.stageLegend.lines": "Speed & fan changes in the cooling plan",
   "heat.replay.at": "Layer {layer} of {layers} · {z}\u00A0mm · {time} into the print · part fan {fan}\u00A0%",
-  "heat.legend.set": "set: too cool for the next layer to bond well",
+  "heat.legend.cooled": "cooled and set: normal, the next layer heats the joint again",
   "heat.legend.warm": "warm: good to build on",
   "heat.legend.soft": "too soft to build on: may sag",
   "heat.story.watch": "1 · Watch it print",
