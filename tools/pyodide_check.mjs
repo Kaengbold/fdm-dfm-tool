@@ -140,6 +140,7 @@ for (const file of files) {
       ["hand_magnet", { point: [0, 20, 10.5], up, diameter: 6, height: 2, kind: "slot" }],
       ["hand_clip", { point: [0, -2, 3], up, kind: "clip", length: 12, thickness: 1.5, width: 6, profile: { material: "petg" } }],
       ["hand_clip", { point: [0, -2, 20], up, kind: "catch", width: 6, profile: { material: "petg" } }],
+      ["hand_hinge", { point: [0, 0, 50], up, gap: 1.5, profile: { material: "petg" } }],
     ];
     const made = hand.map(([m, a]) => call(m, a).title);
     console.log(`ok ${name}: hand tools ${made.join(" / ")} in ${secs(t)} s`);

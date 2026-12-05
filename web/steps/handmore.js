@@ -9,6 +9,7 @@
 // Magnet pocket (T-672): click a flat face; an open pocket, a closed pause-drop pocket, or a snap-in side slot.
 // Snap-fit clip (T-676): click a side face; a cantilever clip flat along the bed (layers along the arm) or its catch.
 // Hollow solid (T-677): on STEP parts, click a face to open (or keep closed) and shell to even 1.5–2.5 mm walls.
+// Living hinge (T-678): click the fold line on a part flat on the bed (PETG / nylon / TPU only); leaves a 2-layer strip.
 import { h } from "../ui/dom.js";
 import { SegmentedControl } from "../ui/choice.js";
 import { NumberField } from "../ui/numberfield.js";
@@ -236,4 +237,45 @@ hollowTool.onPick = (hit, store, services) => {
   hollowTool.ask(store, services);
 };
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool };
+// ---------- Living hinge ----------
+
+const HINGE_OK_BASES = new Set(["petg", "pa_cf", "tpu_95a"]);
+function hingeMaterial(s) {
+  const id = toolsProfile(s).material || "pla";
+  const m = s.catalog?.materials?.[id];
+  const base = (m?.based_on ?? id).toLowerCase();
+  const label = m?.name ?? id;
+  const low = label.toLowerCase();
+  const isPla = base === "pla" || base === "pla_plus" || low.includes("pla");
+  const ok = HINGE_OK_BASES.has(base) || (!isPla && /(petg|nylon|tpu)/.test(low));
+  return { ok, isPla, label };
+}
+
+const hingeState = { gap: 1.5, direction: "auto", point: null, edit: null, error: null, busy: false };
+export const hingeTool = makeTool("hinge", hingeState,
+  (s, services) => call(services, "hand_hinge", { point: hingeState.point, up: TOOLS_UP, gap: hingeState.gap,
+    direction: hingeState.direction, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const mat = hingeMaterial(store.get());
+    if (!mat.ok) {
+      body.append(h("p", { class: "is-warn", dataset: { role: "hinge-no-material" } },
+        mat.isPla ? t("hand.hinge.noPla") : t("hand.hinge.noMaterial", { material: mat.label })));
+      return;
+    }
+    body.append(h("p", { class: "ui-hint" }, t("hand.hinge.how")),
+      SegmentedControl({ label: t("hand.hinge.direction"), size: "small", value: st.direction,
+        options: ["auto", "x", "y"].map((v) => ({ value: v, label: t(`hand.hinge.dir.${v}`) })),
+        onChange: (v) => { st.direction = v; again(tool, store, services); services.rerender(); } }),
+      NumberField({ label: t("hand.hinge.gap"), value: st.gap, min: 1, max: 4, units: [{ value: "mm", label: "mm" }],
+        onChange: (v) => { if (v != null && v !== st.gap) { st.gap = v; again(tool, store, services); } } }));
+    status(tool, body, store, services, st.point ? null : t("hand.hinge.pick"));
+  });
+hingeTool.fresh = () => ({ point: null });
+hingeTool.onPick = (hit, store, services) => {
+  if (!hingeMaterial(store.get()).ok) return;
+  hingeState.point = hit.point;
+  hingeTool.ask(store, services);
+};
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool };

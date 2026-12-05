@@ -545,3 +545,66 @@ def test_snap_clip_on_sample_tilted_up_and_refusals():
     # Too short an arm for a thick root and tall hook is refused with a plain reason.
     with pytest.raises(ValueError, match="too short"):
         api.hand_clip([20, 0, 3], UP, "clip", length=5.0, thickness=4.0, width=6.0, hook=2.5)
+
+
+# ---------------------------------------------------------------- T-678 living hinge
+
+
+def test_living_hinge_strip_volume_directions_and_allowed_materials():
+    """Living hinge on a 60 × 30 × 5 mm flat plate lying on the bed: cuts a slot across the shorter span leaving a
+    2-layer strip on the bed, analytic volume matches, explicit X/Y directions work, and PETG / PA-CF / TPU succeed."""
+    from shapely.geometry import Point
+    from fdmcore.slicer import parts, section
+
+    part = _boxes(((-30, -15, 0), (30, 15, 5)))
+    # Auto direction on 60 × 30 plate runs along Y (span = 30 mm), gap = 1.5 mm, 2 layers at 0.2 mm = 0.4 mm strip.
+    edit = api.hand_hinge([0, 0, 5], UP, gap=1.5, profile={"material": "petg"})
+    assert edit["title"] == "Living hinge (1.5 mm gap, 0.40 mm strip)" and edit["op"] == "cut"
+    assert edit["warnings"] == [] and edit["strip_mm"] == pytest.approx(0.4) and edit["span_mm"] == pytest.approx(30.0)
+    assert [s["kind"] for s in edit["intent"]["shapes"]] == ["prism"]
+    assert abs(float(np.dot(edit["line_dir"], [0, 1, 0]))) > 0.999
+    out = _applied(part, edit)
+    want_removed = 30.0 * 1.5 * (5.0 - 0.4)
+    assert part.volume() - out.volume() == pytest.approx(want_removed, rel=0.01)
+    # Below 0.4 mm (bed side): one continuous polygon connecting both halves through (0, 0).
+    bot = parts(section(out.triangles, 0.2), min_area=0.5)
+    assert len(bot) == 1 and bot[0].covers(Point(0, 0))
+    # Above 0.4 mm: cut completely free into two separate halves.
+    top = parts(section(out.triangles, 2.5), min_area=0.5)
+    assert len(top) == 2 and not any(g.covers(Point(0, 0)) for g in top)
+
+    # Explicit direction along X cuts across the full 60 mm length.
+    ex = api.hand_hinge([0, 0, 5], UP, gap=2.0, direction="x", profile={"material": "petg", "layer_height": 0.15})
+    assert ex["strip_mm"] == pytest.approx(0.3) and ex["span_mm"] == pytest.approx(60.0)
+    assert part.volume() - _applied(part, ex).volume() == pytest.approx(60.0 * 2.0 * (5.0 - 0.3), rel=0.01)
+
+    # TPU and nylon (PA-CF, with fibre stiffness note) are allowed.
+    tpu = api.hand_hinge([0, 0, 5], UP, profile={"material": "tpu_95a"})
+    assert tpu["warnings"] == []
+    nylon = api.hand_hinge([0, 0, 5], UP, profile={"material": "pa_cf"})
+    assert any("Fibre-filled nylon" in w for w in nylon["warnings"])
+
+
+def test_living_hinge_on_sample_and_refusals():
+    """Works on the L-bracket's flat base; refuses PLA and other stiff materials, overhanging spots, and edge clicks."""
+    part = _load("l_bracket")
+    edit = api.hand_hinge([0, 0, 5], UP, gap=1.5, profile={"material": "petg"})
+    assert part.volume() - _applied(part, edit).volume() == pytest.approx(30.0 * 1.5 * 4.6, rel=0.01)
+
+    # Brittle / stiff materials get a plain refusal with why.
+    for mat, pat in (("pla", "brittle"), ("pla_plus", "brittle"), ("abs", "PETG, nylon or TPU"), ("pc", "PETG, nylon or TPU")):
+        with pytest.raises(ValueError, match=pat):
+            api.hand_hinge([0, 0, 5], UP, profile={"material": mat})
+
+    # Overhanging arm on hook.stl (z = 5.5..10.5, not on the bed) is refused with a plain reason.
+    _load("hook")
+    with pytest.raises(ValueError, match="not lying flat|isn't lying flat"):
+        api.hand_hinge([0, 20, 10.5], UP, profile={"material": "petg"})
+
+    # Clicking too close to the outer edge or on an already 2-layer-thin sheet is refused.
+    _boxes(((-30, -15, 0), (30, 15, 5)))
+    with pytest.raises(ValueError, match="away from the edge"):
+        api.hand_hinge([29.5, 0, 5], UP, profile={"material": "petg"})
+    _boxes(((-30, -15, 0), (30, 15, 0.4)))
+    with pytest.raises(ValueError, match="2 layers"):
+        api.hand_hinge([0, 0, 0.4], UP, profile={"material": "petg"})

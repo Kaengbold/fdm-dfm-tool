@@ -289,6 +289,27 @@ def hand_clip(point, up, kind: str = "clip", length: float = 12.0, thickness: fl
     return _hand(edit)
 
 
+def hand_hinge(point, up, gap: float = 1.5, direction: str = "auto", profile: dict | None = None) -> dict:
+    """The Tools mode's Living hinge (T-678): cuts a ``gap`` mm fold slot through a flat part lying on the bed at
+    ``point`` (part coordinates) for build direction ``up``, leaving a 2-layer flat strip on the bed joining the two
+    halves. Only offered for PETG, nylon or TPU; PLA and other brittle materials are refused with why. One design
+    edit (cut) with an exact prism for STEP."""
+    from ..handshapes import hinge_edit
+    from ..profile import fibre
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    raw = profile or {}
+    first_layer = raw.get("first_layer_height") or raw.get("first_layer")
+    edit = hinge_edit(s.mesh, point, up, float(gap), direction, float(p.layer_height),
+                      None if first_layer in (None, "") else float(first_layer),
+                      p.material_id, p.material.get("name", p.material_id), p.material.get("based_on"),
+                      fibre(p.material),
+                      edit_id=_hand_id("hinge", [round(v, 2) for v in point], round(float(gap), 2), direction))
+    return _hand(edit)
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()

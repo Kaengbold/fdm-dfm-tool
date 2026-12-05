@@ -42,6 +42,7 @@ export const TOOL_CARDS = [
   { id: "hole", group: "fit", hand: "hole" },
   { id: "magnet", group: "fit", hand: "magnet" },
   { id: "clip", group: "fit", hand: "clip" },
+  { id: "hinge", group: "fit", hand: "hinge" },
   { id: "split", group: "fit", hand: "split" },
   { id: "text", group: "label", hand: "text" },
 ];
