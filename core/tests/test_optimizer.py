@@ -251,8 +251,9 @@ def test_complete_finds_stronger_or_lighter_on_bracket():
     api.set_expert({"analysis.strength_voxels": 3000})
     try:
         loads = _bracket_loads(corpus / "shelf_bracket.stl", 10)
+        # Extended tries design changes itself when they're allowed (T-657): compare with settings only.
         ext = api.optimize("balanced", loads, "extended", {"printer": "bambu_p1s"},
-                           constraints={"material": "pla"}, change="both")
+                           constraints={"material": "pla"}, change="slicer")
         comp = api.optimize("balanced", loads, "complete", {"printer": "bambu_p1s"},
                             constraints={"material": "pla"}, change="both")
         reinf = [o for o in comp["options"] if o.get("reinforced")]
@@ -276,6 +277,40 @@ def test_complete_finds_stronger_or_lighter_on_bracket():
                 assert ed["op"] in ("add", "cut")
                 assert isinstance(ed["mesh"], (bytes, bytearray)) and len(ed["mesh"]) > 0
                 assert sum(ed["pieces"]) == len(ed["mesh"]) // (9 * 4)
+    finally:
+        api.set_expert({})
+
+
+def test_design_runs_follow_depth_and_change():
+    assert optimizer.design_runs(True, "fast", "both") == (False, False)
+    assert optimizer.design_runs(True, "extended", "both") == (False, True)
+    assert optimizer.design_runs(True, "extended", "slicer") == (False, False)
+    assert optimizer.design_runs(True, "complete", "both") == (True, True)
+    assert optimizer.design_runs(True, "fast", "design") == (False, True)
+    assert optimizer.design_runs(False, "complete", "both") == (False, False)
+
+
+def test_extended_tries_design_changes_when_allowed():
+    """Settings and design at Extended: the options include the round / thicker weak spot / hidden gaps that pay
+    (T-657), as geometry edits (no slicer zones, those stay Complete's); Fast says where they start."""
+    api.set_expert({"analysis.strength_voxels": 3000})
+    try:
+        api.load((SAMPLES / "l_bracket.stl").read_bytes(), "l_bracket")
+        regs = api.regions()["regions"]
+        back = max((r for r in regs if r["normal"][0] < -0.9), key=lambda r: r["area_mm2"])["id"]
+        shelf = max((r for r in regs if r["normal"][2] > 0.9), key=lambda r: r["area_mm2"])["id"]
+        loads = [{"region": back, "kind": "fixed"}, {"region": shelf, "kind": "force", "kg": 10, "direction": "push"}]
+        ext = api.optimize("balanced", loads, "extended", {"printer": "bambu_p1s"},
+                           constraints={"material": "pla"}, change="both")
+        assert not any(s["what"] == "design additions" for s in ext["skipped"])
+        reinf = [o for o in ext["options"] if o.get("reinforced")]
+        assert reinf, f"the loaded L-bracket gains from hidden gaps; skipped={ext['skipped']}"
+        for o in reinf:
+            assert o["edits"] and all(z.get("kind") == "void" for z in o["zones"])
+        fast = api.optimize("balanced", loads, "fast", {"printer": "bambu_p1s"},
+                            constraints={"material": "pla"}, change="both")
+        assert any(s["what"] == "design additions" for s in fast["skipped"])
+        assert not any(o.get("reinforced") for o in fast["options"])
     finally:
         api.set_expert({})
 

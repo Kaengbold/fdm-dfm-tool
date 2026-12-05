@@ -203,3 +203,21 @@ def test_weak_spot_round_leads_good_to_do():
     assert rows[2]["fix"]["editIds"] == ["chamfer-0", "chamfer-1"]
     weak = run_js("return F.goodToDo(D);", {"edits": [{**design["edits"][3], "good_to_do": False}]})
     assert weak[0]["goodToDo"] is False
+
+
+def test_a_chosen_options_design_changes_wait_in_the_batch():
+    """Use this option on a reinforced option (T-657): its edits become batch items, a later option replaces them, and
+    the same edit offered under Good to do shows as already added."""
+    edit = {"id": "stress-chamfer", "title": "3 mm round where the part is weakest", "op": "add", "mesh": [0, 1, 2]}
+    out = run_js("""
+      const mine = { id: "fix:1", kind: "setting", changes: [] };
+      const a = F.withOptionPending([mine], { edits: [D.edit] });
+      const b = F.withOptionPending(a, { edits: [] });
+      const fix = { id: "edit:good:stress-chamfer:stress-chamfer", editIds: ["stress-chamfer"] };
+      return { a, b, added: F.inBatch(fix, a), notAdded: F.inBatch(fix, b) };
+    """, {"edit": edit})
+    assert [p["id"] for p in out["a"]] == ["fix:1", "opt:stress-chamfer"]
+    item = out["a"][1]
+    assert item["kind"] == "design" and item["fromOption"] and item["edits"][0]["mesh"] == [0, 1, 2]
+    assert [p["id"] for p in out["b"]] == ["fix:1"]
+    assert out["added"] is True and out["notAdded"] is False

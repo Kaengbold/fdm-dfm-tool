@@ -410,7 +410,7 @@ registerStep("problems", {
     if (ctx.newIds.length) body.append(h("p", { class: "prob-new", role: "alert" }, t("problems.caused", { count: ctx.newIds.length })));
     const modelLocked = s.change === "slicer";
     const displayFix = (fix) => ({
-      ...fix, added: s.pending.some((p) => p.id === fix.id),
+      ...fix, added: F.inBatch(fix, s.pending),
       text: fix.changesModel ? t("problems.changesModel", { text: fix.text }) : fix.text,
     });
     const row = (f) => {
