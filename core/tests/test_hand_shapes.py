@@ -891,3 +891,78 @@ def test_foot_recess_bed_chamfer_top_face_volume_and_refusals():
     _boxes(((-20, -15, 0), (20, 15, 2.0)))
     with pytest.raises(ValueError, match="only 2.0 mm thick"):
         api.hand_foot_recess([0, 0, 2.0], UP, diameter=10.0, depth=1.8)
+
+
+# ---------------------------------------------------------------- T-705 keyhole wall-mount slot
+
+
+def test_keyhole_slot_all_orientations_volume_intent_and_refusals():
+    """Keyhole hanger slot on a 40 × 30 × 20 mm block: top face gets a 45° undercut roof, bottom bed face gets
+    a 45° pitched rear roof, vertical side face gets 45° teardrop peaks oriented along print-up; exact STEP
+    intents and plain refusals on thin walls."""
+    from shapely.geometry import Point
+    from fdmcore.slicer import section
+
+    part = _boxes(((-20, -15, 0), (20, 15, 20)))
+
+    # 1. Bottom bed face (n = -Z, axis = +Z): M4 (head Ø9, slot 4.5, pocket 3.6, lip 2.0) + 45° pitched rear roof.
+    bot = api.hand_keyhole([0, 0, 0], UP, size="M4", length=10.0, wall=2.0)
+    assert bot["title"] == "M4 keyhole slot (Ø9 / 4.5 mm)" and bot["op"] == "cut" and bot["warnings"] == []
+    assert bot["roof_style"] == "pitched_45" and bot["head_diameter_mm"] == 9.0 and bot["slot_width_mm"] == 4.5
+    assert all(not s["add"] for s in bot["intent"]["shapes"])
+    assert set(s["kind"] for s in bot["intent"]["shapes"]) == {"ring", "prism", "cone"}
+    out_bot = _applied(part, bot)
+    rem_bot = part.volume() - out_bot.volume()
+    # Front (entry+slot) ~210 + rear pocket ~550 + pitched 45° roof ~280 -> ~1000-1150 mm³.
+    assert 850 < rem_bot < 1250, rem_bot
+    # At z = 1.0 (in front lip): entry at y = -5 is open at x = 3.5, slot at y = +5 is narrow (solid at x = 3.5).
+    s_lip = section(out_bot.triangles, 1.0)
+    assert not s_lip.covers(Point(3.5, -5.0))
+    assert not s_lip.covers(Point(0.0, 5.0))
+    assert s_lip.covers(Point(3.5, 5.0))
+    # At z = 4.0 (in rear pocket): wide behind slot (open at x = 3.5, y = +5).
+    assert not section(out_bot.triangles, 4.0).covers(Point(3.5, 5.0))
+    # At z = 8.0 (mid 45° pitched roof): narrower than R = 4.5 (open at x = 0, solid at x = 3.5).
+    s_roof = section(out_bot.triangles, 8.0)
+    assert not s_roof.covers(Point(0.0, 0.0))
+    assert s_roof.covers(Point(3.5, 0.0))
+
+    # 2. Top face (n = +Z, axis = -Z): 45° undercut bevel roof under front lip.
+    top = api.hand_keyhole([0, 0, 20], UP, size="M4", length=10.0, wall=2.0)
+    assert top["roof_style"] == "undercut_45" and top["warnings"] == []
+    assert set(s["kind"] for s in top["intent"]["shapes"]) == {"ring", "prism", "cone"}
+    out_top = _applied(part, top)
+    rem_top = part.volume() - out_top.volume()
+    assert 850 < rem_top < 1250, rem_top
+    # At z = 19.0 (front lip): narrow at slot (y = +5, solid at x = 3.5); at z = 14.0 (rear pocket): wide open.
+    assert section(out_top.triangles, 19.0).covers(Point(3.5, 5.0))
+    assert not section(out_top.triangles, 14.0).covers(Point(3.5, 5.0))
+    # Mid 45° bevel (z = 16.9, d = 3.1): half-width ≈ r + 1.1 = 3.35 -> open at x = 3.0, solid at x = 4.0.
+    s_bev = section(out_top.triangles, 16.9)
+    assert not s_bev.covers(Point(3.0, 2.0))
+    assert s_bev.covers(Point(4.0, 2.0))
+
+    # 3. Vertical side face (n = +X on 40 × 30 × 30 mm block): 45° teardrop peaks pointing +Z, warns about upright layers.
+    tall = _boxes(((-20, -15, 0), (20, 15, 30)))
+    side = api.hand_keyhole([20, 0, 15], UP, size="M3", length=10.0, wall=2.0)
+    assert side["roof_style"] == "teardrop_45" and any("layer lines" in w for w in side["warnings"])
+    assert [s["kind"] for s in side["intent"]["shapes"]] == ["prism", "prism"]
+    out_side = _applied(tall, side)
+    rem_side = tall.volume() - out_side.volume()
+    assert 350 < rem_side < 650, rem_side
+    # Check 45° peak above rear pocket (entry at z = 10, slot top at z = 20, rear R = 3.5 -> peak reaches z ≈ 23.25).
+    assert not section(out_side.triangles, 22.0).covers(Point(17.0, 0.0))
+    assert section(out_side.triangles, 22.0).covers(Point(17.0, 2.5))  # narrowed at 45°
+
+    # Rotated 180° (upside-down on vertical face) and 90° (sideways) also produce valid watertight cuts.
+    inv = api.hand_keyhole([20, 0, 15], UP, size="M3", length=10.0, wall=2.0, angle=180.0)
+    assert inv["roof_style"] == "teardrop_45" and _applied(tall, inv).volume() < tall.volume() - 350
+    horiz = api.hand_keyhole([20, 0, 15], UP, size="M3", length=10.0, wall=2.0, angle=90.0)
+    assert horiz["roof_style"] == "sideways_45" and _applied(tall, horiz).volume() < tall.volume() - 350
+
+    # Thin wall refuses cleanly; invalid size refuses cleanly.
+    _boxes(((-20, -15, 0), (20, 15, 4.0)))
+    with pytest.raises(ValueError, match="only 4.0 mm thick"):
+        api.hand_keyhole([0, 0, 4.0], UP, size="M4")
+    with pytest.raises(ValueError, match="size must be"):
+        api.hand_keyhole([0, 0, 4.0], UP, size="M9")

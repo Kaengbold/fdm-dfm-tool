@@ -1329,6 +1329,23 @@ def add_foot_recess(point: list[float], output_path: str, up: list[float], diame
 
 
 @server.tool()
+def add_keyhole_slot(point: list[float], output_path: str, up: list[float], size: str = "M4", length: float = 10.0,
+                     wall: float = 2.0, angle: float = 0.0, printer: str = "bambu_p1s", material: str = "pla",
+                     nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Keyhole slot: cuts a screw-hanger keyhole slot (entry hole, narrow shank slot, and rear
+    head pocket behind a ``wall`` mm front lip) at the flat face ``point`` (part coordinates) for ``size`` ("M3",
+    "M4", or "M5" pan-head screw). Adds an orientation-aware 45° roof relative to build direction ``up`` so it
+    prints without support. ``angle`` turns the hang direction on the face (0, 90, 180, 270°). ``warnings`` in
+    plain words. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_keyhole(point, up, size, length, wall, angle, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "head_diameter_mm": edit["head_diameter_mm"], "slot_width_mm": edit["slot_width_mm"],
+            "pocket_depth_mm": edit["pocket_depth_mm"], "total_depth_mm": edit["total_depth_mm"],
+            "roof_style": edit["roof_style"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1430,6 +1447,7 @@ API_TOOLS = {
     "hand_foot_chamfer": "add_foot_chamfer",
     "hand_boss": "add_mounting_boss",
     "hand_foot_recess": "add_foot_recess",
+    "hand_keyhole": "add_keyhole_slot",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }

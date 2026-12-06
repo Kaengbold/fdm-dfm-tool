@@ -2099,3 +2099,284 @@ def foot_recess_edit(mesh: Mesh, point, up, diameter: float = 10.0, depth: float
     edit["warnings"] = warnings
     edit.update({"pocket_diameter_mm": round(pocket_d, 2), "depth_mm": dep, "chamfer_mm": chamfer})
     return edit
+
+
+# ---------------------------------------------------------------- T-705 keyhole wall-mount slot
+
+# Pan-head screw head diameter & height from ISO 7045 (DIN 7985) max values (mm); shank slot width comes from
+# thresholds.yaml["fasteners"][size]["clearance_normal_mm"] (ISO 273 medium). Clearances use fits.gap_mm.loose
+# (0.5 mm per side -> +1.0 mm on head diameter, +0.5 mm on head depth).
+KEYHOLE_HEADS = {
+    "M3": (6.0, 2.4),
+    "M4": (8.0, 3.1),
+    "M5": (10.0, 3.7),
+}
+KEYHOLE_LENGTH_RANGE = (6.0, 30.0)  # mm, centre-to-centre travel from entry hole to slot top
+KEYHOLE_WALL_RANGE = (1.2, 6.0)  # mm, front lip thickness (default 2.0 mm >= wall_advice.load_bearing_min_mm 1.6)
+KEYHOLE_FLOOR_MM = 0.8  # minimum solid plastic left behind the rear pocket (4 layers at 0.2 mm)
+KEYHOLE_FLAT_HALF_MM = 0.25  # half-width of the 45° roof peak flat (matches features.TEARDROP_FLAT_MM / 2)
+
+
+def _capsule_2d(s0: float, s1: float, radius: float, arc_segs: int = 16) -> np.ndarray:
+    """Counter-clockwise 2D stadium/capsule in (side, along) coordinates from ``s0`` to ``s1`` with half-width ``radius``."""
+    top = np.linspace(0.0, np.pi, arc_segs + 1)
+    bot = np.linspace(np.pi, 2.0 * np.pi, arc_segs + 1)
+    pts = np.vstack([
+        np.column_stack([radius * np.cos(top), s1 + radius * np.sin(top)]),
+        np.column_stack([radius * np.cos(bot), s0 + radius * np.sin(bot)]),
+    ])
+    return pts
+
+
+def _peaked_capsule_2d(s0: float, s1: float, radius: float, peak_at_hi: bool = True, arc_segs: int = 16) -> np.ndarray:
+    """2D slot of half-width ``radius`` from ``s0`` to ``s1`` with a semicircular bottom and a 45° peaked top
+    (``peak_at_hi`` puts the 45° peak at ``s1``; False puts it at ``s0`` in the negative direction)."""
+    wf = min(KEYHOLE_FLAT_HALF_MM, radius * 0.4)
+    if peak_at_hi:
+        bot = np.linspace(np.pi, 2.0 * np.pi, arc_segs + 1)
+        arc = np.column_stack([radius * np.cos(bot), s0 + radius * np.sin(bot)])
+        top = np.array([[radius, s1], [wf, s1 + (radius - wf)], [-wf, s1 + (radius - wf)], [-radius, s1]], float)
+        return np.vstack([arc, top])
+    top = np.linspace(0.0, np.pi, arc_segs + 1)
+    arc = np.column_stack([radius * np.cos(top), s1 + radius * np.sin(top)])
+    bot = np.array([[-radius, s0], [-wf, s0 - (radius - wf)], [wf, s0 - (radius - wf)], [radius, s0]], float)
+    return np.vstack([arc, bot])
+
+
+def _vertical_keyhole_front_2d(s0: float, s1: float, r_head: float, r_slot: float, peak_at_hi: bool = True,
+                               arc_segs: int = 24) -> np.ndarray:
+    """Front keyhole 2D profile on a vertical face with 45° self-supporting transitions relative to print-up:
+    - ``peak_at_hi=True``: entry circle at ``s0`` narrows at 45° shoulders into the shank slot up to ``s1``,
+      ending in a 45° teardrop peak at ``s1``.
+    - ``peak_at_hi=False``: shank slot starts with a semicircular bottom at ``s1``, widens into the entry circle
+      at ``s0``, and closes with a 45° peak at ``s0`` in the negative direction."""
+    wf = min(KEYHOLE_FLAT_HALF_MM, r_slot * 0.4)
+    if peak_at_hi:
+        ang = np.linspace(0.75 * np.pi, 2.25 * np.pi, arc_segs + 1)
+        arc = np.column_stack([r_head * np.cos(ang), s0 + r_head * np.sin(ang)])
+        s_neck = s0 + r_head * np.sqrt(2.0) - r_slot
+        rest = np.array([
+            [r_slot, s_neck], [r_slot, s1],
+            [wf, s1 + (r_slot - wf)], [-wf, s1 + (r_slot - wf)],
+            [-r_slot, s1], [-r_slot, s_neck],
+        ], float)
+        return np.vstack([arc, rest])
+    wf_h = min(KEYHOLE_FLAT_HALF_MM, r_head * 0.4)
+    # Semicircle at s1 (bottom when hanging upside-down), vertical slot to entry circle, 45° peak at s0.
+    s_meet = s0 + np.sqrt(max(r_head ** 2 - r_slot ** 2, 0.01))
+    a_meet = float(np.arcsin(np.clip(r_slot / r_head, -1.0, 1.0)))  # from +s axis
+    top_slot = np.linspace(0.0, np.pi, max(arc_segs // 2, 10) + 1)
+    arc_slot = np.column_stack([r_slot * np.cos(top_slot), s1 + r_slot * np.sin(top_slot)])
+    arc_l = np.linspace(0.5 * np.pi + a_meet, np.pi, max(arc_segs // 3, 6) + 1)
+    arc_r = np.linspace(0.0, 0.5 * np.pi - a_meet, max(arc_segs // 3, 6) + 1)
+    pts_l = np.column_stack([r_head * np.cos(arc_l), s0 + r_head * np.sin(arc_l)])
+    pts_r = np.column_stack([r_head * np.cos(arc_r), s0 + r_head * np.sin(arc_r)])
+    peak = np.array([[-wf_h, s0 - (r_head - wf_h)], [wf_h, s0 - (r_head - wf_h)]], float)
+    return np.vstack([arc_slot, [[-r_slot, s_meet]], pts_l[1:], peak, pts_r[:-1], [[r_slot, s_meet]]])
+
+
+def keyhole_edit(mesh: Mesh, point, up, size: str = "M4", length: float = 10.0, wall: float = 2.0,
+                 angle: float = 0.0, line_width: float = 0.42, max_bridge_mm: float = 35.0,
+                 edit_id: str = "hand-keyhole") -> dict:
+    """Keyhole hanger slot on the clicked flat face ``point`` (part coordinates, T-705): a round entry hole +
+    narrow shank slot with an undercut rear pocket for the screw head and an orientation-aware 45° roof so it
+    prints without support in build direction ``up``:
+    - Vertical face: 45° entry shoulders and 45° teardrop peaks oriented along print-up on both front and rear cuts.
+    - Face pointing up: 45° bevelled undercut roof tapering from the rear pocket width up to the narrow front slot.
+    - Face pointing down (on the bed): rear pocket gets a 45° pitched roof above it when back-wall room allows.
+    Centred on ``point`` (entry at ``-L/2``, slot rest at ``+L/2`` along the hang direction). Exact cylinders,
+    cones and prisms for STEP."""
+    from .features import _axis_prism, _edit, _intent, _polygon_prism, _ring_shape
+    from .handedits import _ear_clip, _ring_prism
+    from .profile import load_data
+
+    T = load_data("thresholds")
+    F, FITS = T["fasteners"], T["fits"]
+    if size not in KEYHOLE_HEADS:
+        raise ValueError(f"size must be one of {tuple(KEYHOLE_HEADS)}")
+    spec = F[size]
+    loose = float(FITS["gap_mm"]["loose"])  # 0.5 mm per side
+    head_nom, head_h = KEYHOLE_HEADS[size]
+    head_d = round(head_nom + 2.0 * loose, 2)
+    slot_w = float(spec["clearance_normal_mm"])
+    pocket_d = round(head_h + loose, 2)
+    R = head_d / 2.0
+    r = slot_w / 2.0
+    wall_mm = float(np.clip(wall, *KEYHOLE_WALL_RANGE))
+    min_len = round(R * np.sqrt(2.0) - r + 1.5, 1)
+    L = float(np.clip(max(float(length), min_len), *KEYHOLE_LENGTH_RANGE))
+
+    p, n = clicked_face(mesh, point, "keyhole slot")
+    axis = -n
+    t = thickness_at(mesh, p, axis)
+    up_v = np.asarray(up, float) / np.linalg.norm(up)
+    dot_up = float(n @ up_v)
+
+    # Local 2D frame on the face: ``hang`` points from entry hole toward narrow slot, ``side = hang × axis``
+    # so (side, hang, axis) is right-handed (det = +1).
+    if abs(dot_up) <= 0.7:
+        base_hang = up_v - dot_up * n
+        base_hang /= np.linalg.norm(base_hang)
+    else:
+        fr = PrintFrame(mesh, up_v)
+        y_part = fr.dir_to_part([0.0, 1.0, 0.0])
+        base_hang = y_part - float(y_part @ n) * n
+        bn = float(np.linalg.norm(base_hang))
+        base_hang = base_hang / bn if bn > 1e-6 else np.array([1.0, 0.0, 0.0])
+    ang = np.radians(float(angle))
+    perp0 = np.cross(n, base_hang)
+    hang = np.cos(ang) * base_hang + np.sin(ang) * perp0
+    hang /= np.linalg.norm(hang)
+    side = np.cross(hang, axis)
+    side /= np.linalg.norm(side)
+
+    s0, s1 = -L / 2.0, L / 2.0
+    to_part = lambda pts: p + pts[..., :1] * side + pts[..., 1:2] * hang + pts[..., 2:3] * axis
+
+    def add_prism(ring2d: np.ndarray, d0: float, d1: float, mapper=to_part) -> None:
+        caps = _ear_clip(ring2d)
+        if caps is None:
+            raise ValueError("Could not build the keyhole slot shape there")
+        tri = mapper(_ring_prism(ring2d, caps, d0, d1))
+        pieces.append(tri if Mesh(tri).volume() > 0 else tri[:, ::-1])
+        shapes.append(_polygon_prism(Polygon(ring2d), mapper, d0, d1, add=False))
+
+    pieces: list[np.ndarray] = []
+    shapes: list[dict] = []
+    warnings: list[str] = []
+    bevel = R - r
+
+    if dot_up > 0.7:
+        # Face pointing up: undercut lip faces down -> 45° bevelled undercut roof between front slot and rear pocket.
+        d_rear0 = wall_mm + bevel
+        total_d = d_rear0 + pocket_d
+        need = total_d + KEYHOLE_FLOOR_MM
+        if t < need - 1e-6:
+            raise ValueError(f"The wall is only {t:.1f} mm thick here: an upward-facing {size} keyhole with a 45° "
+                             f"undercut roof needs at least {need:.1f} mm ({wall_mm:g} mm front lip + {bevel:.1f} mm "
+                             f"45° roof + {pocket_d:.1f} mm head pocket + {KEYHOLE_FLOOR_MM:.1f} mm back)")
+        f_entry = {"center": p + hang * s0, "axis": axis, "radius": R}
+        f_tip = {"center": p + hang * s1, "axis": axis, "radius": r}
+        pieces.append(_axis_prism(f_entry, Point(0, 0).buffer(R, HOLE_SIDES // 4), -OUT_MM, total_d))
+        shapes.append(_ring_shape(f_entry, 0.0, R, -OUT_MM, total_d, False))
+        add_prism(_capsule_2d(s0, s1, r), -OUT_MM, wall_mm + 0.05)
+        # 45° bevel prism along the slot shank (s ∈ [s0, s1]): cross-section in (axis, side) extruded along hang.
+        bevel_prof = np.array([[wall_mm, -r], [d_rear0, -R], [d_rear0, R], [wall_mm, r]], float)
+        to_part_bevel = lambda pts: p + pts[..., :1] * axis + pts[..., 1:2] * side + pts[..., 2:3] * hang
+        add_prism(bevel_prof, s0, s1, to_part_bevel)
+        # 45° frustum cone rounding the tip of the undercut roof at s = s1.
+        pieces.append(_cone_mesh(f_tip, r, R, wall_mm, d_rear0))
+        shapes.append(_cone_shape(f_tip, r, R, wall_mm, d_rear0, False))
+        add_prism(_capsule_2d(s0, s1, R), d_rear0 - 0.05, total_d)
+        roof_style = "undercut_45"
+        roof_note = "a 45° bevelled roof under the front lip"
+    elif dot_up < -0.7:
+        # Face pointing down (on the bed): front lip builds straight on the bed; give the rear pocket ceiling a 45° roof.
+        base_d = wall_mm + pocket_d
+        need = base_d + KEYHOLE_FLOOR_MM
+        if t < need - 1e-6:
+            raise ValueError(f"The wall is only {t:.1f} mm thick here: a {size} keyhole needs at least {need:.1f} mm "
+                             f"({wall_mm:g} mm front lip + {pocket_d:.1f} mm head pocket + {KEYHOLE_FLOOR_MM:.1f} mm back)")
+        f_entry = {"center": p + hang * s0, "axis": axis, "radius": R}
+        f_tip = {"center": p + hang * s1, "axis": axis, "radius": R}
+        pieces.append(_axis_prism(f_entry, Point(0, 0).buffer(R, HOLE_SIDES // 4), -OUT_MM, base_d))
+        shapes.append(_ring_shape(f_entry, 0.0, R, -OUT_MM, base_d, False))
+        add_prism(_capsule_2d(s0, s1, r), -OUT_MM, wall_mm + 0.05)
+        add_prism(_capsule_2d(s0, s1, R), wall_mm, base_d)
+        avail_roof = t - KEYHOLE_FLOOR_MM - base_d
+        roof_h = min(avail_roof, R - KEYHOLE_FLAT_HALF_MM) if avail_roof >= 0.6 else 0.0
+        total_d = base_d + roof_h
+        if roof_h >= 0.6:
+            r_top = max(R - roof_h, KEYHOLE_FLAT_HALF_MM)
+            d_r0 = base_d - 0.05
+            roof_prof = np.array([[d_r0, -R], [total_d, -r_top], [total_d, r_top], [d_r0, R]], float)
+            to_part_roof = lambda pts: p + pts[..., :1] * axis + pts[..., 1:2] * side + pts[..., 2:3] * hang
+            add_prism(roof_prof, s0, s1, to_part_roof)
+            for f_end in (f_entry, f_tip):
+                pieces.append(_cone_mesh(f_end, R, r_top, d_r0, total_d))
+                shapes.append(_cone_shape(f_end, R, r_top, d_r0, total_d, False))
+            roof_style = "pitched_45"
+            roof_note = "a 45° pitched ceiling above the rear pocket"
+        else:
+            roof_style = "bridge"
+            roof_note = f"a flat bridged ceiling ({head_d:.1f} mm span)"
+            if head_d > max_bridge_mm:
+                warnings.append(f"The rear pocket is {head_d:.1f} mm wide, wider than a clean bridge ({max_bridge_mm:g} mm): "
+                                "its ceiling may sag")
+    else:
+        # Vertical side face: 45° teardrop peaks oriented along print-up on both the front slot and rear pocket.
+        total_d = wall_mm + pocket_d
+        need = total_d + KEYHOLE_FLOOR_MM
+        if t < need - 1e-6:
+            raise ValueError(f"The wall is only {t:.1f} mm thick here: a {size} keyhole needs at least {need:.1f} mm "
+                             f"({wall_mm:g} mm front lip + {pocket_d:.1f} mm head pocket + {KEYHOLE_FLOOR_MM:.1f} mm back)")
+        u_up = up_v - dot_up * n
+        u_up /= np.linalg.norm(u_up)
+        align = float(hang @ u_up)
+        if align >= 0.7:
+            front_ring = _vertical_keyhole_front_2d(s0, s1, R, r, peak_at_hi=True)
+            rear_ring = _peaked_capsule_2d(s0, s1, R, peak_at_hi=True)
+            roof_style = "teardrop_45"
+            roof_note = "45° peaked roofs pointing up"
+        elif align <= -0.7:
+            front_ring = _vertical_keyhole_front_2d(s0, s1, R, r, peak_at_hi=False)
+            rear_ring = _peaked_capsule_2d(s0, s1, R, peak_at_hi=False)
+            roof_style = "teardrop_45"
+            roof_note = "45° peaked roofs pointing up"
+        else:
+            # Sideways slot on a vertical wall: bridge roof across the slot depth, plus 45° peak on the entry circle.
+            front_ring = _capsule_2d(s0, s1, r)
+            rear_ring = _capsule_2d(s0, s1, R)
+            f_entry = {"center": p + hang * s0, "axis": axis, "radius": R}
+            pieces.append(_axis_prism(f_entry, Point(0, 0).buffer(R, HOLE_SIDES // 4), -OUT_MM, wall_mm + 0.05))
+            shapes.append(_ring_shape(f_entry, 0.0, R, -OUT_MM, wall_mm + 0.05, False))
+            # Add a 45° roof prism pointing along u_up over the rear pocket so it prints cleanly too.
+            s_side = np.cross(u_up, axis)
+            wf = min(KEYHOLE_FLAT_HALF_MM, R * 0.4)
+            peak_u = np.array([[-R, 0.0], [R, 0.0], [wf, R - wf], [-wf, R - wf]], float)
+            to_part_u = lambda pts: p + hang * s0 + pts[..., :1] * s_side + pts[..., 1:2] * u_up + pts[..., 2:3] * axis
+            add_prism(peak_u, -OUT_MM, total_d, to_part_u)
+            roof_style = "sideways_45"
+            roof_note = "a 45° entry peak"
+            warnings.append("This keyhole runs horizontally on an upright face: the upper edge of the horizontal slot "
+                            "bridges across the wall")
+        add_prism(front_ring, -OUT_MM, wall_mm + 0.05)
+        add_prism(rear_ring, wall_mm, total_d)
+        if abs(hang @ up_v) > 0.7:
+            warnings.append("Printed upright, the screw pulls across the layer lines: printing the back face flat on "
+                            "the bed makes the hanger much stronger")
+
+    # Edge-clearance check at the rear pocket depth.
+    f_sec = {"center": p, "axis": axis, "radius": 0.0}
+    poly = _face_section(mesh, f_sec, min(wall_mm + pocket_d / 2.0, t / 2.0))
+    if poly is not None:
+        from .features import _frame as _feat_frame
+
+        _, u_s, v_s, _ = _feat_frame(f_sec)
+        sample_pts = [
+            p + hang * (s0 - R), p + hang * (s1 + R),
+            p + hang * s0 + side * R, p + hang * s0 - side * R,
+            p + hang * s1 + side * R, p + hang * s1 - side * R,
+        ]
+        min_d = min(float(poly.boundary.distance(Point(float((q - p) @ u_s), float((q - p) @ v_s))))
+                    if poly.contains(Point(float((q - p) @ u_s), float((q - p) @ v_s))) else -1.0
+                    for q in sample_pts)
+        if min_d < 0.05:
+            warnings.append("The keyhole pocket breaks out of the side here: move it further from the edge")
+        elif min_d < 2.0 * line_width - 1e-6:
+            warnings.append(f"Only {min_d:.1f} mm of plastic left around the keyhole pocket: at least "
+                            f"{2.0 * line_width:.1f} mm holds better")
+
+    if wall_mm < float(T["wall_advice"]["load_bearing_min_mm"]) - 1e-6:
+        warnings.append(f"A {wall_mm:g} mm front lip is thin for hanging weight: 2 mm or more holds better")
+
+    title = f"{size} keyhole slot (Ø{head_d:g} / {slot_w:g} mm)"
+    desc = (f"Cuts a {size} keyhole hanger slot (Ø{head_d:g} mm entry hole, {slot_w:g} mm shank slot, {L:g} mm travel) "
+            f"with a {pocket_d:g} mm rear head pocket behind a {wall_mm:g} mm lip and {roof_note} so it prints without support.")
+    edit = _edit(edit_id, "hand_keyhole", title, desc, pieces, op="cut", param=None,
+                 intent=_intent("hole", {"size": size, "head_mm": head_d, "slot_mm": slot_w, "length_mm": L,
+                                         "wall_mm": wall_mm, "pocket_depth_mm": pocket_d, "roof": roof_style}, shapes))
+    edit["warnings"] = warnings
+    edit.update({"head_diameter_mm": head_d, "slot_width_mm": slot_w, "pocket_depth_mm": pocket_d,
+                 "total_depth_mm": round(float(total_d), 2), "roof_style": roof_style})
+    return edit
