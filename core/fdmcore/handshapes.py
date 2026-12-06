@@ -928,7 +928,8 @@ def _face_section(mesh: Mesh, f: dict, depth: float) -> Polygon | None:
     return None
 
 
-def _slot_exit(poly: Polygon, w: float) -> tuple[np.ndarray, float, float, bool]:
+def _slot_exit(poly: Polygon, w: float, min_length: float = MAGNET_SLOT_MIN_LENGTH_MM,
+               what: str = "magnet slot") -> tuple[np.ndarray, float, float, bool]:
     """Nearest outer side direction ``d`` (unit 2D) from ``(0, 0)`` out of ``poly`` for a slot of half-width ``w``:
     returns ``(d, reach_min, reach_max, clear)`` where ``clear`` says the channel stays inside ``poly`` (no hole or
     corner cuts into it)."""
@@ -983,12 +984,12 @@ def _slot_exit(poly: Polygon, w: float) -> tuple[np.ndarray, float, float, bool]
         item = (d, r_min, r_max, clear)
         if fallback is None:
             fallback = item
-        if r_min - w < MAGNET_SLOT_MIN_LENGTH_MM - 1e-6:
-            return item  # nearest side is too close for the retention bumps (don't tunnel across the whole part instead)
+        if min_length > 0 and r_min - w < min_length - 1e-6:
+            return item  # nearest side is too close (don't tunnel across the whole part instead)
         if clear:
             return item
     if fallback is None:
-        raise ValueError("No side face found near there for a magnet slot")
+        raise ValueError(f"No side face found near there for a {what}")
     return fallback
 
 
@@ -1430,4 +1431,116 @@ def hinge_edit(mesh: Mesh, point, up, gap: float = 1.5, direction: str = "auto",
     edit["warnings"] = warnings
     edit.update({"strip_mm": hinge_h, "span_mm": round(float(span_mm), 2), "gap_mm": w_gap,
                  "line_dir": frame.dir_to_part(line_dir).tolist()})
+    return edit
+
+
+# ---------------------------------------------------------------- T-700 captive hex nut slot from the side
+
+NUT_SLOT_MIN_COVER_MM = 0.8  # minimum plastic on each side of the slot along the bolt (4 layers at 0.2 mm)
+NUT_SLOT_WARN_COVER_MM = 1.2  # thinner cover over a pulled nut gets a plain warning
+
+
+def nut_slot_edit(mesh: Mesh, point, up, size: str = "M3", depth: float | None = None,
+                  line_width: float = 0.42, max_bridge_mm: float = 35.0,
+                  edit_id: str = "hand-nut-slot") -> dict:
+    """Captive hex nut slot entering from the nearest side edge (T-700): cuts a bolt clearance through-hole at
+    ``point`` (part coordinates, on a flat face) and a horizontal hex-backed slot partway down the bolt axis
+    (``depth`` mm from the clicked face, or centred in the wall when None), reusing ``_slot_exit``. Sizes come
+    from ``thresholds.yaml["fasteners"]`` (ISO 273 medium clearance, ISO 4032 hex nuts + ``nut_slot_extra_mm``
+    0.3 mm from Voron Design). Exact cylinder + prism for STEP."""
+    from .features import _axis_prism, _edit, _frame, _intent, _polygon_prism, _ring_shape
+    from .handedits import _ear_clip, _ring_prism
+    from .profile import load_data
+
+    F = load_data("thresholds")["fasteners"]
+    if not isinstance(F.get(size), dict):
+        raise ValueError(f"size must be one of {[k for k, v in F.items() if isinstance(v, dict)]}")
+    spec = F[size]
+    extra_mm = float(F["nut_slot_extra_mm"])
+    bolt_d = float(spec["clearance_normal_mm"])
+    r = bolt_d / 2.0
+    slot_w = float(spec["nut_af_mm"]) + extra_mm
+    slot_h = float(spec["nut_thickness_mm"]) + extra_mm
+    w = slot_w / 2.0
+    r_hex = slot_w / np.sqrt(3.0)  # centre-to-corner radius of the hex nut seat
+
+    p, n = clicked_face(mesh, point, "nut slot")
+    axis = -n
+    f = {"center": p, "axis": axis, "radius": 0.0}
+    t = thickness_at(mesh, p, axis)
+    need = slot_h + 2.0 * NUT_SLOT_MIN_COVER_MM
+    if t < need - 1e-6:
+        raise ValueError(f"The wall is only {t:.1f} mm thick here: a {size} side nut slot needs at least "
+                         f"{need:.1f} mm ({slot_h:.1f} mm slot plus {NUT_SLOT_MIN_COVER_MM:.1f} mm of plastic on each side)")
+    max_depth = t - slot_h - NUT_SLOT_MIN_COVER_MM
+    if depth is None:
+        slot_z0 = round((t - slot_h) / 2.0, 3)
+    else:
+        slot_z0 = float(depth)
+        if slot_z0 < NUT_SLOT_MIN_COVER_MM - 1e-6 or slot_z0 > max_depth + 1e-6:
+            raise ValueError(f"Depth {slot_z0:.1f} mm leaves too little plastic on one side of the {size} nut: "
+                             f"use between {NUT_SLOT_MIN_COVER_MM:.1f} and {max_depth:.1f} mm here")
+    slot_z1 = slot_z0 + slot_h
+
+    poly = _face_section(mesh, f, slot_z0 + slot_h / 2.0)
+    if poly is None:
+        raise ValueError("Click on a solid part of the face where the nut slot should go")
+    d2, reach_min, reach_max, clear = _slot_exit(poly, w, min_length=0.0, what="nut slot")
+    if reach_min < r_hex - 1e-6:
+        raise ValueError(f"Too close to the side edge ({reach_min:.1f} mm from the edge): move the click at least "
+                         f"{r_hex:.1f} mm in so the {size} nut sits fully inside the part")
+
+    c, u, s, ax = _frame(f)
+    side2 = np.array([-d2[1], d2[0]])
+    d3 = d2[0] * u + d2[1] * s
+    side3 = side2[0] * u + side2[1] * s
+    x_out = reach_max + OUT_MM
+    # Hex-backed channel (CCW): two flats along ±w stop the nut spinning, back two angled flats stop it on the bolt axis.
+    ring2d = np.array([
+        [-r_hex, 0.0], [-r_hex / 2.0, -w], [x_out, -w], [x_out, w], [-r_hex / 2.0, w],
+    ], float)
+    caps = _ear_clip(ring2d)
+    if caps is None:
+        raise ValueError("Could not build the nut slot shape there")
+    to_part = lambda pts: c + pts[..., :1] * d3 + pts[..., 1:2] * side3 + pts[..., 2:3] * ax
+
+    pieces = [
+        _axis_prism(f, Point(0, 0).buffer(r, HOLE_SIDES), -OUT_MM, t + OUT_MM),
+        to_part(_ring_prism(ring2d, caps, slot_z0, slot_z1)),
+    ]
+    shapes = [
+        _ring_shape(f, 0.0, r, -OUT_MM, t + OUT_MM, False),
+        _polygon_prism(Polygon(ring2d), to_part, slot_z0, slot_z1, add=False),
+    ]
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    warnings: list[str] = []
+    if not poly.contains(Point(-d2 * (r_hex + 0.05))):
+        warnings.append("The back of the nut slot breaks out of the edge here: move the click further from the edge")
+    elif not poly.contains(Point(-d2 * (r_hex + 2.0 * line_width))):
+        warnings.append(f"Less than {2.0 * line_width:.1f} mm of plastic behind the nut seat: move it away from the edge")
+    if not clear:
+        warnings.append("The slot runs close to another edge or hole: check that enough plastic stays round it")
+    slot_len = reach_min - r_hex
+    if slot_len > MAGNET_SLOT_LONG_MM:
+        warnings.append(f"The nearest side is {reach_min:.0f} mm away: a long slot to push the nut down")
+    cover_min = min(slot_z0, t - slot_z1)
+    if cover_min < NUT_SLOT_WARN_COVER_MM - 1e-6:
+        warnings.append(f"Only {cover_min:.1f} mm of plastic over the nut slot: a thicker wall holds bolt pull better")
+    if abs(axis @ up) > 0.7:
+        warnings.append("The bolt hole starts above the slot's flat ceiling: add bridge steps with the Counterbore bridge tool so it prints cleanly")
+        if slot_w > max_bridge_mm:
+            warnings.append(f"The slot is {slot_w:.1f} mm wide, wider than a clean bridge ({max_bridge_mm:g} mm): its ceiling may sag")
+    elif abs(axis @ up) < 0.3 and bolt_d >= 5.0:
+        warnings.append("A sideways bolt hole this big sags at its top: give it a teardrop top with the Teardrop tool")
+
+    title = f"{size} side nut slot"
+    desc = (f"Cuts a Ø{bolt_d:g} mm bolt hole through and a {slot_w:.1f} × {slot_h:.1f} mm hex nut slot {slot_z0:.1f} mm "
+            f"below this face, entering from the nearest side ({reach_min:.1f} mm away) so the nut slides in and can't turn.")
+    edit = _edit(edit_id, "hand_nut_slot", title, desc, pieces, op="cut", param=None,
+                 intent=_intent("hole", {"size": size, "diameter_mm": bolt_d, "slot_width_mm": slot_w,
+                                         "slot_height_mm": slot_h, "depth_mm": slot_z0}, shapes))
+    edit["warnings"] = warnings
+    edit.update({"slot_width_mm": round(slot_w, 2), "slot_height_mm": round(slot_h, 2),
+                 "depth_mm": round(slot_z0, 2), "reach_mm": round(float(reach_min), 2)})
     return edit

@@ -286,4 +286,27 @@ hingeTool.onPick = (hit, store, services) => {
   hingePlace.pick(hit, store, services);
 };
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool };
+// ---------- Side nut slot (T-700) ----------
+
+const nutSlotState = { size: "M3", depth: null, point: null, edit: null, error: null, busy: false };
+export const nutSlotTool = makeTool("nutslot", nutSlotState,
+  (s, services) => call(services, "hand_nut_slot", { point: nutSlotState.point, up: TOOLS_UP, size: nutSlotState.size,
+    depth: nutSlotState.depth, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    body.append(h("p", { class: "ui-hint" }, t("hand.nutslot.how")),
+      SegmentedControl({ label: t("hand.nutslot.size"), size: "small", value: st.size,
+        options: ["M2", "M2.5", "M3", "M4", "M5", "M6"].map((v) => ({ value: v, label: v })),
+        onChange: (v) => set({ size: v }) }),
+      NumberField({ label: t("hand.nutslot.depth"), value: st.depth ?? "", min: 0.8, max: 60, units: [{ value: "mm", label: "mm" }],
+        onChange: (v) => { if (v !== st.depth && !(v == null && st.depth == null)) set({ depth: v }); } }),
+      h("p", { class: "ui-hint" }, t("hand.nutslot.depthHint")));
+    nutSlotPlace.render({ body, store, services });
+    status(tool, body, store, services, st.point ? null : t("hand.nutslot.pick"));
+  });
+const nutSlotPlace = createPlacement(nutSlotTool);
+nutSlotTool.fresh = () => ({ point: null });
+nutSlotTool.onPick = (hit, store, services) => nutSlotPlace.pick(hit, store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool };
