@@ -139,8 +139,10 @@ async function apply(store, services) {
     if (made.length) {
       const original = s.part.original ?? s.part.name;
       const name = `${original.replace(/\.(stl|3mf|step|stp)$/i, "")}_dfm.stl`;
-      // A STEP part keeps its original file and every edit so far, for the changed STEP download (T-637).
-      const step = src.stepBytes ? { stepBytes: src.stepBytes, stepVolume: src.stepVolume, stepEdits: [...(src.stepEdits ?? []), ...made] } : {};
+      // A STEP part keeps its original file and every edit so far, tagged by apply batch so later adds inside
+      // earlier cuts (e.g. bridge steps in a nut pocket/slot) replay in order in OpenCascade (T-637, T-702).
+      const nextBatch = (src.stepEdits?.at(-1)?.batch ?? 0) + 1;
+      const step = src.stepBytes ? { stepBytes: src.stepBytes, stepVolume: src.stepVolume, stepEdits: [...(src.stepEdits ?? []), ...made.map((e) => ({ ...e, batch: nextBatch }))] } : {};
       loaded = true;
       patch.part = await loadSoup(out.soup, name, { ...src, ...step, faceIds: nextFaceIds }, s, services);
       patch.design = [...s.design, ...items.filter((p) => editsOf(p).some((e) => made.includes(e))).map((p) => ({ id: p.id, title: p.title, findingId: p.findingId ?? null }))];

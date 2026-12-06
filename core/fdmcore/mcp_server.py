@@ -1218,10 +1218,10 @@ def add_mouse_ears(point: list[float], output_path: str, up: list[float], diamet
 def add_counterbore_bridge(point: list[float], output_path: str, up: list[float], kind: str = "steps",
                            printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
     """The app's Tools mode Counterbore bridge: adds bridge layers inside the wide bore of the downward-facing
-    stepped hole at ``point`` (part coordinates) for build direction ``up``, so its overhanging step prints without
-    support. ``kind`` is "steps" (two perpendicular 1-layer bridge steps, no clean-up) or "cover" (a 1-layer
-    sacrificial disc across the small hole, drill out after printing). ``warnings`` in plain words. Saved as STL at
-    ``output_path`` and loaded as the part."""
+    stepped hole, hex nut pocket, or side nut slot at ``point`` (part coordinates) for build direction ``up``, so its
+    overhanging ceiling prints without support. ``kind`` is "steps" (two perpendicular 1-layer bridge steps, no
+    clean-up) or "cover" (a 1-layer sacrificial layer across the small hole, drill out after printing). ``warnings`` in
+    plain words. Saved as STL at ``output_path`` and loaded as the part."""
     edit = api.hand_bridge(point, up, kind, _profile(printer, material, nozzle))
     return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
             **_save_and_load_edits(api._require().mesh, [edit], output_path)}

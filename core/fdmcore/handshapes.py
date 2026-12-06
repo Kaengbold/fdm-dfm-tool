@@ -791,13 +791,225 @@ def _bridge_segment(cx: float, cy: float, r_outer: float, r_cut: float, angle_ra
     return Polygon(np.column_stack([cx + r_outer * np.cos(ang), cy + r_outer * np.sin(ang)]))
 
 
+def _pocket_axes(pocket: Polygon, cx: float, cy: float, open_side: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+    """Orthonormal 2D axes ``(u, v)`` for a pocket's bridge steps: ``u`` along the pocket's long / open axis so Layer 1
+    bridges across the shorter wall-to-wall span ``v``."""
+    rect = pocket.minimum_rotated_rectangle
+    coords = np.asarray(rect.exterior.coords)[:4, :2]
+    e0, e1 = coords[1] - coords[0], coords[2] - coords[1]
+    l0, l1 = float(np.linalg.norm(e0)), float(np.linalg.norm(e1))
+    if l0 < 1e-6 and l1 < 1e-6:
+        return np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    u = (e0 / l0) if l0 >= l1 else (e1 / l1)
+    if open_side is not None and float(u @ (open_side - np.array([cx, cy]))) < 0:
+        u = -u
+    return u, np.array([-u[1], u[0]])
+
+
+def _pocket_depth_below(mesh_pr: Mesh, ceil_poly: Polygon, zc: float) -> float:
+    """How far open space extends below the pocket ceiling ``zc`` (print frame): casts downward rays from interior
+    points of ``ceil_poly`` and returns the distance to the floor (or ``zc`` when open to the bed)."""
+    pts = [ceil_poly.representative_point()]
+    eroded = ceil_poly.buffer(-0.2)
+    if not eroded.is_empty:
+        for g in _parts(eroded):
+            pts.append(g.representative_point())
+    down = np.array([0.0, 0.0, -1.0])
+    depths = []
+    for pt in pts[:6]:
+        hits = [d for d, leaving in ray_hits(mesh_pr, np.array([pt.x, pt.y, zc - 0.02]), down) if not leaving and d > 0.05]
+        depths.append(hits[0] + 0.02 if hits else zc)
+    return float(min(depths)) if depths else float(zc)
+
+
+def _pocket_bridge_edit(mesh: Mesh, features: list[dict], point, up: np.ndarray, kind: str, lh: float,
+                        edit_id: str) -> dict | None:
+    """Bridge steps or a 1-layer cover for a downward-facing non-round pocket (hex nut trap, rectangular pocket or
+    side nut slot) whose flat ceiling opens into a smaller upright round hole above it (T-702). Returns None when no
+    matching pocket sits at ``point``."""
+    from .additions import extrude
+    from .features import accepted, _edit, _intent, _polygon_prism
+    from .slicer import parts, section
+
+    fr = PrintFrame(mesh, up)
+    p_pr = fr.to_print(point)
+    # Collect upright round holes, merging touching same-radius pieces per axis (split pieces around a slot stay separate).
+    seen_axes: list[tuple[np.ndarray, float]] = []
+    holes: list[dict] = []
+    for f in accepted(features):
+        if f["type"] != "hole":
+            continue
+        a = np.asarray(f["axis"], float)
+        a = a / np.linalg.norm(a)
+        if a @ up < 0:
+            a = -a
+        if a @ up < 0.95:
+            continue
+        c0 = np.asarray(f["center"], float)
+        xy = fr.to_print(c0)[:2]
+        if any(np.linalg.norm(xy - prev_xy) < 0.2 and abs(f["radius"] - prev_r) < 0.05 for prev_xy, prev_r in seen_axes):
+            continue
+        seen_axes.append((xy, float(f["radius"])))
+        for b in _coaxial_bores(features, c0, a):
+            lo_z = float(fr.to_print(b["xy"] + a * b["lo"])[2])
+            hi_z = float(fr.to_print(b["xy"] + a * b["hi"])[2])
+            c_xy = fr.to_print(b["xy"] + a * b["lo"])[:2]
+            holes.append({"cx": float(c_xy[0]), "cy": float(c_xy[1]), "r": b["r"],
+                          "lo": min(lo_z, hi_z), "hi": max(lo_z, hi_z), "regions": b["regions"]})
+
+    # Inspect candidate upright holes whose bottom sits above the bed near the click.
+    cands = []
+    z_eps = min(0.5 * lh, 0.1)
+    for h in holes:
+        if h["lo"] < 0.15:
+            continue
+        lat = float(np.hypot(p_pr[0] - h["cx"], p_pr[1] - h["cy"]))
+        if lat > 25.0 or p_pr[2] > h["hi"] + 1.0:
+            continue
+        zc = h["lo"]
+        above_parts = parts(section(fr.mesh.triangles, zc + z_eps), min_area=0.1)
+        if not above_parts:
+            continue
+        solid_above = shapely.union_all(above_parts)
+        below_parts = parts(section(fr.mesh.triangles, zc - z_eps), min_area=0.1)
+        solid_below = shapely.union_all(below_parts) if below_parts else Polygon()
+        centre_pt = Point(h["cx"], h["cy"])
+        if not solid_below.is_empty and solid_below.covers(centre_pt):
+            continue
+        hole_disc = centre_pt.buffer(h["r"] + 0.08, 16)
+        ceiling = _safe_overlay(shapely.difference, solid_above, solid_below) if not solid_below.is_empty else solid_above
+        touching = [g for g in _parts(ceiling) if g.area > 0.2 and g.buffer(0.15).intersects(hole_disc)]
+        if not touching:
+            continue
+        ceil_poly = shapely.union_all(touching)
+        pocket_all = _safe_overlay(shapely.union, ceil_poly, hole_disc)
+        pocket = next((g for g in _parts(pocket_all) if g.covers(centre_pt)), None)
+        if pocket is None or ceil_poly.area < 0.5:
+            continue
+        # Must be bounded by walls below (not a free-hanging exterior ledge).
+        if solid_below.is_empty:
+            continue
+        wall_touch = pocket.boundary.intersection(solid_below.buffer(0.15))
+        if wall_touch.is_empty or wall_touch.length < 0.4 * pocket.boundary.length:
+            continue
+        depth = _pocket_depth_below(fr.mesh, ceil_poly, zc)
+        z_floor = max(0.0, zc - depth)
+        # Click must be on this pocket, its ceiling, or its coaxial bolt hole (above or below).
+        in_pocket = pocket.buffer(HOLE_REACH_MM).covers(Point(p_pr[0], p_pr[1])) and z_floor - 0.5 <= p_pr[2] <= zc + 0.5
+        in_hole = lat <= h["r"] + HOLE_REACH_MM and -0.5 <= p_pr[2] <= h["hi"] + 0.5
+        if not (in_pocket or in_hole):
+            continue
+        dist_score = abs(p_pr[2] - zc) + 0.5 * lat
+        cands.append((dist_score, h, pocket, ceil_poly, solid_above, solid_below, hole_disc, depth))
+
+    if not cands:
+        return None
+    _, h, pocket, _ceil_poly, solid_above, solid_below, hole_disc, pocket_depth = min(cands, key=lambda x: x[0])
+    cx, cy, r, zc = h["cx"], h["cy"], h["r"], h["lo"]
+    n_layers = 1 if kind == "cover" else 2
+    need = n_layers * lh
+    if pocket_depth < need - 1e-6:
+        if kind == "steps" and pocket_depth >= lh - 1e-6:
+            raise ValueError(f"The pocket is only {pocket_depth:.2f} mm deep, shallower than two layers ({need:.2f} mm): "
+                             "try the one-layer cover instead")
+        raise ValueError(f"The pocket is only {pocket_depth:.2f} mm deep, shallower than the bridge layer ({need:.2f} mm)")
+
+    # Classify the pocket: open to the outside (side slot) vs closed interior pocket (hex nut pocket or pocket).
+    open_boundary = pocket.boundary.difference(solid_below.buffer(0.2))
+    is_slot = not open_boundary.is_empty and open_boundary.length > 1.0
+    open_mid = np.array([open_boundary.centroid.x, open_boundary.centroid.y]) if is_slot else None
+    u, v = _pocket_axes(pocket, cx, cy, open_mid)
+    simple_n = len(pocket.simplify(0.08, preserve_topology=False).exterior.coords) - 1
+    is_hex = (not is_slot) and simple_n == 6
+    pocket_kind = "slot" if is_slot else ("nut pocket" if is_hex else "pocket")
+
+    # Anchor into the pocket's walls without ever protruding outside the part's footprint at zc.
+    part_bound = _safe_overlay(shapely.union, solid_above, hole_disc)
+    pocket_grown = _safe_overlay(shapely.intersection, pocket.buffer(OUT_MM, join_style="mitre"), part_bound)
+    origin = np.array([cx, cy])
+    big = float(np.hypot(pocket.bounds[2] - pocket.bounds[0], pocket.bounds[3] - pocket.bounds[1])) * 2.0 + 10.0
+
+    def half_box(u0: float, u1: float, v0: float, v1: float) -> Polygon:
+        return Polygon([
+            origin + u * u0 + v * v0, origin + u * u1 + v * v0,
+            origin + u * u1 + v * v1, origin + u * u0 + v * v1,
+        ])
+
+    # On an open side slot, keep the bridge local around the bolt hole (+2 mm toward the mouth) so it anchors into
+    # the two side walls without unnecessarily filling a long entrance tunnel.
+    if is_slot:
+        pts_p = np.asarray(pocket.exterior.coords)[:, :2]
+        u_max = float(((pts_p - origin) @ u).max())
+        u_cap = min(u_max + OUT_MM, r + 2.0) if u_max > r + 2.2 else u_max + OUT_MM
+        work_poly = _safe_overlay(shapely.intersection, pocket_grown, half_box(-big, u_cap, -big, big))
+    else:
+        work_poly = pocket_grown
+
+    pieces, shapes = [], []
+    if kind == "cover":
+        for g in _parts(work_poly):
+            prism = extrude(g, zc - lh, zc)
+            if prism is None:
+                continue
+            pieces.append(fr.to_part(prism))
+            shapes.append(_polygon_prism(g, fr.to_part, zc - lh, zc, add=True))
+    else:
+        strips = [
+            (_safe_overlay(shapely.intersection, work_poly, half_box(-big, -r, -big, big)), zc - 2 * lh),
+            (_safe_overlay(shapely.intersection, work_poly, half_box(r, big, -big, big)), zc - 2 * lh),
+            (_safe_overlay(shapely.intersection, work_poly, half_box(-big, big, -big, -r)), zc - lh),
+            (_safe_overlay(shapely.intersection, work_poly, half_box(-big, big, r, big)), zc - lh),
+        ]
+        for geom, z0 in strips:
+            for g in _parts(geom):
+                if g.area < 0.05:
+                    continue
+                prism = extrude(g, z0, zc)
+                if prism is None:
+                    continue
+                pieces.append(fr.to_part(prism))
+                shapes.append(_polygon_prism(g, fr.to_part, z0, zc, add=True))
+
+    if not pieces:
+        raise ValueError("This pocket is too narrow around the bolt hole to fit bridge steps")
+
+    # Measure the bridge span across the pocket (along the shorter axis v).
+    pts_p = np.asarray(pocket.exterior.coords)[:, :2]
+    v_vals = (pts_p - origin) @ v
+    span_mm = float(v_vals.max() - v_vals.min())
+    d = 2.0 * r
+    warnings = []
+    if span_mm > BRIDGE_MAX_SPAN_MM:
+        warnings.append(f"The {pocket_kind} is {span_mm:.0f} mm across, wider than a clean bridge: it may still sag a little")
+    if pocket_depth - need < 0.5:
+        warnings.append(f"Only {max(pocket_depth - need, 0.0):.1f} mm of the {pocket_kind}'s depth stays open: check that the nut still fits")
+
+    if kind == "steps":
+        title = f"Bridge steps for the {span_mm:.1f} mm {pocket_kind} → Ø{d:.1f} mm hole"
+        desc = (f"Adds two {lh:g} mm bridge layers ({need:g} mm total) at the top of the {span_mm:.1f} mm {pocket_kind}, "
+                f"narrowing it to a slot and then a square around the Ø{d:.1f} mm hole so the ceiling prints cleanly "
+                f"with no clean-up. Takes {need:g} mm from the {pocket_kind}'s depth.")
+    else:
+        title = f"One-layer cover for the {span_mm:.1f} mm {pocket_kind} → Ø{d:.1f} mm hole"
+        desc = (f"Adds a {lh:g} mm sacrificial layer across the top of the {span_mm:.1f} mm {pocket_kind} so the ceiling "
+                f"bridges straight across instead of printing in mid-air. Drill or punch through the Ø{d:.1f} mm hole "
+                f"after printing. Takes {lh:g} mm from the {pocket_kind}'s depth.")
+    edit = _edit(edit_id, "hand_bridge", title, desc, pieces, op="add", param=None,
+                 intent=_intent("slab", {"kind": kind, "pocket": pocket_kind, "span_mm": round(span_mm, 2),
+                                         "narrow_mm": round(d, 2), "layer_height_mm": lh},
+                                shapes, regions=sorted(h["regions"])))
+    edit["warnings"] = warnings
+    return edit
+
+
 def bridge_edit(mesh: Mesh, point, up, kind: str = "steps", layer_height: float = 0.2,
                 edit_id: str = "hand-bridge", features: list[dict] | None = None) -> dict:
-    """Counterbore bridge trick (T-671) for an upright stepped hole whose wide bore faces down toward the bed in build
-    direction ``up``: ``kind`` "steps" adds two perpendicular 1-layer bridge strips inside the wide bore just below the
-    step face (narrowing it to a slot, then a square around the small hole: no clean-up), "cover" adds a single-layer
-    sacrificial disc across the top of the wide bore (drill or punch through after printing). Exact cylinder or prisms
-    for STEP; refuses plain holes and counterbores that face up."""
+    """Counterbore, nut-pocket and slot bridge trick (T-671, T-702) for an upright stepped hole or downward-facing
+    hex/rectangular pocket or side slot whose wide cavity opens below a smaller round hole in build direction ``up``:
+    ``kind`` "steps" adds two perpendicular 1-layer bridge strips just below the ceiling (narrowing it to a slot,
+    then a square around the small hole: no clean-up), "cover" adds a single-layer sacrificial layer across the top
+    of the pocket (drill or punch through after printing). Exact cylinder or prisms for STEP; refuses plain holes and
+    stepped holes that face up."""
     from .additions import extrude
     from .features import _axis_prism, _edit, _intent, _polygon_prism, _ring_shape, detect_features
     from .regions import find_regions
@@ -806,8 +1018,21 @@ def bridge_edit(mesh: Mesh, point, up, kind: str = "steps", layer_height: float 
         raise ValueError(f"kind must be one of {BRIDGE_KINDS}")
     if features is None:
         features = detect_features(mesh, find_regions(mesh))
-    best = _pick_hole_feature(features, point)
     up = np.asarray(up, float) / np.linalg.norm(up)
+    lh = float(layer_height)
+
+    best = None
+    try:
+        best = _pick_hole_feature(features, point)
+    except ValueError:
+        best = None
+
+    if best is None:
+        pocket_edit = _pocket_bridge_edit(mesh, features, point, up, kind, lh, edit_id)
+        if pocket_edit is not None:
+            return pocket_edit
+        raise ValueError("Click inside a stepped hole (counterbore), downward nut pocket or slot")
+
     a = np.asarray(best["axis"], float)
     a = a / np.linalg.norm(a)
     if a @ up < 0:
@@ -826,15 +1051,18 @@ def bridge_edit(mesh: Mesh, point, up, kind: str = "steps", layer_height: float 
                 down_steps.append((w, n, 0.5 * (w["hi"] + n["lo"])))
             if abs(n["hi"] - w["lo"]) <= BRIDGE_STEP_GAP_MM:
                 up_steps.append((w, n, 0.5 * (n["hi"] + w["lo"])))
+    if not down_steps:
+        pocket_edit = _pocket_bridge_edit(mesh, features, point, up, kind, lh, edit_id)
+        if pocket_edit is not None:
+            return pocket_edit
     if not down_steps and not up_steps:
-        raise ValueError("This hole is the same width all the way: click a stepped hole (counterbore) whose wide part faces down")
+        raise ValueError("This hole is the same width all the way: click a stepped hole (counterbore), downward nut pocket or slot")
     clicked_up_only = clicked is not None and any(clicked is s[0] for s in up_steps) and not any(clicked in (s[0], s[1]) for s in down_steps)
     if not down_steps or clicked_up_only:
         raise ValueError("The wide part of this hole faces up, so the step sits on solid plastic and prints fine as it is")
     cand = [s for s in down_steps if clicked in (s[0], s[1])] or down_steps
     p_along = float((np.asarray(point, float) - c0) @ a)
     wide, narrow, z_step = min(cand, key=lambda s: abs(s[2] - p_along))
-    lh = float(layer_height)
     n_layers = 1 if kind == "cover" else 2
     need = n_layers * lh
     wide_depth = wide["hi"] - wide["lo"]

@@ -232,10 +232,10 @@ def hand_ears(point, up, diameter: float = 10.0, layers: int = 1, every: bool = 
 
 
 def hand_bridge(point, up, kind: str = "steps", profile: dict | None = None) -> dict:
-    """The Tools mode's Counterbore bridge (T-671): adds bridge layers inside the wide bore of the downward-facing
-    stepped hole at ``point`` (part coordinates) for build direction ``up``, either ``kind`` "steps" (two perpendicular
-    1-layer strips, no clean-up) or "cover" (a 1-layer sacrificial disc to drill out). One design edit (adds plastic)
-    with exact shapes for STEP."""
+    """The Tools mode's Counterbore bridge (T-671, T-702): adds bridge layers inside the wide bore or downward-facing
+    hex nut pocket / side slot at ``point`` (part coordinates) for build direction ``up``, either ``kind`` "steps"
+    (two perpendicular 1-layer strips, no clean-up) or "cover" (a 1-layer sacrificial layer to drill out). One design
+    edit (adds plastic) with exact shapes for STEP."""
     from ..handshapes import bridge_edit
     from ..regions import find_regions
 

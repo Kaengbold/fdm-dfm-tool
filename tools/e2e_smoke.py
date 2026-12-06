@@ -2218,6 +2218,14 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"{title_ns} −{removed_ns:.0f} mm³, exact in the STEP")
+        # T-702: Counterbore bridge steps on the side nut slot just cut at [12, 8, 20] (bolt hole wall at x = 13.7, z = 16).
+        title_nb = _tools_place(page, "bridge", [12 + 1.7, 8, 16])
+        assert "Bridge steps" in title_nb and "slot" in title_nb, title_nb
+        added_nb = _tools_apply(page)
+        assert 4.0 < added_nb < 14.0, added_nb
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"{title_nb} +{added_nb:.1f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

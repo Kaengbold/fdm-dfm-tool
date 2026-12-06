@@ -401,16 +401,21 @@ export function applyEdits(oc, solid, edits, { exact = true } = {}) {
       toMesh(e, err);
     }
   }
-  // Group remaining edits around any hollow or points-only corner step so order before/after them is kept, while
-  // every batch still runs additions before cuts.
+  // Group remaining edits by apply batch and around any hollow or points-only corner step so order across
+  // Tools-mode applies is kept (e.g. bridge steps added inside an earlier nut pocket cut), while each batch
+  // still runs additions before cuts.
   const groups = [[]];
+  let curBatch = undefined;
   for (const e of edits) {
     const note = notes.get(e);
     if (note.how === "exact" && isFaceCorner(e)) continue;
     if (e.intent?.op === "hollow" || (note.how === "exact" && CORNER_OPS.includes(e.intent?.op))) {
       groups.push(e, []);
+      curBatch = undefined;
     } else {
+      if (groups.at(-1).length && e.batch !== curBatch) groups.push([]);
       groups.at(-1).push(e);
+      curBatch = e.batch;
     }
   }
   for (let g of groups) {
