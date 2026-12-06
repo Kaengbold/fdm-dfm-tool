@@ -10,8 +10,8 @@ const token = (name, fallback) => getComputedStyle(document.documentElement).get
 function palette() {
   const dark = document.documentElement.dataset.theme === "dark";
   return dark
-    ? { part: "#8C95A3", edge: "#0F1216", bed: "#242A33", grid: "#4B5563" }
-    : { part: "#C9CED6", edge: "#4B5563", bed: "#DCE1E7", grid: "#9AA3AF" };
+    ? { part: "#8C95A3", edge: "#0F1216", cap: "#586272", bed: "#242A33", grid: "#4B5563" }
+    : { part: "#C9CED6", edge: "#4B5563", cap: "#94A0B0", bed: "#DCE1E7", grid: "#9AA3AF" };
 }
 
 const FIELD_BANDS = 10;
@@ -137,7 +137,7 @@ function lights(scene) {
 export class Stage {
   constructor(el) {
     this.el = el;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setClearColor(0x000000, 0); // the stage gradient (CSS) shows through
     this.canvas = this.renderer.domElement;
@@ -175,6 +175,10 @@ export class Stage {
     this.viewMode = "solid";
     this.xray = false;
     this.onViewChange = null;
+    this.clipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    this.cutState = null;
+    this._cutPart = null;
+    this._cutGhosts = [];
     this._w = 0;
     this._h = 0;
     this.bedSize = [256, 256];
@@ -248,6 +252,7 @@ export class Stage {
     this.hideField();
     this.clearGhosts();
     this.clearMarker();
+    this._clearPartCut();
     if (this.part) { this.scene.remove(this.part.group); disposeGroup(this.part.group); }
     this.part = partGroup(triangles, palette());
     this.oriented = null;
@@ -291,6 +296,7 @@ export class Stage {
     this.oriented = up ?? null;
     this._orientKey = key;
     g.updateMatrixWorld(true);
+    if (this.viewMode === "cut") this._updateCutPlane();
     this.render();
   }
 
@@ -312,35 +318,286 @@ export class Stage {
     this.oriented = rotation;
     this._orientKey = key;
     g.updateMatrixWorld(true);
+    if (this.viewMode === "cut") this._updateCutPlane();
     this.render();
   }
 
   /** How the part is drawn: ``solid`` (opaque), ``xray`` (30 % opaque with edges and ghosts outlined on top, T-681),
-   * or ``cut`` (section view, T-682). Keeps ``data-view`` on the stage element and ``this.xray`` in sync. */
+   * or ``cut`` (section view with a solid stencil cap, T-682). Keeps ``data-view`` on the stage element and ``this.xray`` in sync. */
   setViewMode(mode) {
     const next = mode === "xray" || mode === "cut" ? mode : "solid";
     this.viewMode = next;
     this.xray = next === "xray";
     if (this.el) this.el.dataset.view = next;
+    if (next === "cut" && this.part && !this.cutState) this.setCutAnchor(null, null);
     this._applyPartView();
     this.onViewChange?.(next);
     this.render();
   }
 
-  /** Apply the current ``viewMode`` to the part mesh, its edges, and any ghosts. */
+  /** Apply the current ``viewMode`` to the part mesh, its edges, clipping plane/caps, and any ghosts. */
   _applyPartView() {
-    if (!this.part) return;
+    const cut = this.viewMode === "cut" && Boolean(this.part);
+    this.renderer.localClippingEnabled = cut;
+    if (!this.part) {
+      this._clearPartCut();
+      this._clearGhostCuts();
+      return;
+    }
     const xray = this.viewMode === "xray";
+    const planes = cut ? [this.clipPlane] : [];
     const m = this.part.mesh.material;
     m.transparent = xray;
     m.opacity = xray ? 0.3 : 1;
     m.depthWrite = !xray;
+    m.clippingPlanes = planes;
     m.needsUpdate = true;
     if (this.part.edges) {
       this.part.edges.material.opacity = xray ? 0.65 : 0.55;
+      this.part.edges.material.clippingPlanes = planes;
+      this.part.edges.material.needsUpdate = true;
       this.part.edges.renderOrder = xray ? 1 : 0;
     }
+    if (cut) {
+      if (!this.cutState) this.setCutAnchor(null, null);
+      else this._recomputeCutRange();
+      this._rebuildPartCut();
+    } else {
+      this._clearPartCut();
+    }
     this._styleGhosts();
+    if (cut) this._updateCutPlane();
+  }
+
+  /** Outward face normal of the triangle closest to ``point`` (part coordinates), for orienting the cut plane when a
+   * pick carries no face info. */
+  surfaceNormalAt(point) {
+    if (!this.part || !point) return [0, 0, 1];
+    const p = new THREE.Vector3(...point).add(this.part.offset);
+    const pos = this.part.geo.attributes.position;
+    const tri = new THREE.Triangle();
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), closest = new THREE.Vector3();
+    const bestNormal = new THREE.Vector3(0, 0, 1);
+    let bestD2 = Infinity;
+    for (let i = 0; i < pos.count; i += 3) {
+      a.fromBufferAttribute(pos, i);
+      b.fromBufferAttribute(pos, i + 1);
+      c.fromBufferAttribute(pos, i + 2);
+      const r = Math.sqrt(bestD2);
+      if (bestD2 < Infinity && (
+        p.x < Math.min(a.x, b.x, c.x) - r || p.x > Math.max(a.x, b.x, c.x) + r ||
+        p.y < Math.min(a.y, b.y, c.y) - r || p.y > Math.max(a.y, b.y, c.y) + r ||
+        p.z < Math.min(a.z, b.z, c.z) - r || p.z > Math.max(a.z, b.z, c.z) + r
+      )) continue;
+      tri.set(a, b, c);
+      tri.closestPointToPoint(p, closest);
+      const d2 = closest.distanceToSquared(p);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        tri.getNormal(bestNormal);
+      }
+    }
+    return bestNormal.lengthSq() > 1e-8 ? bestNormal.normalize().toArray() : [0, 0, 1];
+  }
+
+  /** Anchor the Cut view plane through ``center`` (part coordinates, else part centre), square to ``faceNormal``
+   * (part coordinates, else +Z). Both 0° and 90° orientations face the current camera so the cut stays readable. */
+  setCutAnchor(center, faceNormal) {
+    if (!this.part) { this.cutState = null; return null; }
+    const bb = this.part.geo.boundingBox;
+    const originGeo = center
+      ? new THREE.Vector3(...center).add(this.part.offset)
+      : bb.getCenter(new THREE.Vector3());
+    const fn = faceNormal ? new THREE.Vector3(...faceNormal) : new THREE.Vector3(0, 0, 1);
+    if (fn.lengthSq() < 1e-8) fn.set(0, 0, 1);
+    else fn.normalize();
+    // Pick a clean axis-aligned tangent perpendicular to faceNormal, then orient both 0° and 90° toward the camera.
+    const refs = [new THREE.Vector3(0, 1, 0), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1)];
+    const ref = refs.find((r) => Math.abs(r.dot(fn)) < 0.9) ?? refs[0];
+    const u0 = ref.clone().addScaledVector(fn, -ref.dot(fn)).normalize();
+    const u1 = new THREE.Vector3().crossVectors(fn, u0).normalize();
+    const invQ = this.part.group.quaternion.clone().invert();
+    const viewDir = this.controls.target.clone().sub(this.camera.position).normalize().applyQuaternion(invQ);
+    if (u0.dot(viewDir) < 0) u0.negate();
+    if (u1.dot(viewDir) < 0) u1.negate();
+    this.cutState = { originGeo, faceNormal: fn, basis: [u0, u1], turn: 0, offset: 0, range: [-10, 10] };
+    this._recomputeCutRange();
+    if (this.viewMode === "cut") {
+      this._updateCutPlane();
+      this.render();
+    }
+    return this.cutState;
+  }
+
+  /** Current cut plane normal in group-local coordinates (steps in 90° increments around faceNormal). */
+  _cutNormalLocal() {
+    const { basis: [u0, u1], turn } = this.cutState;
+    if (turn === 0) return u0.clone();
+    if (turn === 1) return u1.clone();
+    if (turn === 2) return u0.clone().negate();
+    return u1.clone().negate();
+  }
+
+  /** Slider limits [minOff, maxOff] (mm from the feature centre) that sweep across the current part along the cut normal. */
+  _recomputeCutRange() {
+    if (!this.part || !this.cutState) return;
+    const { min, max } = this.part.geo.boundingBox;
+    const n = this._cutNormalLocal();
+    const o = this.cutState.originGeo;
+    let lo = Infinity, hi = -Infinity;
+    for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) {
+      const d = (x - o.x) * n.x + (y - o.y) * n.y + (z - o.z) * n.z;
+      if (d < lo) lo = d;
+      if (d > hi) hi = d;
+    }
+    const margin = Math.min(0.2, (hi - lo) * 0.02);
+    const rLo = Math.min(0, Math.round((lo + margin) * 10) / 10);
+    const rHi = Math.max(0, Math.round((hi - margin) * 10) / 10);
+    this.cutState.range = [rLo, rHi];
+    this.cutState.offset = Math.min(rHi, Math.max(rLo, this.cutState.offset));
+  }
+
+  /** Move the Cut plane along its normal by ``offset`` mm from the feature centre. */
+  setCutOffset(offset) {
+    if (!this.cutState) return;
+    const [lo, hi] = this.cutState.range;
+    this.cutState.offset = Math.round(Math.min(hi, Math.max(lo, Number(offset) || 0)) * 10) / 10;
+    if (this.viewMode === "cut") {
+      this._updateCutPlane();
+      this.render();
+    }
+  }
+
+  /** Turn the Cut plane 90° around the clicked face's normal and re-centre on the feature. */
+  turnCut90() {
+    if (!this.cutState) return;
+    this.cutState.turn = (this.cutState.turn + 1) % 4;
+    this.cutState.offset = 0;
+    this._recomputeCutRange();
+    if (this.viewMode === "cut") {
+      this._updateCutPlane();
+      this.render();
+    }
+  }
+
+  /** Sync Three.js ``clipPlane`` and every solid cap quad to ``cutState``. */
+  _updateCutPlane() {
+    if (!this.part || !this.cutState) return;
+    this.part.group.updateMatrixWorld(true);
+    const nLocal = this._cutNormalLocal();
+    const pLocal = this.cutState.originGeo.clone().addScaledVector(nLocal, this.cutState.offset);
+    const pWorld = pLocal.applyMatrix4(this.part.group.matrixWorld);
+    const nWorld = nLocal.transformDirection(this.part.group.matrixWorld).normalize();
+    this.clipPlane.setFromNormalAndCoplanarPoint(nWorld, pWorld);
+    const worldCenter = this.part.geo.boundingSphere.center.clone().applyMatrix4(this.part.group.matrixWorld);
+    const capPos = this.clipPlane.projectPoint(worldCenter, new THREE.Vector3());
+    const lookTarget = capPos.clone().sub(this.clipPlane.normal);
+    if (this._cutPart) {
+      this._cutPart.capMesh.position.copy(capPos);
+      this._cutPart.capMesh.lookAt(lookTarget);
+    }
+    for (const g of this._cutGhosts) {
+      g.capMesh.position.copy(capPos);
+      g.capMesh.lookAt(lookTarget);
+    }
+  }
+
+  /** Build stencil increment/decrement meshes + solid section cap for the part (opaque pass, renderOrder 1..3). */
+  _rebuildPartCut() {
+    this._clearPartCut();
+    if (!this.part || this.viewMode !== "cut") return;
+    const planes = [this.clipPlane];
+    const capSize = Math.max(this.part.geo.boundingSphere?.radius ?? 50, 20) * 6;
+    const stencilBase = {
+      depthWrite: false, depthTest: false, colorWrite: false, clippingPlanes: planes,
+      stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc,
+    };
+    const stencilBack = new THREE.Mesh(this.part.geo, new THREE.MeshBasicMaterial({
+      ...stencilBase, side: THREE.BackSide,
+      stencilFail: THREE.IncrementWrapStencilOp, stencilZFail: THREE.IncrementWrapStencilOp, stencilZPass: THREE.IncrementWrapStencilOp,
+    }));
+    stencilBack.renderOrder = 1;
+    const stencilFront = new THREE.Mesh(this.part.geo, new THREE.MeshBasicMaterial({
+      ...stencilBase, side: THREE.FrontSide,
+      stencilFail: THREE.DecrementWrapStencilOp, stencilZFail: THREE.DecrementWrapStencilOp, stencilZPass: THREE.DecrementWrapStencilOp,
+    }));
+    stencilFront.renderOrder = 2;
+    this.part.group.add(stencilBack, stencilFront);
+    const capMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(capSize, capSize),
+      new THREE.MeshStandardMaterial({
+        color: palette().cap, roughness: 0.78, metalness: 0.0, side: THREE.FrontSide,
+        depthTest: true, depthWrite: true,
+        stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
+        stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp,
+      }),
+    );
+    capMesh.renderOrder = 3;
+    capMesh.visible = !this.field;
+    this.scene.add(capMesh);
+    this._cutPart = { stencilBack, stencilFront, capMesh };
+  }
+
+  _clearPartCut() {
+    if (!this._cutPart) return;
+    const { stencilBack, stencilFront, capMesh } = this._cutPart;
+    stencilBack.removeFromParent(); stencilBack.material.dispose();
+    stencilFront.removeFromParent(); stencilFront.material.dispose();
+    capMesh.removeFromParent(); capMesh.geometry.dispose(); capMesh.material.dispose();
+    this._cutPart = null;
+  }
+
+  /** Build per-ghost stencil caps on the cut plane (opaque pass, sequential renderOrders after the part cap) so
+   * internal pockets, holes and bridge steps paint their exact 2D cross-section onto the cut wall with no parallax. */
+  _rebuildGhostCuts() {
+    this._clearGhostCuts();
+    if (!this.part || this.viewMode !== "cut" || !this.ghosts?.length) return;
+    const planes = [this.clipPlane];
+    const capSize = Math.max(this.part.geo.boundingSphere?.radius ?? 50, 20) * 6;
+    const stencilBase = {
+      depthWrite: false, depthTest: false, colorWrite: false, clippingPlanes: planes,
+      stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc,
+    };
+    this.ghosts.forEach((g, i) => {
+      // Only closed solids (≥ 4 triangles) form a valid stencil section; flat 2-triangle planes (Split) skip capping.
+      if (g.geometry.attributes.position.count < 12) return;
+      const baseOrder = 4 + i * 3;
+      const stencilBack = new THREE.Mesh(g.geometry, new THREE.MeshBasicMaterial({
+        ...stencilBase, side: THREE.BackSide,
+        stencilFail: THREE.IncrementWrapStencilOp, stencilZFail: THREE.IncrementWrapStencilOp, stencilZPass: THREE.IncrementWrapStencilOp,
+      }));
+      stencilBack.renderOrder = baseOrder;
+      const stencilFront = new THREE.Mesh(g.geometry, new THREE.MeshBasicMaterial({
+        ...stencilBase, side: THREE.FrontSide,
+        stencilFail: THREE.DecrementWrapStencilOp, stencilZFail: THREE.DecrementWrapStencilOp, stencilZPass: THREE.DecrementWrapStencilOp,
+      }));
+      stencilFront.renderOrder = baseOrder + 1;
+      this.part.group.add(stencilBack, stencilFront);
+      // Opaque so Three.js runs this cap right after its own stencil pair and clears stencil to 0 before the next ghost.
+      const capMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(capSize, capSize),
+        new THREE.MeshBasicMaterial({
+          color: g.material.color.clone(), side: THREE.FrontSide,
+          depthTest: true, depthWrite: false,
+          polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+          stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
+          stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp,
+        }),
+      );
+      capMesh.renderOrder = baseOrder + 2;
+      capMesh.visible = !this.field;
+      this.scene.add(capMesh);
+      this._cutGhosts.push({ stencilBack, stencilFront, capMesh, op: g.userData?.op });
+    });
+  }
+
+  _clearGhostCuts() {
+    for (const c of this._cutGhosts) {
+      c.stencilBack.removeFromParent(); c.stencilBack.material.dispose();
+      c.stencilFront.removeFromParent(); c.stencilFront.material.dispose();
+      c.capMesh.removeFromParent(); c.capMesh.geometry.dispose(); c.capMesh.material.dispose();
+    }
+    this._cutGhosts = [];
   }
 
   /** X-ray: see through the part (holds, loads and inside tool ghosts stay visible). */
@@ -352,6 +609,9 @@ export class Stage {
     this.hideField();
     this.clearGhosts();
     this.clearMarker();
+    this._clearPartCut();
+    this.cutState = null;
+    this.renderer.localClippingEnabled = false;
     if (!this.part) return;
     this.scene.remove(this.part.group);
     disposeGroup(this.part.group);
@@ -360,7 +620,7 @@ export class Stage {
     this._orientKey = null;
     this.viewMode = "solid";
     this.xray = false;
-    this.onViewChange = null;
+    if (this.el) this.el.dataset.view = "solid";
     this.render();
   }
 
@@ -383,6 +643,8 @@ export class Stage {
     const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide }));
     this.field = { mesh, base: pos.slice(), disp };
     for (const child of this.part.group.children) child.visible = false;
+    if (this._cutPart) this._cutPart.capMesh.visible = false;
+    for (const c of this._cutGhosts) c.capMesh.visible = false;
     this.part.group.add(mesh);
     this.render();
   }
@@ -394,6 +656,8 @@ export class Stage {
     this.field.mesh.material.dispose();
     this.field = null;
     if (this.part) for (const child of this.part.group.children) child.visible = true;
+    if (this._cutPart) this._cutPart.capMesh.visible = true;
+    for (const c of this._cutGhosts) c.capMesh.visible = true;
     this.render();
   }
 
@@ -447,25 +711,36 @@ export class Stage {
     this.render();
   }
 
-  /** Match ghost fill and outline depth/opacity to the active view mode (on top in See-through so inside edits show). */
+  /** Match ghost fill and outline depth/opacity/clipping to the active view mode. */
   _styleGhosts() {
     const xray = this.viewMode === "xray";
+    const cut = this.viewMode === "cut";
+    const planes = cut ? [this.clipPlane] : [];
     for (const ghost of this.ghosts ?? []) {
       ghost.material.opacity = xray ? 0.72 : 0.55;
       ghost.material.depthTest = !xray;
+      ghost.material.clippingPlanes = planes;
       ghost.material.needsUpdate = true;
       ghost.renderOrder = xray ? 3 : 2;
       const outline = ghost.userData?.outline;
       if (outline) {
-        outline.material.opacity = xray ? 0.95 : 0.65;
+        outline.material.opacity = xray ? 0.95 : cut ? 0.85 : 0.65;
         outline.material.depthTest = !xray;
+        outline.material.clippingPlanes = planes;
         outline.material.needsUpdate = true;
         outline.renderOrder = xray ? 4 : 3;
       }
     }
+    if (cut) {
+      this._rebuildGhostCuts();
+      this._updateCutPlane();
+    } else {
+      this._clearGhostCuts();
+    }
   }
 
   clearGhosts() {
+    this._clearGhostCuts();
     for (const g of this.ghosts ?? []) { g.removeFromParent(); disposeGroup(g); }
     this.ghosts = [];
     this.render();
@@ -548,12 +823,18 @@ export class Stage {
       const c = palette();
       this.part.base.set(c.part);
       this.part.edges?.material.color.set(c.edge);
+      this._cutPart?.capMesh.material.color.set(c.cap);
       const css = getComputedStyle(document.documentElement);
       for (const ghost of this.ghosts ?? []) {
         const cut = ghost.userData?.op === "cut";
         const color = css.getPropertyValue(cut ? "--bad" : "--good").trim() || (cut ? "#d33" : "#2a2");
         ghost.material.color.set(color);
         ghost.userData?.outline?.material.color.set(color);
+      }
+      for (const cg of this._cutGhosts) {
+        const cut = cg.op === "cut";
+        const color = css.getPropertyValue(cut ? "--bad" : "--good").trim() || (cut ? "#d33" : "#2a2");
+        cg.capMesh.material.color.set(color);
       }
       this.onRecolor?.(); // a picker re-tints its regions on the new base colour
       if (!this.onRecolor) this.paint(() => null);

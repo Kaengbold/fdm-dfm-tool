@@ -17,8 +17,13 @@
 .shop-hand__head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
 .shop-pick { margin: 0; padding: var(--s-2) var(--s-3); border-radius: var(--r); background: var(--accent-soft); font-size: var(--fs-sm); }
 .shop-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-2); }
-/* Stage view switch while a hand tool is open (T-681): centered at top, never overflows narrow stages. */
-.shop-view { position: absolute; top: var(--s-3); left: var(--s-3); right: var(--s-3); display: flex; flex-direction: column;
+/* Stage view switch and Cut controls while a hand tool is open (T-681, T-682): centered at top, fits 390 px width. */
+.shop-view { position: absolute; top: var(--s-3); left: var(--s-2); right: var(--s-2); display: flex; flex-direction: column;
   align-items: center; gap: var(--s-2); pointer-events: none; }
 .shop-view > * { pointer-events: auto; max-width: 100%; }
 .shop-view .ui-seg { border: 1px solid var(--line); box-shadow: var(--shadow-pop); }
+.shop-cut { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s-2);
+  padding: var(--s-1) var(--s-2); border: 1px solid var(--line); border-radius: var(--r);
+  background: var(--surface-raised); box-shadow: var(--shadow-pop); max-width: 100%; }
+.shop-cut__slider { flex: 1 1 120px; min-width: 96px; max-width: 180px; accent-color: var(--accent); margin: 0; }
+.shop-cut__val { font-size: var(--fs-xs); color: var(--text-2); min-width: 48px; text-align: right; white-space: nowrap; }

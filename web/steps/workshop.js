@@ -52,6 +52,8 @@ const isInsideTool = (id) => Boolean(TOOL_CARDS.find((c) => c.hand === id)?.insi
 let active = null; // the hand tool open in the panel (TOOLS key)
 let wired = false;
 let settingView = false;
+let lastPick = null; // {point, normal} of the last surface pick for the open tool (Cut view anchor, T-682)
+let cutAnchorKey = null;
 
 let res = null; // {key, check, design} for the part as it is now
 let work = null; // text while checking, applying or undoing
@@ -247,9 +249,36 @@ function setStageView(services, mode) {
   try { services.stage.setViewMode(mode); } finally { settingView = false; }
 }
 
+/** Bounding-box centre of a triangle array in part coordinates, or null when empty. */
+function meshCenter(mesh) {
+  if (!mesh?.length) return null;
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < mesh.length; i += 3) {
+    const x = mesh[i], y = mesh[i + 1], z = mesh[i + 2];
+    if (x < x0) x0 = x; if (x > x1) x1 = x;
+    if (y < y0) y0 = y; if (y > y1) y1 = y;
+    if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  return [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2];
+}
+
+/** Keep the Cut plane centred on the open tool's current feature and square to the clicked face (T-682). */
+function syncCutAnchor(services) {
+  const preview = active ? TOOLS[active].preview() : null;
+  const key = JSON.stringify([active, preview?.id ?? null, lastPick?.point ?? null]);
+  if (key === cutAnchorKey && services.stage.cutState) return;
+  cutAnchorKey = key;
+  const mesh = preview?.mesh ? (preview.mesh instanceof Float32Array ? preview.mesh : f32(preview.mesh)) : null;
+  const center = meshCenter(mesh) ?? lastPick?.point ?? null;
+  const normal = lastPick?.normal ?? [0, 0, 1];
+  services.stage.setCutAnchor(center, normal);
+}
+
 function openHand(id, services) {
   if (active) TOOLS[active].reset(services);
   active = id;
+  lastPick = null;
+  cutAnchorKey = null;
   setStageView(services, isInsideTool(id) ? "xray" : "solid");
   services.rerender();
 }
@@ -258,27 +287,58 @@ function openHand(id, services) {
 function closeHand(services) {
   if (active) TOOLS[active].reset(services);
   active = null;
+  lastPick = null;
+  cutAnchorKey = null;
   setStageView(services, "solid");
   services.rerender();
 }
 
-/** Stage overlay while a hand tool is open: switch between Solid, See-through and Cut views (T-681). */
+const formatCutMm = (v) => t("workshop.cut.at", { mm: (Math.abs(v) < 0.05 ? 0 : v).toFixed(1) });
+
+/** Stage overlay while a hand tool is open: Solid / See-through / Cut view switch (T-681) and Cut controls (T-682). */
 function viewBar(services) {
+  const mode = services.stage.viewMode ?? "solid";
   const seg = SegmentedControl({
     label: t("workshop.view.label"),
     size: "small",
-    value: services.stage.viewMode ?? "solid",
+    value: mode,
     options: [
       { value: "solid", label: t("workshop.view.solid") },
       { value: "xray", label: t("workshop.view.xray") },
-      { value: "cut", label: t("workshop.view.cut"), disabled: true },
+      { value: "cut", label: t("workshop.view.cut") },
     ],
-    onChange: (v) => { setStageView(services, v); services.rerender(); },
+    onChange: (v) => {
+      if (v === "cut") syncCutAnchor(services);
+      setStageView(services, v);
+      services.rerender();
+    },
   });
   seg.dataset.role = "shop-view-switch";
-  // Focus keys let shell.js keep keyboard focus on the chosen radio button across rerenders.
+  // Focus keys let shell.js keep keyboard focus on the chosen control across rerenders.
   for (const btn of seg.querySelectorAll("[role=radio]")) btn.dataset.focusKey = `shop-view-${btn.dataset.value}`;
-  return h("div", { class: "shop-view", dataset: { role: "shop-view" } }, seg);
+  const wrap = h("div", { class: "shop-view", dataset: { role: "shop-view" } }, seg);
+  if (mode === "cut" && services.stage.cutState) {
+    const { range: [lo, hi], offset } = services.stage.cutState;
+    const val = h("span", { class: "shop-cut__val num", dataset: { role: "shop-cut-val" } }, formatCutMm(offset));
+    const slider = h("input", {
+      type: "range", class: "shop-cut__slider",
+      min: String(lo), max: String(hi), step: "0.1", value: String(offset),
+      "aria-label": t("workshop.cut.move"),
+      dataset: { role: "shop-cut-slider", focusKey: "shop-cut-slider" },
+    });
+    slider.addEventListener("input", () => {
+      services.stage.setCutOffset(Number(slider.value));
+      val.textContent = formatCutMm(services.stage.cutState.offset);
+    });
+    const turn = Button({
+      label: t("workshop.cut.turn"), size: "small", variant: "ghost",
+      onClick: () => { services.stage.turnCut90(); services.rerender(); },
+    });
+    turn.dataset.role = "shop-cut-turn";
+    turn.dataset.focusKey = "shop-cut-turn";
+    wrap.append(h("div", { class: "shop-cut", dataset: { role: "shop-cut" } }, slider, val, turn));
+  }
+  return wrap;
 }
 
 function toolCards(go, services) {
@@ -393,6 +453,7 @@ function wire(store, services) {
   wired = true;
   services.picker.on("pick", (hit) => {
     if (store.get().step !== "workshop" || !active || !hit?.point || TOOLS[active].state.busy) return;
+    lastPick = { point: hit.point, normal: hit.info?.normal ?? services.stage.surfaceNormalAt(hit.point) };
     TOOLS[active].onPick?.(hit, store, services);
   });
 }
@@ -427,8 +488,9 @@ registerStep("workshop", {
       const batch = batchBox(store, services);
       if (batch) body.append(batch);
       body.append(downloads(store, services));
-      stage.append(viewBar(services));
       showGhosts(store, services);
+      syncCutAnchor(services);
+      stage.append(viewBar(services));
       return;
     }
     body.append(h("p", { class: "ui-hint" }, t("workshop.intro")), setupRow(store));
@@ -450,6 +512,8 @@ registerStep("workshop", {
   leave({ services }) {
     if (active) TOOLS[active].reset(services);
     active = null;
+    lastPick = null;
+    cutAnchorKey = null;
     services.stage.onViewChange = null;
     setStageView(services, "solid");
     services.stage.clearGhosts();
