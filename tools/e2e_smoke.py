@@ -1807,19 +1807,62 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         added = _tools_apply(page)
         assert abs(added - 13500) < 500, added  # a 45° slope from the stem out to the cap's edge, all round
         done.append(f"{title} +{added:.0f} mm³")
-        # Screw hole (T-667): an M3 nut from the cap's top, the bolt hole through the cap and the new fill.
-        # Also verify Cut view (T-682) slices through the hole centre with a solid cap showing remaining wall thickness.
+        # Screw hole (T-667) + edge-distance placement (T-685): an M3 nut from the cap's top (40 × 40 mm square,
+        # x ∈ [-20, 20], y ∈ [-20, 20], z = 26). Click, type 10 / 15 mm from the edges, flip edge, centre, check phone
+        # width, then type 10 / 10 mm and apply through the cap and new fill.
         page.locator("[data-tool=hole]").click()
         page.wait_for_selector("[data-role=hand-hole]")
         assert page.locator(".stage").get_attribute("data-view") == "xray"
         page.get_by_role("radio", name="Nut").click()
-        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [10, 10, 26])
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-5, -5, 26])
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        page.wait_for_selector("[data-role=place-edges]", timeout=60_000)
+        assert page.locator("[data-role=place-dist-u]").input_value() == "15"
+        assert page.locator("[data-role=place-dist-v]").input_value() == "15"
+        page.locator("[data-role=place-dist-u]").fill("10")
+        page.locator("[data-role=place-dist-v]").fill("15")
+        page.locator("[data-role=place-dist-v]").press("Enter")
+        page.wait_for_function(
+            "() => !document.querySelector('[data-role=hand-hole] .sim-running') && document.querySelector('[data-role=hand-preview]')",
+            timeout=120_000,
+        )
+        assert page.locator("[data-role=place-dist-u]").input_value() == "10"
+        assert page.locator("[data-role=place-dist-v]").input_value() == "15"
+        # Flip edge 1 to measure from the opposite edge (40 - 10 = 30), then back.
+        page.locator("[data-role=place-flip-u]").click()
+        assert page.locator("[data-role=place-dist-u]").input_value() == "30"
+        page.locator("[data-role=place-flip-u]").click()
+        assert page.locator("[data-role=place-dist-u]").input_value() == "10"
+        # Fits phone width (390 px): panel and placement box do not overflow horizontally and inputs stay usable.
+        fits_phone = page.evaluate("""() => {
+          const panel = document.querySelector('.panel');
+          const el = document.querySelector('[data-role=place-edges]');
+          const inp = document.querySelector('[data-role=place-dist-u]');
+          if (!panel || !el || !inp) return { ok: false };
+          const er = el.getBoundingClientRect(), ir = inp.getBoundingClientRect(), pr = panel.getBoundingClientRect();
+          return {
+            ok: pr.width <= 390 && el.scrollWidth <= el.clientWidth + 1 && er.width <= 390 && ir.width >= 60,
+            panelW: pr.width, boxW: er.width, scrollW: el.scrollWidth, clientW: el.clientWidth, inputW: ir.width,
+          };
+        }""")
+        assert fits_phone["ok"], f"edge-distance placement overflows 390 px phone width: {fits_phone}"
+        # Centre button moves to (20, 20), then type 10 / 10 mm and add to batch.
+        page.locator("[data-role=place-centre]").click()
+        page.wait_for_function("() => document.querySelector('[data-role=place-dist-u]')?.value === '20'", timeout=60_000)
+        assert page.locator("[data-role=place-dist-v]").input_value() == "20"
+        page.locator("[data-role=place-dist-u]").fill("10")
+        page.locator("[data-role=place-dist-v]").fill("10")
+        page.locator("[data-role=place-dist-v]").press("Enter")
+        page.wait_for_function(
+            "() => !document.querySelector('[data-role=hand-hole] .sim-running') && document.querySelector('[data-role=hand-preview]')",
+            timeout=120_000,
+        )
         title = page.locator("[data-role=hand-preview] b").inner_text()
         assert title == "M3 bolt hole with nut pocket", title
         shot_h = OUT / "workshop_hole_1280x720.png"
         page.screenshot(path=str(shot_h))
         assert _stage_ghost_pixels(shot_h, page.locator(".stage-canvas").bounding_box(), "red") > 0
+        # Cut view (T-682) slices through the hole centre with a solid cap showing the wall left around it.
         page.locator("[data-role=shop-view-switch] [data-value=cut]").click()
         assert page.locator(".stage").get_attribute("data-view") == "cut"
         assert page.evaluate("() => fdmUI.services.stage.renderer.localClippingEnabled && Boolean(fdmUI.services.stage._cutPart)")
@@ -1830,9 +1873,12 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.get_by_role("button", name="All tools").click()
         assert page.locator(".stage").get_attribute("data-view") == "solid"
         assert page.evaluate("() => !fdmUI.services.stage.renderer.localClippingEnabled && !fdmUI.services.stage._cutPart")
+        # Check the queued edit's exact CAD centre landed at (-10, -10, 26) (10 mm from both edges).
+        hole_center = page.evaluate("() => fdmUI.store.get().pending.at(-1)?.edits?.[0]?.intent?.shapes?.[0]?.center")
+        assert hole_center and abs(hole_center[0] - (-10.0)) < 0.05 and abs(hole_center[1] - (-10.0)) < 0.05, hole_center
         removed = -_tools_apply(page)
         assert 100 < removed < 250, removed
-        done.append(f"{title} −{removed:.0f} mm³")
+        done.append(f"{title} −{removed:.0f} mm³ (placed 10/10 mm from edges)")
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append("every change exact in the STEP")

@@ -16,6 +16,7 @@ import { NumberField } from "../ui/numberfield.js";
 import { t } from "../i18n.js";
 import { TOOLS_UP, toolsProfile } from "./args.js";
 import { call, makeTool, status } from "./handtools.js";
+import { createPlacement } from "./placeface.js";
 
 /** A tool that asks again with the same click when a number changes. */
 const again = (tool, store, services) => { if (tool.state.point) tool.ask(store, services); };
@@ -60,10 +61,12 @@ export const holeTool = makeTool("hole", holeState,
         SegmentedControl({ label: t("hand.hole.thin"), size: "small", value: st.boss ? "boss" : "shallow", options: ["boss", "shallow"].map((v) => ({ value: v, label: t(`hand.hole.${v}`) })),
           onChange: (v) => set({ boss: v === "boss" }) }));
     }
+    holePlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.hole.pick"));
   });
+const holePlace = createPlacement(holeTool);
 holeTool.fresh = () => ({ point: null });
-holeTool.onPick = pickAt(holeTool);
+holeTool.onPick = (hit, store, services) => holePlace.pick(hit, store, services);
 
 // ---------- Teardrop or flat roof for a sideways hole ----------
 
@@ -156,10 +159,12 @@ export const magnetTool = makeTool("magnet", magnetState,
       h("p", { class: "ui-hint" }, t(`hand.magnet.${st.kind}.line`)),
       h("div", { class: "shop-fields" }, num("diameter", t("hand.magnet.diameter"), { min: 2, max: 50, units: [{ value: "mm", label: "mm" }] }),
         num("height", t("hand.magnet.height"), { min: 0.5, max: 25, units: [{ value: "mm", label: "mm" }] })));
+    magnetPlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.magnet.pick"));
   });
+const magnetPlace = createPlacement(magnetTool);
 magnetTool.fresh = () => ({ point: null });
-magnetTool.onPick = pickAt(magnetTool);
+magnetTool.onPick = (hit, store, services) => magnetPlace.pick(hit, store, services);
 
 // ---------- Snap-fit clip ----------
 
@@ -179,10 +184,12 @@ export const clipTool = makeTool("clip", clipState,
         ...(st.kind === "clip" ? [num("length", t("hand.clip.length"), { min: 5, max: 40, units: [{ value: "mm", label: "mm" }] }),
           num("thickness", t("hand.clip.thickness"), { min: 1, max: 5, units: [{ value: "mm", label: "mm" }] })] : []),
         num("width", t("hand.clip.width"), { min: 3, max: 30, units: [{ value: "mm", label: "mm" }] })));
+    clipPlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.clip.pick"));
   });
+const clipPlace = createPlacement(clipTool);
 clipTool.fresh = () => ({ point: null });
-clipTool.onPick = pickAt(clipTool);
+clipTool.onPick = (hit, store, services) => clipPlace.pick(hit, store, services);
 
 // ---------- Hollow out a solid block (STEP parts) ----------
 
@@ -269,13 +276,14 @@ export const hingeTool = makeTool("hinge", hingeState,
         onChange: (v) => { st.direction = v; again(tool, store, services); services.rerender(); } }),
       NumberField({ label: t("hand.hinge.gap"), value: st.gap, min: 1, max: 4, units: [{ value: "mm", label: "mm" }],
         onChange: (v) => { if (v != null && v !== st.gap) { st.gap = v; again(tool, store, services); } } }));
+    hingePlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.hinge.pick"));
   });
+const hingePlace = createPlacement(hingeTool);
 hingeTool.fresh = () => ({ point: null });
 hingeTool.onPick = (hit, store, services) => {
   if (!hingeMaterial(store.get()).ok) return;
-  hingeState.point = hit.point;
-  hingeTool.ask(store, services);
+  hingePlace.pick(hit, store, services);
 };
 
 export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool };

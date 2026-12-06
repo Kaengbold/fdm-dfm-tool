@@ -25,6 +25,7 @@
  "data/thermal.yaml",
  "data/thresholds.yaml",
  "export3mf.py",
+ "faceframe.py",
  "fea.py",
  "features.py",
  "formats.py",
