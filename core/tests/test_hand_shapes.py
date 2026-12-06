@@ -1187,3 +1187,157 @@ def test_thicken_wall_local_fin_gap_clearance_one_side_horizontal_and_refusals()
         api.hand_thicken_wall([0, 0, 10], UP, lines=3.0)
     with pytest.raises(ValueError, match="side must be"):
         api.hand_thicken_wall([0, 0, 10], UP, side="inside")
+
+
+# ---------------------------------------------------------------- T-710 print-in-place hinge with 45° cone pins
+
+
+def _shell_min_distance(mesh_a: np.ndarray, mesh_b: np.ndarray) -> float:
+    """Minimum sampled Euclidean distance (mm) between two closed triangle soups (vertices, midpoints, centroids)."""
+    from scipy.spatial import cKDTree
+
+    def pts(t):
+        v0, v1, v2 = t[:, 0], t[:, 1], t[:, 2]
+        return np.concatenate([v0, v1, v2, (v0 + v1) / 2, (v1 + v2) / 2, (v2 + v0) / 2, (v0 + v1 + v2) / 3], axis=0)
+
+    pa, pb = pts(mesh_a), pts(mesh_b)
+    dab, _ = cKDTree(pb).query(pa)
+    dba, _ = cKDTree(pa).query(pb)
+    return float(min(dab.min(), dba.min()))
+
+
+def _decompose_solids(mesh) -> list[np.ndarray]:
+    """Positive-volume connected solid shells of ``mesh`` as triangle arrays, via manifold3d."""
+    from fdmcore.booleans import _to_manifold
+
+    m = _to_manifold(mesh.triangles)
+    out = []
+    for c in m.decompose():
+        if c.volume() <= 0:
+            continue
+        cm = c.to_mesh()
+        out.append(cm.vert_properties[cm.tri_verts.reshape(-1)].reshape(-1, 3, 3).astype(np.float64))
+    return out
+
+
+def test_pip_hinge_knuckles_clearance_45deg_cones_intent_and_multishell():
+    """Print-in-place hinge on a flat plate (in PLA!): creates the requested number of alternating interleaved
+    knuckles, splits into two watertight shells with gap >= clearance everywhere, puts 45° male/female cone pins
+    between neighbours, carries exact CAD intent shapes, works with calibrated fit_gap_mm, and stays intact as one
+    two-shell part through api.load(keep_together=True) + api.check() + api.design()."""
+    from shapely.geometry import Point
+    from fdmcore.booleans import inspect_mesh
+    from fdmcore.mesh import to_binary_stl
+    from fdmcore.slicer import parts, section
+
+    plate = _boxes(((-30, -15, 0), (30, 15, 6)))
+
+    # 1. Default 3 knuckles on 60 × 30 × 6 mm plate in PLA: clearance = fits.gap_mm["loose"] = 0.5 mm.
+    e3 = api.hand_pip_hinge([0, 0, 6], UP, knuckles=3, profile={"material": "pla"})
+    assert e3["title"] == "Print-in-place hinge (3 knuckles, Ø6 mm)"
+    assert e3["knuckles"] == 3 and e3["diameter_mm"] == pytest.approx(6.0)
+    assert e3["clearance_mm"] == pytest.approx(0.5) and e3["cone_gap_mm"] == pytest.approx(0.5)
+    assert e3["cone_angle_deg"] == pytest.approx(45.0) and e3["warnings"] == []
+    assert e3["intent"]["op"] == "hinge"
+    assert [s["kind"] for s in e3["intent"]["shapes"]] == ["diff", "diff", "diff", "revol", "revol"]
+    # Verify every revolved gap profile has exact 45° male and female cone flanks (|dr / dz| == 1).
+    revol_shapes = [s for s in e3["intent"]["shapes"] if s["kind"] == "revol"]
+    assert len(revol_shapes) == 2
+    for rs in revol_shapes:
+        p0, p1, _p2, _p3, p4, p5 = rs["profile"]
+        assert p0[0] == pytest.approx(0.0) and p5[0] == pytest.approx(0.0)
+        assert abs(abs(p1[0] - p0[0]) - abs(p1[1] - p0[1])) < 1e-3  # 45° flank
+        assert abs(abs(p5[0] - p4[0]) - abs(p5[1] - p4[1])) < 1e-3  # 45° flank
+
+    out3 = _applied(plate, e3)
+    info3 = inspect_mesh(out3)
+    assert info3["closed"] and info3["pieces"] == 2
+    shells3 = _decompose_solids(out3)
+    assert len(shells3) == 2
+    # Sampled distance everywhere between the two halves must be >= clearance (0.5 mm).
+    assert _shell_min_distance(shells3[0], shells3[1]) >= 0.5 - 0.02
+
+    # Check alternating knuckles at mid-barrel height (z = 2.76): knuckles 0 & 2 (y = -10, +10) attach to one half
+    # while knuckle 1 (y = 0) attaches to the opposite half.
+    z_mid = float(e3["axis_center"][2])
+    s0 = section(shells3[0], z_mid)
+    s1 = section(shells3[1], z_mid)
+    owners = [0 if s0.covers(Point(0.0, y)) else (1 if s1.covers(Point(0.0, y)) else -1) for y in (-10.0, 0.0, 10.0)]
+    assert -1 not in owners and owners[0] == owners[2] and owners[0] != owners[1]
+
+    # Check 45° conical faces exist on the actual cut mesh (face normals at 45° to the hinge axis Y).
+    n0 = np.cross(shells3[0][:, 1] - shells3[0][:, 0], shells3[0][:, 2] - shells3[0][:, 0])
+    n0 /= np.maximum(np.linalg.norm(n0, axis=1, keepdims=True), 1e-12)
+    cone_faces = np.abs(np.abs(n0[:, 1]) - np.sqrt(0.5)) < 0.03
+    assert int(cone_faces.sum()) >= 32  # conical pin/socket ring facets at 45°
+
+    # Two-shell hinged part reloads cleanly with keep_together=True and passes check() + design().
+    reloaded = api.load(to_binary_stl(out3), "plate_hinged.stl", keep_together=True)
+    assert reloaded["bodies"] == [] and reloaded["volume_mm3"] == pytest.approx(out3.volume(), rel=1e-3)
+    chk = api.check(UP)
+    assert isinstance(chk["findings"], list)
+    des = api.design(UP, findings=chk["findings"])
+    assert isinstance(des["edits"], list)
+
+    # 2. 5 knuckles with tighter custom clearance & cone_gap, and calibrated fit_gap_mm.
+    api.load(to_binary_stl(plate), "plate.stl")
+    e5 = api.hand_pip_hinge([0, 0, 6], UP, knuckles=5, diameter=6.0, clearance=0.4, cone_gap=0.35)
+    assert e5["knuckles"] == 5 and len([s for s in e5["intent"]["shapes"] if s["kind"] == "revol"]) == 4
+    out5 = _applied(plate, e5)
+    shells5 = _decompose_solids(out5)
+    assert len(shells5) == 2 and _shell_min_distance(shells5[0], shells5[1]) >= 0.35 - 0.02
+    s5a, s5b = section(shells5[0], float(e5["axis_center"][2])), section(shells5[1], float(e5["axis_center"][2]))
+    knuckle_ys = [-12.0, -6.0, 0.0, 6.0, 12.0]
+    owners5 = [0 if s5a.covers(Point(0.0, y)) else (1 if s5b.covers(Point(0.0, y)) else -1) for y in knuckle_ys]
+    assert -1 not in owners5 and all(owners5[i] != owners5[i + 1] for i in range(4))
+
+    # Calibrated loose fit_gap_mm drives the default clearance.
+    api.custom_presets(materials={"cal_pip": {"based_on": "pla", "fit_gap_mm": {"loose": 0.42}}})
+    try:
+        ec = api.hand_pip_hinge([0, 0, 6], UP, profile={"material": "my_cal_pip"})
+        assert ec["clearance_mm"] == pytest.approx(0.42) and ec["cone_gap_mm"] == pytest.approx(0.42)
+    finally:
+        api.custom_presets()
+
+    # 3. Thin 3 mm plate: proud Ø6 mm barrel adds + cuts cleanly into 2 shells with a plain warning.
+    thin = _boxes(((-30, -15, 0), (30, 15, 3)))
+    et = api.hand_pip_hinge([0, 0, 3], UP, knuckles=3)
+    assert et["piece_ops"][0] == "add" and any("proud" in w for w in et["warnings"])
+    out_t = _applied(thin, et)
+    shells_t = _decompose_solids(out_t)
+    assert len(shells_t) == 2 and _shell_min_distance(shells_t[0], shells_t[1]) >= 0.5 - 0.02
+
+
+def test_pip_hinge_refusals_non_flat_axis_and_limits():
+    """Refuses cleanly when the hinge axis isn't parallel to the bed (tilted orientation, upright orientation,
+    or clicking a vertical side face), as well as edge clicks, too-short spans, and invalid direction."""
+    _boxes(((-30, -15, 0), (30, 15, 6)))
+
+    # Tilted build direction (45°): face normal isn't parallel to print-up -> hinge axis wouldn't lie flat.
+    with pytest.raises(ValueError, match="lie flat"):
+        api.hand_pip_hinge([0, 0, 6], [0, 1, 1])
+
+    # Standing upright (up along X): clicked plate face is vertical -> hinge axis isn't flat on the bed.
+    with pytest.raises(ValueError, match="lie flat"):
+        api.hand_pip_hinge([0, 0, 6], [1, 0, 0])
+
+    # Clicking a vertical side face while flat on Z -> refused cleanly.
+    with pytest.raises(ValueError, match="lie flat"):
+        api.hand_pip_hinge([30, 0, 3], UP)
+
+    # Clicking too close to the edge leaves no room for clearance + barrel on one side.
+    with pytest.raises(ValueError, match="away from the edge"):
+        api.hand_pip_hinge([28, 0, 6], UP)
+
+    # Invalid direction.
+    with pytest.raises(ValueError, match="direction must be"):
+        api.hand_pip_hinge([0, 0, 6], UP, direction="z")
+
+    # Span too short for 9 knuckles.
+    _boxes(((-20, -10, 0), (20, 10, 6)))
+    with pytest.raises(ValueError, match="too short"):
+        api.hand_pip_hinge([0, 0, 6], UP, knuckles=9)
+
+    # Living hinge refusal for PLA cross-points to Print-in-place hinge.
+    with pytest.raises(ValueError, match="Print-in-place hinge"):
+        api.hand_hinge([0, 0, 6], UP, profile={"material": "pla"})

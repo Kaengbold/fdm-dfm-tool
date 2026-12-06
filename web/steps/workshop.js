@@ -53,6 +53,7 @@ export const TOOL_CARDS = [
   { id: "pressfit", group: "fit", hand: "pressfit", inside: true },
   { id: "clip", group: "fit", hand: "clip" },
   { id: "hinge", group: "fit", hand: "hinge", inside: true },
+  { id: "piphinge", group: "fit", hand: "piphinge", inside: true },
   { id: "split", group: "fit", hand: "split" },
   { id: "text", group: "label", hand: "text" },
 ];
@@ -103,7 +104,7 @@ async function runCheck(store, services) {
 async function loadSoup(soup, name, source, s, services) {
   const { stlBytes } = await import("../geometry.js");
   const bytes = stlBytes(soup);
-  const info = await services.engine.call("load", { name }, bytes);
+  const info = await services.engine.call("load", { name, keep_together: true }, bytes);
   services.setPart?.({ ...source, name, bytes, kind: "stl" });
   services.stage.showPart(trianglesOf(info));
   return { ...s.part, name, kind: "stl", original: s.part.original ?? s.part.name, size: info.size_mm, faces: info.faces, volume: info.volume_mm3 };
@@ -169,7 +170,7 @@ async function apply(store, services) {
 
 async function restore(u, store, services) {
   const { stlBytes } = await import("../geometry.js");
-  const info = await services.engine.call("load", { name: u.part.name }, stlBytes(u.soup));
+  const info = await services.engine.call("load", { name: u.part.name, keep_together: true }, stlBytes(u.soup));
   if (u.source) services.setPart?.(u.source);
   services.stage.showPart(trianglesOf(info));
   ownPart = partKey(u.part);

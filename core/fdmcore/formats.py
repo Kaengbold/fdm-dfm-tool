@@ -45,8 +45,9 @@ def read_zip(z: zipfile.ZipFile, name: str) -> bytes:
     return data
 
 
-def read_bodies(data: bytes) -> list[tuple[str, Mesh]]:
-    """(name, mesh) per part in the file; a single entry for an ordinary one-part file."""
+def read_bodies(data: bytes, split: bool = True) -> list[tuple[str, Mesh]]:
+    """(name, mesh) per part in the file; a single entry for an ordinary one-part file.
+    With ``split=False``, disconnected shells stay in one body (e.g. a print-in-place hinge after applying edits)."""
     if data[:2] == b"PK":
         objects = read_3mf(data)
         if len(objects) > 1:
@@ -56,6 +57,8 @@ def read_bodies(data: bytes) -> list[tuple[str, Mesh]]:
         name, mesh = "", load_stl(data)
     if mesh.face_count > MAX_FACES:
         raise too_many_faces(mesh.face_count)
+    if not split:
+        return [(name, mesh)]
     bodies = split_bodies(mesh)
     if len(bodies) == 1:
         return [(name, mesh)]

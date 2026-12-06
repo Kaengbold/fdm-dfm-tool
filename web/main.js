@@ -62,7 +62,7 @@ const services = {
     const part = await saving.getExtra("part");
     if (!part) return app.go("part");
     store.load({ ...last.state, catalog: store.get().catalog });
-    const info = await engine.call("load", { name: part.name, face_ids: part.faceIds }, part.bytes);
+    const info = await engine.call("load", { name: part.name, face_ids: part.faceIds, keep_together: true }, part.bytes);
     source = part;
     services.stage.showPart(trianglesOf(info));
     app.go(last.state.step);

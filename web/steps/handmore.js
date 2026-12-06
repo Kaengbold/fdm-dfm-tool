@@ -534,4 +534,36 @@ export const thickenTool = makeTool("thicken", thickenState,
 thickenTool.fresh = () => ({ point: null });
 thickenTool.onPick = pickAt(thickenTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };
+// ---------- Print-in-place hinge with 45° cone pins (T-710) ----------
+
+const pipHingeState = { knuckles: 3, diameter: null, clearance: null, coneGap: null, direction: "auto", point: null, edit: null, error: null, busy: false };
+export const pipHingeTool = makeTool("piphinge", pipHingeState,
+  (s, services) => call(services, "hand_pip_hinge", { point: pipHingeState.point, up: TOOLS_UP,
+    knuckles: pipHingeState.knuckles, diameter: pipHingeState.diameter, clearance: pipHingeState.clearance,
+    cone_gap: pipHingeState.coneGap, direction: pipHingeState.direction, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const optNum = (key, label, opts) => NumberField({ label, value: st[key] ?? "", units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null)) set({ [key]: v }); } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.piphinge.how")),
+      SegmentedControl({ label: t("hand.piphinge.direction"), size: "small", value: st.direction,
+        options: ["auto", "x", "y"].map((v) => ({ value: v, label: t(`hand.hinge.dir.${v}`) })),
+        onChange: (v) => set({ direction: v }) }),
+      SegmentedControl({ label: t("hand.piphinge.knuckles"), size: "small", value: String(st.knuckles),
+        options: ["3", "5", "7"].map((v) => ({ value: v, label: v })),
+        onChange: (v) => set({ knuckles: Number(v) }) }),
+      optNum("diameter", t("hand.piphinge.diameter"), { min: 4, max: 20 }),
+      h("p", { class: "ui-hint" }, t("hand.piphinge.diameterHint")),
+      h("div", { class: "shop-fields" },
+        optNum("clearance", t("hand.piphinge.clearance"), { min: 0.2, max: 1.5 }),
+        optNum("coneGap", t("hand.piphinge.coneGap"), { min: 0.2, max: 1.2 })),
+      h("p", { class: "ui-hint" }, t("hand.piphinge.gapHint")));
+    pipHingePlace.render({ body, store, services });
+    status(tool, body, store, services, st.point ? null : t("hand.piphinge.pick"));
+  });
+const pipHingePlace = createPlacement(pipHingeTool);
+pipHingeTool.fresh = () => ({ point: null });
+pipHingeTool.onPick = (hit, store, services) => pipHingePlace.pick(hit, store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };

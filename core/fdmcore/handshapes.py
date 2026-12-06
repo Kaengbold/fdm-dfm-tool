@@ -1570,9 +1570,10 @@ def hinge_edit(mesh: Mesh, point, up, gap: float = 1.5, direction: str = "auto",
     if not _hinge_material_ok(material_id, material_name, based_on):
         if _is_pla(material_id, material_name, based_on):
             raise ValueError("A living hinge won't last in PLA: PLA is brittle and cracks after a few bends. "
-                             "Switch to PETG, nylon or TPU")
+                             "Switch to PETG, nylon or TPU, or use the Print-in-place hinge tool instead")
         raise ValueError(f"A living hinge is only offered for PETG, nylon or TPU ({material_name} is too stiff "
-                         "and cracks when folded repeatedly). Switch material at the top of Tools")
+                         "and cracks when folded repeatedly). Switch material at the top of Tools, or use the "
+                         "Print-in-place hinge tool instead")
     w_gap = float(np.clip(gap, *HINGE_GAP_RANGE))
     lh = float(layer_height)
     fl = float(first_layer) if first_layer else lh
@@ -3104,6 +3105,345 @@ def thicken_wall_edit(mesh: Mesh, point, up, lines: float = 3.0, thickness: floa
     extra = {"from_mm": from_mm, "to_mm": target_mm, "lines": round(float(n_lines), 2), "side": side}
     edit = _edit(edit_id, "hand_thicken_wall", title, desc, pieces, op="add", param=None,
                  intent=_intent("slab", extra, shapes))
+    edit["warnings"] = warnings
+    edit.update(extra)
+    return edit
+
+
+# ---------------------------------------------------------------- T-710 print-in-place hinge with 45° cone pins
+
+PIP_HINGE_DIRECTIONS = ("auto", "x", "y")
+PIP_HINGE_KNUCKLES_RANGE = (3, 9)  # odd counts (3, 5, 7) are symmetric; accepts 3..9
+PIP_HINGE_DIAMETER_RANGE = (4.0, 20.0)  # mm, knuckle barrel outer diameter
+PIP_HINGE_AUTO_DIAM_RANGE = (6.0, 10.0)  # mm, auto barrel diameter clamped from local plate thickness
+PIP_HINGE_CLEARANCE_RANGE = (0.2, 1.5)  # mm, radial & axial clearance between the two halves
+PIP_HINGE_CONE_GAP_RANGE = (0.2, 1.2)  # mm, perpendicular clearance between 45° male & female cones
+PIP_HINGE_MIN_KNUCKLE_MM = 3.0  # minimum solid knuckle length along the hinge axis
+PIP_HINGE_MIN_CONE_R_MM = 0.8  # minimum male/female cone radius so the pivot holds cleanly
+PIP_HINGE_FLAT_TOL = 0.985  # |n_pr · up| >= cos(10°): clicked face must be parallel to the bed
+PIP_HINGE_BED_FLAT_SHARE = 0.08  # barrel sits slightly into the bed (<= 0.25 mm) for flat bed contact, no tangency
+PIP_HINGE_BED_FLAT_MAX_MM = 0.25
+
+
+def _revol_mesh(f: dict, profile_rz: list[tuple[float, float]], sides: int = HOLE_SIDES) -> np.ndarray:
+    """Closed solid of revolution around ``f['axis']`` through ``f['center']`` for a simple closed 2D ``(r, s)``
+    profile touching the axis (``r == 0``) at its first and last vertices and ``r > 0`` in between."""
+    from .features import _frame
+
+    c, u, s_vec, a = _frame(f)
+    ang = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False)
+    radial_dirs = np.cos(ang)[:, None] * u + np.sin(ang)[:, None] * s_vec
+    rings = [c + a * z if r <= 1e-9 else (c + a * z) + radial_dirs * r for r, z in profile_rz]
+    tris = []
+    n_pts = len(profile_rz)
+    for k in range(n_pts - 1):
+        r0, _ = profile_rz[k]
+        r1, _ = profile_rz[k + 1]
+        p0, p1 = rings[k], rings[k + 1]
+        if r0 <= 1e-9 and r1 <= 1e-9:
+            continue
+        if r0 <= 1e-9:
+            for i in range(sides):
+                tris.append([p0, p1[(i + 1) % sides], p1[i]])
+        elif r1 <= 1e-9:
+            for i in range(sides):
+                tris.append([p0[i], p0[(i + 1) % sides], p1])
+        else:
+            for i in range(sides):
+                j = (i + 1) % sides
+                tris.append([p0[i], p0[j], p1[j]])
+                tris.append([p0[i], p1[j], p1[i]])
+    t = np.asarray(tris, float)
+    return t if Mesh(t).volume() > 0 else t[:, ::-1]
+
+
+def _revol_shape(f: dict, profile_rz: list[tuple[float, float]], add: bool = False) -> dict:
+    """Exact CAD solid of revolution (``BRepPrimAPI_MakeRevol`` in web/brep.js) around ``f['axis']``."""
+    from .features import _r
+
+    return {"kind": "revol", "center": _r(f["center"]), "axis": _r(f["axis"]),
+            "profile": [[_r(r), _r(z)] for r, z in profile_rz], "add": bool(add)}
+
+
+def _diff_shape(base: dict, cut: dict, add: bool = False) -> dict:
+    """Exact CAD boolean difference ``base \\ cut`` (``BRepAlgoAPI_Cut`` in web/brep.js)."""
+    return {"kind": "diff", "base": base, "cut": cut, "add": bool(add)}
+
+
+def _pip_knuckle_prism_2d(R: float, c: float, z_axis: float, z_bot: float, z_hi_cut: float,
+                          side_sign: float) -> np.ndarray:
+    """CCW 2D ``(x, z)`` outer clearance prism for one knuckle before subtracting the barrel cylinder ``r = R``.
+    ``side_sign = +1`` cuts the ``+x`` half free (knuckle stays attached to ``x < 0``); ``-1`` mirrors across ``x = 0``.
+    Above the barrel centre the outer wall tapers inward at 45° (tangent to ``r = R + c``) so thick parts print
+    without support."""
+    rc = R + c
+    s2 = np.sqrt(2.0)
+    z_45 = z_axis + rc * (s2 - 1.0)
+    z_join = z_axis + rc * s2 - c / 2.0
+    z_top = max(z_hi_cut, z_join + 0.5)
+    pts = [
+        [0.0, z_bot],
+        [rc, z_bot],
+        [rc, z_45],
+        [c / 2.0, z_join],
+        [c / 2.0, z_top],
+        [-c / 2.0, z_top],
+        [-c / 2.0, z_axis],
+        [0.0, z_axis],
+    ]
+    if side_sign < 0:
+        pts = [[-x, z] for x, z in reversed(pts)]
+    return np.asarray(pts, float)
+
+
+def pip_hinge_edit(mesh: Mesh, point, up, knuckles: int = 3, diameter: float | None = None,
+                   clearance: float | None = None, cone_gap: float | None = None, direction: str = "auto",
+                   profile=None, edit_id: str = "hand-pip-hinge") -> dict:
+    """Print-in-place knuckle hinge with 45° self-supporting cone pins (T-710): splits the part along a plane
+    perpendicular to the clicked flat face at ``point`` (part coordinates) for build direction ``up``, creating
+    ``knuckles`` interleaved round barrels alternating between the two halves with 45° male/female cone pivots
+    between neighbours and at least ``clearance`` (and ``cone_gap`` on the cones) everywhere between the two
+    halves. Works in PLA, PETG, ABS and other rigid filaments (unlike ``hinge_edit``'s living hinge). Refuses
+    when the clicked face / hinge axis does not lie flat (parallel to the bed). Exact CAD solids (``ring``,
+    ``prism``, ``revol``, ``diff``) for STEP write-back."""
+    from .features import _edit, _intent, _polygon_prism, _ring_shape
+    from .handedits import _ear_clip, _ring_prism
+    from .profile import Profile, load_data
+    from .slicer import parts, section
+
+    if direction not in PIP_HINGE_DIRECTIONS:
+        raise ValueError(f"direction must be one of {PIP_HINGE_DIRECTIONS}")
+    n_k = int(np.clip(int(knuckles), *PIP_HINGE_KNUCKLES_RANGE))
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+    T = load_data("thresholds")
+    measured = (prof.material.get("fit_gap_mm") or {})
+    # Default clearance from thresholds.yaml fits.gap_mm["loose"] (0.5 mm, Maker's Muse clearance gauge & Prusa KB),
+    # or the user's calibrated loose fit gap when set. Default cone_gap matches clearance so gap >= clearance holds
+    # everywhere between the two halves unless the user deliberately tightens the cone gap.
+    default_clear = float(measured.get("loose", T["fits"]["gap_mm"]["loose"]))
+    c = float(np.clip(default_clear if clearance is None else float(clearance), *PIP_HINGE_CLEARANCE_RANGE))
+    g = float(np.clip(c if cone_gap is None else float(cone_gap), *PIP_HINGE_CONE_GAP_RANGE))
+
+    p, n = clicked_face(mesh, point, "print-in-place hinge")
+    up_v = np.asarray(up, float) / np.linalg.norm(up)
+    frame = PrintFrame(mesh, up_v)
+    p_pr = frame.to_print(p)
+    n_pr = n @ frame.r.T
+    if abs(float(n_pr[2])) < PIP_HINGE_FLAT_TOL:
+        raise ValueError("A print-in-place hinge's axis must lie flat (parallel to the print bed) so its 45° cone "
+                         "pins print without support. Click a flat top or bottom face, or lay the part flat on the bed")
+
+    # Measure local plate thickness [z_lo, z_hi] through the clicked spot.
+    if n_pr[2] > 0:
+        z_hi = float(p_pr[2])
+        t_local = thickness_at(frame.mesh, p_pr, np.array([0.0, 0.0, -1.0]))
+        z_lo = z_hi - t_local
+    else:
+        z_lo = float(p_pr[2])
+        t_local = thickness_at(frame.mesh, p_pr, np.array([0.0, 0.0, 1.0]))
+        z_hi = z_lo + t_local
+    if t_local < 1.5:
+        raise ValueError(f"The part is only {t_local:.1f} mm thick here: a print-in-place hinge needs at least "
+                         "1.5 mm of thickness")
+
+    D = (round(float(np.clip(t_local, *PIP_HINGE_AUTO_DIAM_RANGE)), 1) if diameter is None
+         else float(np.clip(float(diameter), *PIP_HINGE_DIAMETER_RANGE)))
+    R = D / 2.0
+
+    sec_z = z_lo + min(t_local * 0.5, 1.0)
+    slice_polys = parts(section(frame.mesh.triangles, sec_z), min_area=0.5)
+    pt2 = Point(p_pr[0], p_pr[1])
+    slice_poly = next((poly for poly in slice_polys if poly.buffer(0.5).covers(pt2)), None)
+    if slice_poly is None:
+        raise ValueError("Click on a solid flat area of the part where the hinge should go")
+
+    origin_xy = p_pr[:2].copy()
+    if direction == "x":
+        d2 = np.array([1.0, 0.0])
+    elif direction == "y":
+        d2 = np.array([0.0, 1.0])
+    else:
+        seg_x = _segment_through(slice_poly, origin_xy, np.array([1.0, 0.0]))
+        seg_y = _segment_through(slice_poly, origin_xy, np.array([0.0, 1.0]))
+        len_x = (seg_x[1] - seg_x[0]) if seg_x else float("inf")
+        len_y = (seg_y[1] - seg_y[0]) if seg_y else float("inf")
+        d2 = np.array([1.0, 0.0]) if len_x < len_y - 1e-3 else np.array([0.0, 1.0])
+
+    seg = _segment_through(slice_poly, origin_xy, d2)
+    if seg is None:
+        raise ValueError("Could not find a solid hinge line across the part here")
+    s_lo, s_hi = seg
+    span_mm = float(s_hi - s_lo)
+
+    # Right-handed frame (x_dir, z_dir, s_dir) in print coordinates: x_dir across the hinge, z_dir up, s_dir along axis.
+    s_dir = np.array([d2[0], d2[1], 0.0], float)
+    z_dir = np.array([0.0, 0.0, 1.0], float)
+    x_dir = np.cross(z_dir, s_dir)
+    need_side = R + c + 0.8
+    if not (slice_poly.covers(Point(origin_xy + x_dir[:2] * need_side))
+            and slice_poly.covers(Point(origin_xy - x_dir[:2] * need_side))):
+        raise ValueError("Click further inside the part away from the edge so solid plastic stays on both sides "
+                         "of the hinge")
+
+    pitch = span_mm / n_k
+    knuckle_solid = pitch - c
+    if knuckle_solid < PIP_HINGE_MIN_KNUCKLE_MM - 1e-6:
+        raise ValueError(f"Only {span_mm:.1f} mm along this hinge line is too short for {n_k} knuckles "
+                         f"({knuckle_solid:.1f} mm each): use fewer knuckles or click along a longer span")
+
+    # Barrel sits slightly into z_lo for a clean flat bed-adhesion strip and zero tangency with z_lo or z_hi.
+    bed_flat = min(PIP_HINGE_BED_FLAT_MAX_MM, round(PIP_HINGE_BED_FLAT_SHARE * R, 3))
+    z_axis = z_lo + R - bed_flat
+    if abs((z_axis + R) - z_hi) < 0.08:
+        bed_flat = min(round(bed_flat + 0.1, 3), round(0.15 * R, 3))
+        z_axis = z_lo + R - bed_flat
+
+    # 45° cone pin & socket sizing: wall >= max(0.85, 2 lines), depth <= 40% of solid knuckle so double-female
+    # inner knuckles keep a solid core between their two sockets.
+    min_wall = max(0.85, 2.0 * lw)
+    r_cap = min(R - min_wall, 0.70 * R, 0.40 * knuckle_solid)
+    delta_r = g * np.sqrt(2.0) - c  # r_female - r_male for exact 45° cones separated by perpendicular gap g
+    if delta_r >= 0:
+        r_f = r_cap
+        r_m = r_f - delta_r
+    else:
+        r_m = r_cap
+        r_f = r_m + delta_r
+    if r_m < PIP_HINGE_MIN_CONE_R_MM - 1e-6 or r_f < PIP_HINGE_MIN_CONE_R_MM - 1e-6:
+        raise ValueError(f"A Ø{D:g} mm knuckle is too small for {c:g} mm clearance and {g:g} mm cone gap: "
+                         "increase the knuckle diameter or reduce the clearance")
+
+    o_xy = np.array([p_pr[0], p_pr[1], 0.0], float)
+    to_part_xzs = lambda pts: frame.to_part(o_xy + pts[..., :1] * x_dir + pts[..., 1:2] * z_dir + pts[..., 2:3] * s_dir)
+    axis_part = frame.dir_to_part(s_dir)
+    axis_part = axis_part / np.linalg.norm(axis_part)
+    axis_center = frame.to_part(o_xy + z_dir * z_axis)
+    f_axis = {"center": axis_center, "axis": axis_part, "radius": R}
+
+    z_top_part = float(frame.mesh.bounds()[1][2]) + OUT_MM
+    z_bot_cut = z_lo - min(bed_flat * 0.5, 0.1)
+
+    pieces: list[np.ndarray] = []
+    ops: list[str] = []
+    shapes: list[dict] = []
+
+    # Add the flat-bottomed barrel cylinder only when the barrel rises above (or extends outside) the local plate.
+    barrel_inside = (z_axis + R <= z_hi - 0.05) and all(
+        slice_poly.covers(Point(origin_xy + x_dir[:2] * dx + s_dir[:2] * ds))
+        for dx in (-R + 0.05, R - 0.05) for ds in (s_lo + 0.1, 0.5 * (s_lo + s_hi), s_hi - 0.1)
+    )
+    if not barrel_inside:
+        disc = Point(0.0, z_axis).buffer(R, HOLE_SIDES // 4)
+        clip_box = Polygon([(-R - 1.0, z_lo), (R + 1.0, z_lo), (R + 1.0, z_axis + R + 1.0), (-R - 1.0, z_axis + R + 1.0)])
+        barrel_2d = shapely.geometry.polygon.orient(disc.intersection(clip_box), 1.0)
+        b_ring = np.asarray(barrel_2d.exterior.coords)[:-1]
+        b_caps = _ear_clip(b_ring)
+        if b_caps is None:
+            raise ValueError("Could not build the hinge barrel shape here")
+        placed_b = to_part_xzs(_ring_prism(b_ring, b_caps, s_lo, s_hi))
+        pieces.append(placed_b if Mesh(placed_b).volume() > 0 else placed_b[:, ::-1])
+        ops.append("add")
+        below_2d = Polygon([(-R - 1.0, z_axis - R - 1.0), (R + 1.0, z_axis - R - 1.0),
+                            (R + 1.0, z_lo), (-R - 1.0, z_lo)])
+        shapes.append(_diff_shape(
+            _ring_shape(f_axis, 0.0, R, s_lo, s_hi, True),
+            _polygon_prism(below_2d, to_part_xzs, s_lo - 1.0, s_hi + 1.0, add=False),
+            add=True,
+        ))
+
+    # Cut clearance around each knuckle, alternating sides (even knuckles attach to x < 0, odd to x > 0).
+    cuts = [s_lo + i * pitch for i in range(n_k + 1)]
+    disc_cyl = Point(0.0, z_axis).buffer(R, HOLE_SIDES // 4)
+    for k in range(n_k):
+        side_sign = 1.0 if (k % 2 == 0) else -1.0
+        sa = (s_lo - OUT_MM) if k == 0 else (cuts[k] - c / 2.0)
+        sb = (s_hi + OUT_MM) if k == n_k - 1 else (cuts[k + 1] + c / 2.0)
+        prism_2d = _pip_knuckle_prism_2d(R, c, z_axis, z_bot_cut, z_top_part, side_sign)
+        prism_poly = Polygon(prism_2d)
+        cut_poly = prism_poly.difference(disc_cyl)
+        for sub in _parts(cut_poly):
+            sub = shapely.geometry.polygon.orient(sub, 1.0)
+            ring = np.asarray(sub.exterior.coords)[:-1]
+            caps = _ear_clip(ring)
+            if caps is None:
+                raise ValueError("Could not build the hinge clearance cut shape here")
+            placed = to_part_xzs(_ring_prism(ring, caps, sa, sb))
+            pieces.append(placed if Mesh(placed).volume() > 0 else placed[:, ::-1])
+            ops.append("cut")
+        shapes.append(_diff_shape(
+            _polygon_prism(prism_poly, to_part_xzs, sa, sb, add=False),
+            _ring_shape(f_axis, 0.0, R, sa - 0.5, sb + 0.5, False),
+            add=False,
+        ))
+
+    # Cut the N - 1 revolved 45° conical gaps between neighbouring knuckles (symmetric: even knuckles carry the male
+    # cones pointing into odd knuckles' female sockets so the two halves lock axially from both ends).
+    r_cut = R + min(c * 0.5, 0.2)
+    dy_cone = g * np.sqrt(2.0)
+    for j in range(n_k - 1):
+        s_mid = cuts[j + 1]
+        s_a = s_mid - c / 2.0
+        s_b = s_mid + c / 2.0
+        if j % 2 == 0:
+            # Male cone on knuckle j (-s) pointing +s into female socket on knuckle j + 1 (+s).
+            prof_rz = [
+                (0.0, s_a + r_m),
+                (r_m, s_a),
+                (r_cut, s_a),
+                (r_cut, s_b),
+                (r_f, s_b),
+                (0.0, s_a + r_m + dy_cone),
+            ]
+        else:
+            # Male cone on knuckle j + 1 (+s) pointing -s into female socket on knuckle j (-s).
+            prof_rz = [
+                (0.0, s_b - r_m - dy_cone),
+                (r_f, s_a),
+                (r_cut, s_a),
+                (r_cut, s_b),
+                (r_m, s_b),
+                (0.0, s_b - r_m),
+            ]
+        pieces.append(_revol_mesh(f_axis, prof_rz, sides=HOLE_SIDES))
+        ops.append("cut")
+        shapes.append(_revol_shape(f_axis, prof_rz, add=False))
+
+    warnings: list[str] = []
+    if z_lo > 0.2:
+        warnings.append(f"This hinge sits {z_lo:.1f} mm above the print bed: its knuckles will need support "
+                        "underneath, or orient the hinged face flat on the bed")
+    if D - bed_flat > t_local + 0.1:
+        warnings.append(f"The Ø{D:g} mm hinge barrel stands {D - bed_flat - t_local:.1f} mm proud above this "
+                        f"{t_local:.1f} mm thick part")
+    min_open = float(T["gaps"]["open_to_mm"])
+    if c < min_open - 1e-6 or g < min_open - 1e-6:
+        warnings.append(f"Clearance under {min_open:g} mm can fuse shut on many printers: check your fit test or "
+                        "use 0.35–0.5 mm")
+    cone_overlap = float(r_m - c)
+    if cone_overlap < 0.8:
+        warnings.append(f"The 45° cone pins only reach {max(cone_overlap, 0.0):.1f} mm into each knuckle: "
+                        "use a larger diameter or fewer knuckles for a stronger hinge")
+
+    title = f"Print-in-place hinge ({n_k} knuckles, Ø{D:g} mm)"
+    desc = (f"Splits the part along a {span_mm:.1f} mm line into {n_k} interleaved Ø{D:g} mm knuckles with "
+            f"self-supporting 45° cone pins ({c:g} mm clearance, {g:g} mm cone gap) — prints assembled in one piece "
+            "without support in PLA, PETG or ABS.")
+    extra = {
+        "knuckles": n_k,
+        "diameter_mm": round(D, 2),
+        "clearance_mm": round(c, 3),
+        "cone_gap_mm": round(g, 3),
+        "span_mm": round(span_mm, 2),
+        "cone_angle_deg": 45.0,
+        "cone_radius_mm": round(float(r_m), 3),
+        "axis": [round(float(v), 6) for v in axis_part],
+        "axis_center": [round(float(v), 4) for v in axis_center],
+    }
+    edit = _edit(edit_id, "hand_pip_hinge", title, desc, pieces, op="cut", param=None,
+                 intent=_intent("hinge", extra, shapes))
+    if "add" in ops:
+        edit["piece_ops"] = ops
     edit["warnings"] = warnings
     edit.update(extra)
     return edit

@@ -109,7 +109,7 @@ async function openProject({ name, bytes, store, go, services, set }) {
     }
     const { readProject, projectToState } = await import("../project.js");
     const p = readProject(text);
-    const info = await engine.call("load", { name: p.name, face_ids: p.faceIds ?? undefined }, p.stl);
+    const info = await engine.call("load", { name: p.name, face_ids: p.faceIds ?? undefined, keep_together: true }, p.stl);
     services.setPart?.({ name: p.name, bytes: p.stl, faceIds: p.faceIds ?? undefined, kind: "stl" });
     stage?.showPart(trianglesOf(info));
     const regions = p.loads?.length ? (await engine.call("regions")).regions : [];
