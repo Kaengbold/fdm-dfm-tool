@@ -310,6 +310,17 @@ def hand_hinge(point, up, gap: float = 1.5, direction: str = "auto", profile: di
     return _hand(edit)
 
 
+def face_frame(point, up) -> dict:
+    """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
+    direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while
+    every hand tool still receives one exact 3D ``point``."""
+    from ..faceframe import face_frame as build_frame
+
+    s = _S._require()
+    feats = _load._features() if s.regions is not None else None
+    return build_frame(s.mesh, [float(v) for v in point], [float(v) for v in up], features=feats)
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()

@@ -1271,6 +1271,15 @@ def add_living_hinge(point: list[float], output_path: str, up: list[float], gap:
             **_save_and_load_edits(api._require().mesh, [edit], output_path)}
 
 
+@server.tool()
+def face_frame(point: list[float], up: list[float]) -> dict:
+    """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
+    direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
+    ``holes``, ``center`` and ``snaps`` (face centre, edge midpoints and coaxial hole axes). Use it to compute an
+    exact 3D ``point = origin + pu * u + pv * v`` at given distances from the face's edges before calling a hand tool."""
+    return api.face_frame(point, up)
+
+
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
@@ -1360,6 +1369,7 @@ API_TOOLS = {
     "hand_magnet": "add_magnet_pocket",
     "hand_clip": "add_snap_clip",
     "hand_hinge": "add_living_hinge",
+    "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }
 # Only for the web app: it keeps the engine's state while restarting its worker (Cancel). The MCP
