@@ -1581,6 +1581,13 @@ def check_new_ui_workshop(browser, site: str) -> str:
         page.keyboard.press("ArrowRight")
         assert page.locator("[data-role=shop-view-switch] [data-value=xray]").get_attribute("aria-checked") == "true"
         assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.keyboard.press("ArrowRight")
+        assert page.locator("[data-role=shop-view-switch] [data-value=cut]").get_attribute("aria-checked") == "true"
+        assert page.locator(".stage").get_attribute("data-view") == "cut"
+        assert page.locator("[data-role=shop-cut]").is_visible()
+        page.keyboard.press("ArrowLeft")
+        assert page.locator("[data-role=shop-view-switch] [data-value=xray]").get_attribute("aria-checked") == "true"
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
         page.evaluate(pick, [(lo[0] + hi[0]) / 2 - 5, (lo[1] + hi[1]) / 2, lo[2] + 5])
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
         gap_title = page.locator("[data-role=hand-preview] b").inner_text()
@@ -1801,8 +1808,28 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         assert abs(added - 13500) < 500, added  # a 45° slope from the stem out to the cap's edge, all round
         done.append(f"{title} +{added:.0f} mm³")
         # Screw hole (T-667): an M3 nut from the cap's top, the bolt hole through the cap and the new fill.
-        title = _tools_place(page, "hole", [10, 10, 26], lambda: page.get_by_role("radio", name="Nut").click())
+        # Also verify Cut view (T-682) slices through the hole centre with a solid cap showing remaining wall thickness.
+        page.locator("[data-tool=hole]").click()
+        page.wait_for_selector("[data-role=hand-hole]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.get_by_role("radio", name="Nut").click()
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [10, 10, 26])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title = page.locator("[data-role=hand-preview] b").inner_text()
         assert title == "M3 bolt hole with nut pocket", title
+        shot_h = OUT / "workshop_hole_1280x720.png"
+        page.screenshot(path=str(shot_h))
+        assert _stage_ghost_pixels(shot_h, page.locator(".stage-canvas").bounding_box(), "red") > 0
+        page.locator("[data-role=shop-view-switch] [data-value=cut]").click()
+        assert page.locator(".stage").get_attribute("data-view") == "cut"
+        assert page.evaluate("() => fdmUI.services.stage.renderer.localClippingEnabled && Boolean(fdmUI.services.stage._cutPart)")
+        shot_hc = OUT / "workshop_hole_cut_1280x720.png"
+        page.screenshot(path=str(shot_hc))
+        assert _stage_ghost_pixels(shot_hc, page.locator(".stage-canvas").bounding_box(), "red") > 0, "hole cut ghost not visible"
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        assert page.locator(".stage").get_attribute("data-view") == "solid"
+        assert page.evaluate("() => !fdmUI.services.stage.renderer.localClippingEnabled && !fdmUI.services.stage._cutPart")
         removed = -_tools_apply(page)
         assert 100 < removed < 250, removed
         done.append(f"{title} −{removed:.0f} mm³")
@@ -1861,9 +1888,61 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         shot_mc = OUT / "workshop_magnet_closed_1280x720.png"
         page.screenshot(path=str(shot_mc))
         assert _stage_ghost_pixels(shot_mc, page.locator(".stage-canvas").bounding_box(), "red") > 0, "closed magnet ghost not visible"
+        # Cut view (T-682) on the closed magnet pocket: plane through feature centre, square to clicked face,
+        # slider shifts it along its normal, Turn 90° rotates it 90° about face normal, controls fit 390 px width.
+        page.locator("[data-role=shop-view-switch] [data-value=cut]").click()
+        assert page.locator(".stage").get_attribute("data-view") == "cut"
+        cut_info = page.evaluate("""() => {
+          const st = fdmUI.services.stage;
+          const p = st.clipPlane, cs = st.cutState;
+          const dist = Math.abs(p.distanceToPoint(cs.originGeo.clone().applyMatrix4(st.part.group.matrixWorld)));
+          const dotFace = Math.abs(p.normal.dot(cs.faceNormal));
+          return { clip: st.renderer.localClippingEnabled, cap: Boolean(st._cutPart), dist, dotFace,
+                   n: p.normal.toArray(), c: p.constant };
+        }""")
+        assert cut_info["clip"] and cut_info["cap"], cut_info
+        assert cut_info["dist"] < 0.05 and cut_info["dotFace"] < 1e-4, cut_info
+        shot_mcut = OUT / "workshop_magnet_cut_1280x720.png"
+        page.screenshot(path=str(shot_mcut))
+        assert _stage_ghost_pixels(shot_mcut, page.locator(".stage-canvas").bounding_box(), "red") > 0, "closed magnet cut ghost not visible"
+        # Move the slider along the plane normal and verify the plane shifts and readout updates.
+        page.locator("[data-role=shop-cut-slider]").fill("2")
+        page.locator("[data-role=shop-cut-slider]").dispatch_event("input")
+        c_moved = page.evaluate("() => fdmUI.services.stage.clipPlane.constant")
+        assert abs(c_moved - cut_info["c"]) > 1.5, (cut_info["c"], c_moved)
+        assert "2.0" in page.locator("[data-role=shop-cut-val]").inner_text()
+        # Turn 90° about the face normal: new normal is perpendicular to the previous one and offset resets to 0.
+        page.locator("[data-role=shop-cut-turn]").click()
+        turned = page.evaluate("""() => {
+          const p = fdmUI.services.stage.clipPlane, cs = fdmUI.services.stage.cutState;
+          return { n: p.normal.toArray(), dotFace: Math.abs(p.normal.dot(cs.faceNormal)), off: cs.offset };
+        }""")
+        dot_90 = abs(sum(a * b for a, b in zip(cut_info["n"], turned["n"])))
+        assert dot_90 < 1e-4 and turned["dotFace"] < 1e-4 and turned["off"] == 0, (cut_info["n"], turned)
+        page.screenshot(path=str(OUT / "workshop_magnet_cut_90_1280x720.png"))
+        # Phone width (390 px): view switch and Cut bar fit cleanly inside a 390 px stage without overflow.
+        fit_390 = page.evaluate("""() => {
+          const st = document.querySelector('.stage');
+          const prev = [st.style.width, st.style.maxWidth, st.style.flex];
+          st.style.width = '390px'; st.style.maxWidth = '390px';
+          const sr = st.getBoundingClientRect();
+          const sw = document.querySelector('[data-role=shop-view-switch]').getBoundingClientRect();
+          const cut = document.querySelector('[data-role=shop-cut]').getBoundingClientRect();
+          const sl = document.querySelector('[data-role=shop-cut-slider]').getBoundingClientRect();
+          const tn = document.querySelector('[data-role=shop-cut-turn]').getBoundingClientRect();
+          [st.style.width, st.style.maxWidth, st.style.flex] = prev;
+          return {
+            stageW: sr.width,
+            swOk: sw.left >= sr.left - 1 && sw.right <= sr.right + 1 && sw.width <= 390,
+            cutOk: cut.left >= sr.left - 1 && cut.right <= sr.right + 1 && cut.width <= 390,
+            slW: sl.width, tnW: tn.width,
+          };
+        }""")
+        assert fit_390["swOk"] and fit_390["cutOk"] and fit_390["slW"] >= 80 and fit_390["tnW"] >= 40, fit_390
         page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
         page.get_by_role("button", name="All tools").click()
         assert page.locator(".stage").get_attribute("data-view") == "solid"
+        assert page.locator("[data-role=shop-cut]").count() == 0
         title3 = _tools_place(page, "magnet", [22, 8, 5], lambda: page.get_by_role("radio", name="Side slot").click())
         assert title3 == "Side magnet slot (Ø6 × 2 mm)", title3
         removed = -_tools_apply(page)
@@ -1913,8 +1992,22 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
                                "&& fdmUI.store.get().part?.name === 'counterbore_block.step' && fdmUI.store.get().catalog",
                                timeout=240_000)
         page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
-        title = _tools_place(page, "bridge", [-10 + 3.25, 0, 1.7])
+        # Counterbore bridge steps in See-through and Cut view (T-671, T-681, T-682).
+        page.locator("[data-tool=bridge]").click()
+        page.wait_for_selector("[data-role=hand-bridge]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-10 + 3.25, 0, 1.7])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title = page.locator("[data-role=hand-preview] b").inner_text()
         assert title == "Bridge steps for the Ø6.5 → Ø3.4 mm counterbore", title
+        page.locator("[data-role=shop-view-switch] [data-value=cut]").click()
+        assert page.locator(".stage").get_attribute("data-view") == "cut"
+        shot_bc = OUT / "workshop_bridge_cut_1280x720.png"
+        page.screenshot(path=str(shot_bc))
+        assert _stage_ghost_pixels(shot_bc, page.locator(".stage-canvas").bounding_box(), "green") > 0, "bridge cut ghost not visible"
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        assert page.locator(".stage").get_attribute("data-view") == "solid"
         title2 = _tools_place(page, "bridge", [10 + 3.25, 0, 1.7], lambda: page.get_by_role("radio", name="1-layer cover").click())
         assert title2 == "One-layer cover for the Ø6.5 → Ø3.4 mm counterbore", title2
         added = _tools_apply(page)
