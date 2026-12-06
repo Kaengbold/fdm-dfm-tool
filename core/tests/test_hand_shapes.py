@@ -715,3 +715,79 @@ def test_foot_chamfer_volume_holes_toggle_and_exact_intent():
     vol_outer = bracket.volume() - _applied(bracket, outer_e).volume()
     # One Ø6 mm bottom hole: extra perimeter π × 6 ≈ 18.85 mm × 0.125 ≈ 2.4 mm³.
     assert vol_all - vol_outer == pytest.approx(2.4, rel=0.1)
+
+
+# ---------------------------------------------------------------- T-702 bridge steps for nut pockets and slots
+
+
+def test_bridge_steps_and_cover_for_downward_hex_nut_pocket():
+    """A downward-facing M3 hex nut pocket cut with hand_hole(kind='nut') on the bottom face gets 2-layer bridge
+    steps or a 1-layer sacrificial cover (exact prisms for STEP), whether clicking the hex wall or the bolt hole."""
+    from shapely.geometry import Point
+    from fdmcore.mesh import to_binary_stl
+    from fdmcore.slicer import section
+
+    block = _boxes(((-15, -15, 0), (15, 15, 10)))
+    nut = api.hand_hole([0, 0, 0], UP, size="M3", kind="nut")
+    assert any("Counterbore bridge" in w for w in nut["warnings"])
+    with_nut = _applied(block, nut)
+    api.load(to_binary_stl(with_nut), "hex_nut.stl")
+
+    # M3 nut pocket: af = 5.5 + 0.2 + 0.1 = 5.8 mm, depth = 2.4 + 0.2 = 2.6 mm; bolt hole Ø3.4 mm (r = 1.7).
+    # Click on the hex wall (x = 2.9, y = 0, z = 1.3): 2-layer steps at z ∈ [2.2, 2.6].
+    steps = api.hand_bridge([2.9, 0, 1.3], UP, "steps")
+    assert steps["op"] == "add" and "nut pocket" in steps["title"] and "Ø3.4" in steps["title"]
+    assert steps["warnings"] == []
+    assert steps["intent"]["shapes"] and all(s["kind"] == "prism" and s["add"] for s in steps["intent"]["shapes"])
+    # Clicking the upper bolt hole of the same pocket produces the exact same edit id.
+    assert api.hand_bridge([1.7, 0, 6.0], UP, "steps")["id"] == steps["id"]
+
+    out_steps = _applied(with_nut, steps)
+    # Volume check: hex area = (sqrt(3)/2) * 5.8² ≈ 29.13 mm²; square hole = 3.4² = 11.56 mm²; Layer 2 adds ≈ 17.57 × 0.2
+    # = 3.51 mm³, Layer 1 adds two outer caps ≈ (29.13 - slot) × 0.2 ≈ 1.8 mm³, total ≈ 5.3 mm³.
+    added_steps = out_steps.volume() - with_nut.volume()
+    assert 4.0 < added_steps < 7.0, added_steps
+    # Below z = 2.2 the hex pocket stays completely open; at z = 2.5 the 3.4 × 3.4 mm bolt centre is open while
+    # the hex corners are filled; above z = 2.6 the bolt hole stays unchanged.
+    assert section(out_steps.triangles, 1.5).area == pytest.approx(section(with_nut.triangles, 1.5).area, abs=0.05)
+    assert not section(out_steps.triangles, 2.5).covers(Point(0, 0))
+    assert section(out_steps.triangles, 2.5).covers(Point(2.5, 0))
+    assert section(out_steps.triangles, 3.0).area == pytest.approx(section(with_nut.triangles, 3.0).area, abs=0.05)
+
+    # 1-layer sacrificial cover closes the whole hex at z ∈ [2.4, 2.6] (area ≈ 29.13 × 0.2 = 5.83 mm³).
+    cover = api.hand_bridge([2.9, 0, 1.3], UP, "cover")
+    assert cover["op"] == "add" and "One-layer cover" in cover["title"] and "nut pocket" in cover["title"]
+    assert all(s["kind"] == "prism" and s["add"] for s in cover["intent"]["shapes"])
+    out_cover = _applied(with_nut, cover)
+    assert out_cover.volume() - with_nut.volume() == pytest.approx((np.sqrt(3) / 2) * 5.8 ** 2 * 0.2, rel=0.04)
+    assert section(out_cover.triangles, 2.5).covers(Point(0, 0))
+    assert not section(out_cover.triangles, 2.1).covers(Point(0, 0))
+
+
+def test_bridge_steps_and_cover_for_side_nut_slot():
+    """An upright M3 side nut slot (T-700) gets 2-layer bridge steps or a 1-layer cover across the slot walls under
+    the upper bolt hole (exact prisms, never sticking past the part's side face)."""
+    from shapely.geometry import Point
+    from fdmcore.mesh import to_binary_stl
+    from fdmcore.slicer import section
+
+    block = _boxes(((-20, -10, 0), (20, 10, 12)))
+    slot = api.hand_nut_slot([0, 0, 12], UP, size="M3")
+    with_slot = _applied(block, slot)
+    api.load(to_binary_stl(with_slot), "side_slot.stl")
+
+    # Slot is centred: z ∈ [4.65, 7.35], ceiling at zc = 7.35. Clicking the upper bolt hole adds bridge steps.
+    steps = api.hand_bridge([1.7, 0, 9.5], UP, "steps")
+    assert steps["op"] == "add" and "slot" in steps["title"] and "Ø3.4" in steps["title"]
+    assert all(s["kind"] == "prism" and s["add"] for s in steps["intent"]["shapes"])
+    out_steps = _applied(with_slot, steps)
+    assert out_steps.volume() > with_slot.volume() + 3.0
+    np.testing.assert_allclose(out_steps.bounds(), with_slot.bounds(), atol=1e-4)  # never sticks outside the part
+    assert not section(out_steps.triangles, 7.25).covers(Point(0, 0))  # bolt square stays open on Layer 2
+    assert section(out_steps.triangles, 5.5).area == pytest.approx(section(with_slot.triangles, 5.5).area, abs=0.05)
+
+    cover = api.hand_bridge([1.7, 0, 9.5], UP, "cover")
+    assert cover["op"] == "add" and "One-layer cover" in cover["title"] and "slot" in cover["title"]
+    out_cover = _applied(with_slot, cover)
+    assert section(out_cover.triangles, 7.25).covers(Point(0, 0))
+    np.testing.assert_allclose(out_cover.bounds(), with_slot.bounds(), atol=1e-4)
