@@ -11,6 +11,7 @@
 // Hollow solid (T-677): on STEP parts, click a face to open (or keep closed) and shell to even 1.5–2.5 mm walls.
 // Living hinge (T-678): click the fold line on a part flat on the bed (PETG / nylon / TPU only); leaves a 2-layer strip.
 import { h } from "../ui/dom.js";
+import { Button } from "../ui/button.js";
 import { SegmentedControl } from "../ui/choice.js";
 import { NumberField } from "../ui/numberfield.js";
 import { t } from "../i18n.js";
@@ -309,4 +310,29 @@ const nutSlotPlace = createPlacement(nutSlotTool);
 nutSlotTool.fresh = () => ({ point: null });
 nutSlotTool.onPick = (hit, store, services) => nutSlotPlace.pick(hit, store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool };
+// ---------- Elephant-foot chamfer on all bottom edges (T-701) ----------
+
+const footChamferState = { size: 0.5, holes: true, edit: null, error: null, busy: false };
+export const footChamferTool = makeTool("footchamfer", footChamferState,
+  (s, services) => call(services, "hand_foot_chamfer", { up: TOOLS_UP, size: footChamferState.size,
+    holes: footChamferState.holes, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); tool.ask(store, services); };
+    body.append(h("p", { class: "ui-hint" }, t("hand.footchamfer.how")),
+      NumberField({ label: t("hand.footchamfer.size"), value: st.size, min: 0.2, max: 1.5, units: [{ value: "mm", label: "mm" }],
+        onChange: (v) => { if (v != null && v !== st.size) set({ size: v }); } }),
+      h("p", { class: "ui-hint" }, t("hand.footchamfer.sizeHint")),
+      SegmentedControl({ label: t("hand.footchamfer.edges"), size: "small", value: st.holes ? "all" : "outer",
+        options: ["all", "outer"].map((v) => ({ value: v, label: t(`hand.footchamfer.${v}`) })),
+        onChange: (v) => set({ holes: v === "all" }) }));
+    if (!st.edit && !st.busy) {
+      body.append(Button({ label: t("hand.footchamfer.preview"), size: "small", variant: "secondary",
+        onClick: () => tool.ask(store, services) }));
+    }
+    status(tool, body, store, services, null);
+  });
+footChamferTool.onOpen = (store, services) => footChamferTool.ask(store, services);
+footChamferTool.onPick = (_hit, store, services) => footChamferTool.ask(store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool };

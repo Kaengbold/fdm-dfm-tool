@@ -246,7 +246,8 @@ function cornerEdges(oc, solid, intent) {
   for (const item of intent.refs?.edges ?? []) {
     const edges = item.faces ? sharedEdges(oc, solid, item.faces[0], item.faces[1]) : edgesThrough(oc, solid, item.points ?? []);
     if (!edges.length) throw new Error(item.faces ? "these faces share no edge" : "this corner has no CAD edge");
-    for (const edge of edges) out[item.op === "chamfer" ? "chamfer" : "fillet"].push({ edge, size: item.size });
+    const bucket = out[item.op === "chamfer" ? "chamfer" : "fillet"];
+    for (const edge of edges) if (!bucket.some((x) => x.edge.IsSame(edge))) bucket.push({ edge, size: item.size });
   }
   return out;
 }
@@ -388,9 +389,10 @@ export function applyEdits(oc, solid, edits, { exact = true } = {}) {
   const notes = new Map(edits.map((e) => [e, { id: e.id, title: e.title, how: exact && e.intent ? "exact" : "mesh" }]));
   for (const e of edits) if (!e.intent) notes.get(e).why = "no exact description of this change";
   const toMesh = (e, err) => Object.assign(notes.get(e), { how: "mesh", why: err?.message ?? String(err) });
+  const isFaceCorner = (e) => CORNER_OPS.includes(e.intent?.op) && Boolean(e.intent.refs?.edges?.some((x) => x.faces));
   let shape = solid;
   for (const e of edits) {
-    if (notes.get(e).how !== "exact" || !CORNER_OPS.includes(e.intent.op)) continue;
+    if (notes.get(e).how !== "exact" || !isFaceCorner(e)) continue;
     try {
       const made = blendCorner(oc, shape, cornerEdges(oc, solid, e.intent));
       shape = made.shape;
@@ -399,32 +401,45 @@ export function applyEdits(oc, solid, edits, { exact = true } = {}) {
       toMesh(e, err);
     }
   }
-  // Group remaining edits around any hollow step so order before/after hollowing is kept, while every batch still
-  // runs additions before cuts.
+  // Group remaining edits around any hollow or points-only corner step so order before/after them is kept, while
+  // every batch still runs additions before cuts.
   const groups = [[]];
   for (const e of edits) {
     const note = notes.get(e);
-    if (note.how === "exact" && CORNER_OPS.includes(e.intent.op)) continue;
-    if (e.intent?.op === "hollow") {
+    if (note.how === "exact" && isFaceCorner(e)) continue;
+    if (e.intent?.op === "hollow" || (note.how === "exact" && CORNER_OPS.includes(e.intent?.op))) {
       groups.push(e, []);
     } else {
       groups.at(-1).push(e);
     }
   }
-  for (const g of groups) {
+  for (let g of groups) {
     if (!Array.isArray(g)) {
       const note = notes.get(g);
-      try {
-        shape = hollowSolid(oc, shape, {
-          wall: g.intent.params?.wall_mm ?? 2.0,
-          open: g.intent.params?.open ?? true,
-          point: g.intent.refs?.point ?? null,
-          faceId: g.intent.refs?.faceId ?? null,
-        });
-      } catch (err) {
-        Object.assign(note, { how: "skipped", why: err?.message ?? String(err) });
+      if (CORNER_OPS.includes(g.intent?.op)) {
+        try {
+          const made = blendCorner(oc, shape, cornerEdges(oc, shape, g.intent));
+          shape = made.shape;
+          if (made.scale < 1) note.scale = made.scale;
+          continue;
+        } catch (err) {
+          toMesh(g, err);
+          // Fall through to faceted mesh cut/add below via a 1-edit group.
+          g = [g];
+        }
+      } else {
+        try {
+          shape = hollowSolid(oc, shape, {
+            wall: g.intent.params?.wall_mm ?? 2.0,
+            open: g.intent.params?.open ?? true,
+            point: g.intent.refs?.point ?? null,
+            faceId: g.intent.refs?.faceId ?? null,
+          });
+        } catch (err) {
+          Object.assign(note, { how: "skipped", why: err?.message ?? String(err) });
+        }
+        continue;
       }
-      continue;
     }
     for (const op of ["add", "cut"]) {
       for (const e of g) {

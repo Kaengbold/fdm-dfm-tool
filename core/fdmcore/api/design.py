@@ -326,6 +326,23 @@ def hand_nut_slot(point, up, size: str = "M3", depth: float | None = None, profi
     return _hand(edit)
 
 
+def hand_foot_chamfer(up, size: float = 0.5, holes: bool = True, profile: dict | None = None) -> dict:
+    """The Tools mode's Elephant-foot chamfer (T-701): cuts a 45° chamfer of ``size`` mm (0.2–1.5 mm, default 0.5)
+    along all bottom edges on the bed in build direction ``up`` (``holes=False`` keeps bottom holes sharp). Reuses
+    ``features._foot_chamfer`` with an exact ``chamfer`` intent over the bottom CAD edges for STEP."""
+    from ..handshapes import foot_chamfer_edit
+    from ..regions import find_regions
+
+    s = _S._require()
+    if s.regions is None:
+        s.regions = find_regions(s.mesh)
+    p = Profile.from_dict(profile)
+    edit = foot_chamfer_edit(s.mesh, up, float(size), bool(holes), p, np.asarray(s.regions),
+                             edit_id=_hand_id("foot-chamfer", round(float(size), 2), bool(holes),
+                                              [round(float(v), 3) for v in up]))
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

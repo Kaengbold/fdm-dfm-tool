@@ -1544,3 +1544,80 @@ def nut_slot_edit(mesh: Mesh, point, up, size: str = "M3", depth: float | None =
     edit.update({"slot_width_mm": round(slot_w, 2), "slot_height_mm": round(slot_h, 2),
                  "depth_mm": round(slot_z0, 2), "reach_mm": round(float(reach_min), 2)})
     return edit
+
+
+# ---------------------------------------------------------------- T-701 elephant-foot chamfer on all bottom edges
+
+FOOT_CHAMFER_RANGE = (0.2, 1.5)  # mm, matches features.PARAMS["foot_chamfer_mm"]
+
+
+def foot_chamfer_edit(mesh: Mesh, up, size: float = 0.5, holes: bool = True, profile=None,
+                      region: np.ndarray | None = None, edit_id: str = "hand-foot-chamfer") -> dict:
+    """One-click 45° elephant-foot chamfer along all bottom edges on the bed in build direction ``up`` (T-701).
+    Reuses ``features._foot_chamfer`` for the mesh cutters (default 0.5 mm, range 0.2–1.5 mm, matching
+    ``features.PARAMS['foot_chamfer_mm']``; ``holes=False`` chamfers only the outer perimeter) and builds an exact
+    ``chamfer`` intent over the matching bottom CAD edges so STEP write-back applies ``BRepFilletAPI_MakeChamfer``."""
+    from shapely.geometry import LineString
+
+    from .features import _foot_chamfer
+    from .handedits import _edge_intent, sharp_edges
+    from .profile import Profile
+    from .slicer import parts, section
+
+    sz = float(np.clip(size, *FOOT_CHAMFER_RANGE))
+    prof = profile if profile is not None else Profile.from_dict(None)
+    up_v = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up_v)
+    base = parts(section(fr.mesh.triangles, min(0.5 * float(prof.layer_height), 0.1)), min_area=0.5)
+    if not base:
+        raise ValueError("Nothing of the part sits flat on the bed in this build direction")
+
+    skipped: list[str] = []
+    made = _foot_chamfer(fr.mesh, fr.to_part, prof, sz, skipped=skipped, include_holes=bool(holes))
+    if not made:
+        raise ValueError("No bottom edges on the bed could be chamfered cleanly here: the outline is too fine or narrow "
+                         f"for a {sz:g} mm chamfer")
+    edit = made[0]
+
+    # Match the chamfered bottom edges on the mesh so OpenCascade can apply an exact B-rep chamfer in STEP.
+    edges = sharp_edges(mesh)
+    allowed_rings = [LineString(p.exterior.coords) for p in base]
+    if holes:
+        allowed_rings += [LineString(r.coords) for p in base for r in p.interiors]
+    ring_union = shapely.union_all(allowed_rings) if allowed_rings else None
+    ks = []
+    for k, e in enumerate(edges):
+        if e["concave"]:
+            continue
+        if e["n1"] @ up_v > -0.9 and e["n2"] @ up_v > -0.9:
+            continue
+        pa, pb = fr.to_print(e["a"]), fr.to_print(e["b"])
+        if pa[2] > 0.05 or pb[2] > 0.05:
+            continue
+        mid2 = Point(0.5 * (pa[:2] + pb[:2]))
+        if ring_union is not None and ring_union.distance(mid2) > 0.25:
+            continue
+        ks.append(k)
+    intent = _edge_intent(edges, ks, sz, "chamfer", region) if ks else None
+    if intent is not None:
+        intent["params"]["holes"] = bool(holes)
+
+    where = "all bottom edges" if holes else "outer bottom edges"
+    title = f"{sz:g} mm elephant-foot chamfer ({where})"
+    desc = (f"Cuts a {sz:g} mm 45° chamfer along {where} on the bed so first-layer squish doesn't flare the rim"
+            + (" or shrink bottom holes." if holes else " (leaving bottom holes sharp)."))
+    warnings: list[str] = []
+    if skipped:
+        warnings.append("Fine working details on the bed were left sharp so the chamfer doesn't clip them")
+    if sz >= 1.0:
+        warnings.append(f"A {sz:g} mm bottom chamfer narrows the bed contact area: check that thin walls still sit firmly")
+    edit["id"] = edit_id
+    edit["rule"] = "hand_foot_chamfer"
+    edit["title"] = title
+    edit["description"] = desc
+    edit["param"] = None
+    edit["warnings"] = warnings
+    edit["edge_count"] = len(intent["refs"]["edges"]) if intent else 0
+    if intent is not None:
+        edit["intent"] = intent
+    return edit
