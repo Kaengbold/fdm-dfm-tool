@@ -791,3 +791,59 @@ def test_bridge_steps_and_cover_for_side_nut_slot():
     out_cover = _applied(with_slot, cover)
     assert section(out_cover.triangles, 7.25).covers(Point(0, 0))
     np.testing.assert_allclose(out_cover.bounds(), with_slot.bounds(), atol=1e-4)
+
+
+# ---------------------------------------------------------------- T-703 mounting boss / PCB standoff
+
+
+def test_mounting_boss_insert_screw_plain_foot_ribs_and_intent():
+    """Mounting boss / PCB standoff on a 40 × 30 × 10 mm block: M3 insert standoff with 45° chamfered foot and 4
+    ribs, M3 screw boss, plain standoff, tall-boss warning, exact ring/cone/prism STEP intents."""
+    from shapely.geometry import Point
+    from fdmcore.slicer import section
+
+    part = _boxes(((-20, -15, 0), (20, 15, 10)))
+
+    # M3 insert boss: OD = 4.0 + 2×2.0 = 8.0 mm, H = 10 mm, bore Ø4.0 × 6.2 mm, 1.0 mm 45° foot, no ribs.
+    edit = api.hand_boss([0, 0, 10], UP, size="M3", kind="insert", height=10.0, foot=True, ribs=False)
+    assert edit["title"] == "M3 insert boss (Ø8 × 10 mm)" and edit["op"] == "add"
+    assert edit["warnings"] == [] and edit["foot_mm"] == pytest.approx(1.0) and edit["ribs"] == 0
+    assert [s["kind"] for s in edit["intent"]["shapes"]] == ["ring", "cone", "ring"]
+    assert [s["add"] for s in edit["intent"]["shapes"]] == [True, True, False]
+    out = _applied(part, edit)
+    cyl = np.pi * 4.0 ** 2 * 10.0
+    foot_extra = (np.pi / 3.0) * 1.0 * (25.0 + 20.0 + 16.0) - np.pi * 16.0 * 1.0
+    bore = np.pi * 2.0 ** 2 * 6.2
+    assert out.volume() - part.volume() == pytest.approx(cyl + foot_extra - bore, rel=0.02)
+    assert out.bounds()[1][2] == pytest.approx(20.0, abs=0.05)
+    # Bore open at top (z = 18), solid below bore (z = 12), foot collar wider at base (z = 10.2).
+    assert not section(out.triangles, 18.0).covers(Point(0, 0))
+    assert section(out.triangles, 18.0).covers(Point(3.0, 0))
+    assert section(out.triangles, 12.0).covers(Point(0, 0))
+    assert section(out.triangles, 10.2).covers(Point(4.6, 0))
+
+    # With 4 radial ribs: adds 4 prism shapes and more volume; ribs reach out to ~10 mm from centre at z = 10.5.
+    ribbed = api.hand_boss([0, 0, 10], UP, size="M3", kind="insert", height=10.0, foot=True, ribs=True)
+    assert ribbed["ribs"] == 4 and ribbed["warnings"] == []
+    assert [s["kind"] for s in ribbed["intent"]["shapes"]] == ["ring", "cone", "prism", "prism", "prism", "prism", "ring"]
+    out_r = _applied(part, ribbed)
+    assert out_r.volume() - out.volume() == pytest.approx(79.0, rel=0.12)
+    assert section(out_r.triangles, 10.5).covers(Point(8.0, 0))
+
+    # Screw boss (M3 pilot Ø2.5, wall 3.0 -> OD 8.5 mm, depth 6.0 mm) and plain standoff (no bore cut).
+    screw = api.hand_boss([0, 0, 10], UP, size="M3", kind="screw", height=8.0, foot=False, ribs=False)
+    assert screw["diameter_mm"] == pytest.approx(8.5) and screw["bore_mm"] == pytest.approx(2.5)
+    assert [s["kind"] for s in screw["intent"]["shapes"]] == ["ring", "ring"]
+    plain = api.hand_boss([0, 0, 10], UP, size="M3", kind="plain", height=6.0, foot=False, ribs=False)
+    assert plain["diameter_mm"] == pytest.approx(7.0) and plain["bore_mm"] == 0.0
+    assert [s["kind"] for s in plain["intent"]["shapes"]] == ["ring"] and "piece_ops" not in plain
+
+    # Tall boss (> 3× OD) without ribs warns; sideways boss warns; too-narrow custom diameter refuses.
+    tall = api.hand_boss([0, 0, 10], UP, size="M3", kind="insert", height=30.0, ribs=False)
+    assert any("ribs" in w for w in tall["warnings"])
+    side = api.hand_boss([20, 0, 5], UP, size="M3", kind="insert", height=8.0)
+    assert any("sideways" in w for w in side["warnings"])
+    with pytest.raises(ValueError, match="too narrow"):
+        api.hand_boss([0, 0, 10], UP, size="M3", kind="insert", diameter=4.2)
+    with pytest.raises(ValueError, match="kind must be"):
+        api.hand_boss([0, 0, 10], UP, kind="bad")

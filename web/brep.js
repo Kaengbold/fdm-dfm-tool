@@ -236,6 +236,20 @@ export function shapeSolid(oc, s) {
     if (s.inner > 0) solid = new oc.BRepAlgoAPI_Cut(solid, new oc.BRepPrimAPI_MakeCylinder(at, s.inner, height).Shape(), progress(oc)).Shape();
     return solid;
   }
+  if (s.kind === "cone") {
+    const n = Math.hypot(...s.axis), axis = s.axis.map((v) => v / n);
+    const ref = Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const ux = axis[1] * ref[2] - axis[2] * ref[1];
+    const uy = axis[2] * ref[0] - axis[0] * ref[2];
+    const uz = axis[0] * ref[1] - axis[1] * ref[0];
+    const un = Math.hypot(ux, uy, uz);
+    const u = [ux / un, uy / un, uz / un];
+    const pt = (r, z) => [0, 1, 2].map((i) => s.center[i] + axis[i] * z + u[i] * r);
+    const face = new oc.BRepBuilderAPI_MakeFace(polygonWire(oc, [pt(0, s.from), pt(s.r1, s.from), pt(s.r2, s.to), pt(0, s.to)]), true);
+    if (!face.IsDone()) throw new Error("could not build the cone profile");
+    const ax1 = new oc.gp_Ax1(pnt(oc, s.center), new oc.gp_Dir(...axis));
+    return new oc.BRepPrimAPI_MakeRevol(face.Face(), ax1, false).Shape();
+  }
   throw new Error(`unknown shape ${s.kind}`);
 }
 

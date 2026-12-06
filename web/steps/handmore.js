@@ -335,4 +335,37 @@ export const footChamferTool = makeTool("footchamfer", footChamferState,
 footChamferTool.onOpen = (store, services) => footChamferTool.ask(store, services);
 footChamferTool.onPick = (_hit, store, services) => footChamferTool.ask(store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool };
+// ---------- Mounting boss / PCB standoff (T-703) ----------
+
+const bossState = { kind: "insert", size: "M3", height: 10, diameter: null, base: "foot", point: null, edit: null, error: null, busy: false };
+export const bossTool = makeTool("boss", bossState,
+  (s, services) => call(services, "hand_boss", { point: bossState.point, up: TOOLS_UP, size: bossState.size,
+    kind: bossState.kind, height: bossState.height, diameter: bossState.diameter,
+    foot: bossState.base !== "none", ribs: bossState.base === "ribs", profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const num = (key, label, opts) => NumberField({ label, value: st[key] ?? "", units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null) && (v != null || key === "diameter")) set({ [key]: v }); } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.boss.how")),
+      SegmentedControl({ label: t("hand.boss.kind"), size: "small", value: st.kind,
+        options: ["insert", "screw", "plain"].map((v) => ({ value: v, label: t(`hand.boss.${v}`) })),
+        onChange: (v) => set({ kind: v, diameter: null }) }),
+      SegmentedControl({ label: t("hand.boss.size"), size: "small", value: st.size,
+        options: ["M2", "M2.5", "M3", "M4", "M5", "M6"].map((v) => ({ value: v, label: v })),
+        onChange: (v) => set({ size: v, diameter: null }) }),
+      h("div", { class: "shop-fields" },
+        num("height", t("hand.boss.height"), { min: 3, max: 60 }),
+        num("diameter", t("hand.boss.diameter"), { min: 3, max: 40 })),
+      h("p", { class: "ui-hint" }, t("hand.boss.diameterHint")),
+      SegmentedControl({ label: t("hand.boss.base"), size: "small", value: st.base,
+        options: ["foot", "ribs", "none"].map((v) => ({ value: v, label: t(`hand.boss.base.${v}`) })),
+        onChange: (v) => set({ base: v }) }));
+    bossPlace.render({ body, store, services });
+    status(tool, body, store, services, st.point ? null : t("hand.boss.pick"));
+  });
+const bossPlace = createPlacement(bossTool);
+bossTool.fresh = () => ({ point: null });
+bossTool.onPick = (hit, store, services) => bossPlace.pick(hit, store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool };
