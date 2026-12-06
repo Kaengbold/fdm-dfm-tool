@@ -481,4 +481,33 @@ const pressFitPlace = createPlacement(pressFitTool);
 pressFitTool.fresh = () => ({ point: null });
 pressFitTool.onPick = (hit, store, services) => pressFitPlace.pick(hit, store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool };
+// ---------- Support-free vent grille (T-708) ----------
+
+const ventState = { style: "hex", width: 24, height: 18, slot: 4, wall: 1.5, point: null, edit: null, error: null, busy: false };
+export const ventTool = makeTool("vent", ventState,
+  (s, services) => call(services, "hand_vent", { point: ventState.point, up: TOOLS_UP, style: ventState.style,
+    width: ventState.width, height: ventState.height, slot: ventState.slot, wall: ventState.wall, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const num = (key, label, opts) => NumberField({ label, value: st[key], units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) set({ [key]: v }); } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.vent.how")),
+      SegmentedControl({ label: t("hand.vent.style"), size: "small", value: st.style,
+        options: ["hex", "louvre"].map((v) => ({ value: v, label: t(`hand.vent.${v}`) })),
+        onChange: (v) => set({ style: v }) }),
+      h("p", { class: "ui-hint" }, t(`hand.vent.${st.style}.line`)),
+      h("div", { class: "shop-fields" },
+        num("width", t("hand.vent.width"), { min: 6, max: 120 }),
+        num("height", t("hand.vent.height"), { min: 6, max: 120 })),
+      h("div", { class: "shop-fields" },
+        num("slot", t("hand.vent.slot"), { min: 1.5, max: 15 }),
+        num("wall", t("hand.vent.wall"), { min: 0.8, max: 10 })));
+    ventPlace.render({ body, store, services });
+    status(tool, body, store, services, st.point ? null : t("hand.vent.pick"));
+  });
+const ventPlace = createPlacement(ventTool);
+ventTool.fresh = () => ({ point: null });
+ventTool.onPick = (hit, store, services) => ventPlace.pick(hit, store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool };
