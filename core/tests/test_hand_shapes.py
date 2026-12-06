@@ -847,3 +847,47 @@ def test_mounting_boss_insert_screw_plain_foot_ribs_and_intent():
         api.hand_boss([0, 0, 10], UP, size="M3", kind="insert", diameter=4.2)
     with pytest.raises(ValueError, match="kind must be"):
         api.hand_boss([0, 0, 10], UP, kind="bad")
+
+
+# ---------------------------------------------------------------- T-704 rubber foot / bumper recess
+
+
+def test_foot_recess_bed_chamfer_top_face_volume_and_refusals():
+    """Rubber foot recess on a 40 × 30 × 10 mm block: top face gets a clean cylinder (+0.3 mm clearance), bottom
+    bed face also gets a 0.5 mm 45° mouth relief chamfer cone; thin walls refuse with a plain reason."""
+    from shapely.geometry import Point
+    from fdmcore.slicer import section
+
+    part = _boxes(((-20, -15, 0), (20, 15, 10)))
+
+    # Top face (not on bed): Ø10 mm foot -> Ø10.3 × 1.5 mm pocket, no mouth chamfer.
+    top = api.hand_foot_recess([0, 0, 10], UP, diameter=10.0, depth=1.5)
+    assert top["title"] == "Rubber foot recess (Ø10 × 1.5 mm)" and top["op"] == "cut" and top["warnings"] == []
+    assert top["pocket_diameter_mm"] == pytest.approx(10.3) and top["chamfer_mm"] == 0.0
+    assert [s["kind"] for s in top["intent"]["shapes"]] == ["ring"]
+    assert all(not s["add"] for s in top["intent"]["shapes"])
+    out_top = _applied(part, top)
+    cyl_vol = np.pi * 5.15 ** 2 * 1.5
+    assert part.volume() - out_top.volume() == pytest.approx(cyl_vol, rel=0.015)
+    assert not section(out_top.triangles, 9.2).covers(Point(0, 0))
+    assert section(out_top.triangles, 8.0).covers(Point(0, 0))
+
+    # Bottom bed face: adds a 0.5 mm 45° mouth relief chamfer (ring + cone).
+    bot = api.hand_foot_recess([0, 0, 0], UP, diameter=10.0, depth=1.5)
+    assert bot["chamfer_mm"] == pytest.approx(0.5) and bot["warnings"] == []
+    assert [s["kind"] for s in bot["intent"]["shapes"]] == ["ring", "cone"]
+    assert all(not s["add"] for s in bot["intent"]["shapes"])
+    out_bot = _applied(part, bot)
+    cone_extra = (np.pi / 3.0) * 0.5 * (5.65 ** 2 + 5.65 * 5.15 + 5.15 ** 2) - np.pi * 5.15 ** 2 * 0.5
+    assert part.volume() - out_bot.volume() == pytest.approx(cyl_vol + cone_extra, rel=0.02)
+    assert not section(out_bot.triangles, 0.05).covers(Point(5.4, 0))  # chamfer opens rim past r = 5.15
+    assert section(out_bot.triangles, 1.0).covers(Point(5.4, 0))  # straight wall above chamfer
+
+    # Wide downward recess warns past material's clean bridge span (PETG: 15 mm); edge click warns; thin wall refuses.
+    wide = api.hand_foot_recess([0, 0, 0], UP, diameter=18.0, depth=1.5, profile={"material": "petg"})
+    assert any("clean bridge" in w for w in wide["warnings"])
+    edge = api.hand_foot_recess([0, 12.0, 10], UP, diameter=10.0, depth=1.5)
+    assert any("breaks out" in w for w in edge["warnings"])
+    _boxes(((-20, -15, 0), (20, 15, 2.0)))
+    with pytest.raises(ValueError, match="only 2.0 mm thick"):
+        api.hand_foot_recess([0, 0, 2.0], UP, diameter=10.0, depth=1.8)

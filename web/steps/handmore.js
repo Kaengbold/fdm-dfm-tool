@@ -368,4 +368,26 @@ const bossPlace = createPlacement(bossTool);
 bossTool.fresh = () => ({ point: null });
 bossTool.onPick = (hit, store, services) => bossPlace.pick(hit, store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool };
+// ---------- Rubber foot / bumper recess (T-704) ----------
+
+const footRecessState = { diameter: 10, depth: 1.5, point: null, edit: null, error: null, busy: false };
+export const footRecessTool = makeTool("footrecess", footRecessState,
+  (s, services) => call(services, "hand_foot_recess", { point: footRecessState.point, up: TOOLS_UP,
+    diameter: footRecessState.diameter, depth: footRecessState.depth, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const num = (key, label, opts) => NumberField({ label, value: st[key], units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) { st[key] = v; again(tool, store, services); } } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.footrecess.how")),
+      h("div", { class: "shop-fields" },
+        num("diameter", t("hand.footrecess.diameter"), { min: 4, max: 40 }),
+        num("depth", t("hand.footrecess.depth"), { min: 0.4, max: 10 })),
+      h("p", { class: "ui-hint" }, t("hand.footrecess.depthHint")));
+    footRecessPlace.render({ body, store, services });
+    status(tool, body, store, services, st.point ? null : t("hand.footrecess.pick"));
+  });
+const footRecessPlace = createPlacement(footRecessTool);
+footRecessTool.fresh = () => ({ point: null });
+footRecessTool.onPick = (hit, store, services) => footRecessPlace.pick(hit, store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool };

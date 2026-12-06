@@ -1315,6 +1315,20 @@ def add_mounting_boss(point: list[float], output_path: str, up: list[float], siz
 
 
 @server.tool()
+def add_foot_recess(point: list[float], output_path: str, up: list[float], diameter: float = 10.0, depth: float = 1.5,
+                    printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Rubber foot recess: cuts a flat-bottomed circular pocket at the flat face ``point`` (part
+    coordinates) for a Ø``diameter`` mm self-adhesive rubber foot or silicone bumper (+0.3 mm clearance, ``depth`` mm
+    deep). Adds a 0.5 mm 45° mouth relief chamfer when placed on a bottom face on the bed to swallow elephant foot.
+    ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_foot_recess(point, up, diameter, depth, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "pocket_diameter_mm": edit["pocket_diameter_mm"], "depth_mm": edit["depth_mm"],
+            "chamfer_mm": edit["chamfer_mm"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1415,6 +1429,7 @@ API_TOOLS = {
     "hand_nut_slot": "add_nut_slot",
     "hand_foot_chamfer": "add_foot_chamfer",
     "hand_boss": "add_mounting_boss",
+    "hand_foot_recess": "add_foot_recess",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }
