@@ -17,3 +17,8 @@
 .shop-hand__head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
 .shop-pick { margin: 0; padding: var(--s-2) var(--s-3); border-radius: var(--r); background: var(--accent-soft); font-size: var(--fs-sm); }
 .shop-fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-2); }
+/* Stage view switch while a hand tool is open (T-681): centered at top, never overflows narrow stages. */
+.shop-view { position: absolute; top: var(--s-3); left: var(--s-3); right: var(--s-3); display: flex; flex-direction: column;
+  align-items: center; gap: var(--s-2); pointer-events: none; }
+.shop-view > * { pointer-events: auto; max-width: 100%; }
+.shop-view .ui-seg { border: 1px solid var(--line); box-shadow: var(--shadow-pop); }

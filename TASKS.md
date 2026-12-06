@@ -1665,7 +1665,8 @@ From the owner's feedback on 2026-12-06. Research by Gemini 4 Neon, read by Clau
 
 ### Seeing what a tool does inside the part
 
-- [ ] **T-681 P1** [TM3] Tools: inside tools turn the part see-through on their own. · files: `web/viewport/stage.js`, `web/steps/workshop.js` · owner: —
+- [x] **T-681 P1** [TM3] Tools: inside tools turn the part see-through on their own. · files: `web/viewport/stage.js`, `web/steps/workshop.js` · owner: Gemini Neon for Claude (`task/T-681-see-through`)
+  - Outcome: added a keyboard-operable Solid / See-through / Cut view switch on the stage while a tool is open (`data-view` on `.stage`), marked internal tools (`gaps`, `hollow`, `roof`, `bridge`, `hole`, `magnet`, `hinge`) `inside: true` so they open in See-through (part 30 % opaque with edges, ghosts drawn on top with edge outlines so 0.2 mm gaps show) and closing/leaving restores Solid; e2e screenshot + pixel checks and keyboard switch check added.
   - Why: holes, magnet pockets, strength gaps, bridges, hollow and hinges sit inside the part; their ghosts are drawn with the depth test inside an opaque part, so the user sees nothing (the stage's `setXray` is not used in Tools).
   - Do: a small Solid / See-through / Cut view switch on the stage while a tool is open. Inside tools open in See-through (part about 30 % opaque with edges, ghosts outlined on top, so a 0.2 mm gap shows); outside tools stay Solid; leaving the tool restores Solid.
   - Done when: each inside tool's ghost is visible from the default camera on its sample (e2e screenshot plus a pixel check); the switch works by keyboard.
