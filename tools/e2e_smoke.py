@@ -1553,6 +1553,9 @@ def check_new_ui_workshop(browser, site: str) -> str:
         pick = "(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))"
         page.locator("[data-tool=edge]").click()
         page.wait_for_selector("[data-role=hand-edge]")
+        # Outside tool stays Solid on the stage view switch (T-681).
+        assert page.locator("[data-role=shop-view-switch] [data-value=solid]").get_attribute("aria-checked") == "true"
+        assert page.locator(".stage").get_attribute("data-view") == "solid"
         page.evaluate(pick, [hi[0] - 0.1, (lo[1] + hi[1]) / 2, lo[2] + 0.1])
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
         edge_title = page.locator("[data-role=hand-preview] b").inner_text()
@@ -1564,12 +1567,27 @@ def check_new_ui_workshop(browser, site: str) -> str:
         page.wait_for_selector("[data-role=shop-tools]")
         assert page.evaluate("() => fdmUI.store.get().step") == "workshop"
         assert page.locator("[data-role=hand-edge]").count() == 0
+        assert page.locator("[data-role=shop-view-switch]").count() == 0
+        assert page.locator(".stage").get_attribute("data-view") == "solid"
         page.locator("[data-tool=gaps]").click()
         page.wait_for_selector("[data-role=hand-gaps]")
+        # Inside tool opens in See-through; keyboard arrows move between views (T-681).
+        assert page.locator("[data-role=shop-view-switch] [data-value=xray]").get_attribute("aria-checked") == "true"
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.locator("[data-role=shop-view-switch] [data-value=xray]").focus()
+        page.keyboard.press("ArrowLeft")
+        assert page.locator("[data-role=shop-view-switch] [data-value=solid]").get_attribute("aria-checked") == "true"
+        assert page.locator(".stage").get_attribute("data-view") == "solid"
+        page.keyboard.press("ArrowRight")
+        assert page.locator("[data-role=shop-view-switch] [data-value=xray]").get_attribute("aria-checked") == "true"
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
         page.evaluate(pick, [(lo[0] + hi[0]) / 2 - 5, (lo[1] + hi[1]) / 2, lo[2] + 5])
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
         gap_title = page.locator("[data-role=hand-preview] b").inner_text()
         assert gap_title == "1 hidden strength gap", gap_title
+        shot = OUT / "workshop_gaps_1280x720.png"
+        page.screenshot(path=str(shot))
+        assert _stage_ghost_pixels(shot, page.locator(".stage-canvas").bounding_box(), "red") > 0, "strength gap ghost not visible"
         page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
         # Small 0.2 mm pin and a 0.2 mm hidden strength slot along a row (T-673).
         page.get_by_role("radio", name="0.2 mm (Slant 3D)").click()
@@ -1577,6 +1595,9 @@ def check_new_ui_workshop(browser, site: str) -> str:
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
         gap02_title = page.locator("[data-role=hand-preview] b").inner_text()
         assert gap02_title == "1 hidden strength gap (0.2 mm)", gap02_title
+        shot02 = OUT / "workshop_gaps02_1280x720.png"
+        page.screenshot(path=str(shot02))
+        assert _stage_ghost_pixels(shot02, page.locator(".stage-canvas").bounding_box(), "red") > 0, "0.2 mm gap ghost not visible"
         page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
         page.get_by_role("radio", name="Slot along a row").click()
         page.evaluate(pick, [(lo[0] + hi[0]) / 2 - 15, (lo[1] + hi[1]) / 2 - 8, lo[2] + 5])
@@ -1585,8 +1606,10 @@ def check_new_ui_workshop(browser, site: str) -> str:
         slot_title = page.locator("[data-role=hand-preview] b").inner_text()
         assert slot_title == "1 hidden strength slot (0.2 mm)", slot_title
         page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
-        # Text (T-663): "V2" engraved upright on the wall's outside.
+        # Text (T-663): "V2" engraved upright on the wall's outside. Closing gaps restores Solid view.
         page.get_by_role("button", name="All tools").click()
+        assert page.locator("[data-role=shop-view-switch]").count() == 0
+        assert page.locator(".stage").get_attribute("data-view") == "solid"
         page.locator("[data-tool=text]").click()
         page.locator("[data-role=hand-text-input]").fill("V2")
         page.locator("[data-role=hand-text-input]").press("Tab")
@@ -1634,19 +1657,111 @@ def _tools_open(page, site: str, sample: str, name: str) -> None:
     page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
 
 
+INSIDE_GHOST_COLOR = {"gaps": "red", "hole": "red", "roof": "red", "magnet": "red", "hinge": "red", "bridge": "green", "hollow": "red"}
+
+
+def _decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
+    """Decode an 8-bit non-interlaced RGB or RGBA PNG (Playwright screenshots) to (width, height, rgb_bytes)."""
+    import struct
+    import zlib
+
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"not a PNG: {path}"
+    pos, w, h, ctype, chunks = 8, 0, 0, 0, []
+    while pos < len(data):
+        length = struct.unpack_from(">I", data, pos)[0]
+        tag = data[pos + 4 : pos + 8]
+        body = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if tag == b"IHDR":
+            w, h, depth, ctype = struct.unpack_from(">IIBB", body, 0)
+            assert depth == 8 and ctype in (2, 6), (depth, ctype)
+        elif tag == b"IDAT":
+            chunks.append(body)
+        elif tag == b"IEND":
+            break
+    bpp = 3 if ctype == 2 else 4
+    stride = w * bpp
+    raw = zlib.decompress(b"".join(chunks))
+    out = bytearray(w * h * 3)
+    prev = bytearray(stride)
+    cur = bytearray(stride)
+    off = 0
+    for y in range(h):
+        ft = raw[off]
+        off += 1
+        row = raw[off : off + stride]
+        off += stride
+        for i in range(stride):
+            x = row[i]
+            a = cur[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if ft == 0:
+                cur[i] = x
+            elif ft == 1:
+                cur[i] = (x + a) & 0xFF
+            elif ft == 2:
+                cur[i] = (x + b) & 0xFF
+            elif ft == 3:
+                cur[i] = (x + ((a + b) >> 1)) & 0xFF
+            elif ft == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                cur[i] = (x + pr) & 0xFF
+        dst = y * w * 3
+        if bpp == 3:
+            out[dst : dst + w * 3] = cur
+        else:
+            out[dst : dst + w * 3 : 3] = cur[0::4]
+            out[dst + 1 : dst + w * 3 : 3] = cur[1::4]
+            out[dst + 2 : dst + w * 3 : 3] = cur[2::4]
+        prev, cur = cur, prev
+    return w, h, bytes(out)
+
+
+def _stage_ghost_pixels(shot_path: Path, box: dict, color: str = "red") -> int:
+    """Count pixels matching the ghost hue inside the stage canvas (excluding top view bar and bottom camera bar)."""
+    w, h, rgb = _decode_png_rgb(shot_path)
+    x0 = max(0, int(box["x"]) + 8)
+    x1 = min(w, int(box["x"] + box["width"]) - 8)
+    y0 = max(0, int(box["y"]) + 60)
+    y1 = min(h, int(box["y"] + box["height"]) - 52)
+    hits = 0
+    for y in range(y0, y1):
+        row = y * w * 3
+        for x in range(x0, x1):
+            i = row + x * 3
+            r, g, b = rgb[i], rgb[i + 1], rgb[i + 2]
+            if color == "red" and r - max(g, b) >= 25:
+                hits += 1
+            elif color == "green" and g - max(r, b) >= 20:
+                hits += 1
+    return hits
+
+
 def _tools_place(page, tool: str, point, setup=None) -> str:
     """Open a hand tool, click ``point`` on the part (sent as the picker's click), wait for its ghost and put it in
-    the batch; the change's title."""
+    the batch; verifies See-through and ghost visibility on inside tools (T-681). Returns the change's title."""
     page.locator(f"[data-tool={tool}]").click()
     page.wait_for_selector(f"[data-role=hand-{tool}]")
+    want = "xray" if tool in INSIDE_GHOST_COLOR else "solid"
+    assert page.locator(f"[data-role=shop-view-switch] [data-value={want}]").get_attribute("aria-checked") == "true", (tool, want)
+    assert page.locator(".stage").get_attribute("data-view") == want, (tool, want)
     if setup:
         setup()
     page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", point)
     page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
     title = page.locator("[data-role=hand-preview] b").inner_text()
-    page.screenshot(path=str(OUT / f"workshop_{tool}_1280x720.png"))
+    shot = OUT / f"workshop_{tool}_1280x720.png"
+    page.screenshot(path=str(shot))
+    if tool in INSIDE_GHOST_COLOR:
+        n = _stage_ghost_pixels(shot, page.locator(".stage-canvas").bounding_box(), INSIDE_GHOST_COLOR[tool])
+        assert n > 0, f"{tool} ghost ({INSIDE_GHOST_COLOR[tool]}) not visible in {shot.name}"
     page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
     page.get_by_role("button", name="All tools").click()
+    assert page.locator(".stage").get_attribute("data-view") == "solid", (tool, "not restored to solid")
     return title
 
 
@@ -1737,13 +1852,18 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         assert title == "Open magnet pocket (Ø6 × 2 mm)", title
         page.locator("[data-tool=magnet]").click()
         page.wait_for_selector("[data-role=hand-magnet]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
         page.get_by_role("radio", name="Closed (pause)").click()
         page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [22, -7, 5])
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
         preview = page.locator("[data-role=hand-preview]").inner_text()
         assert "Closed magnet pocket (Ø6 × 2 mm)" in preview and "layer 23" in preview, preview
+        shot_mc = OUT / "workshop_magnet_closed_1280x720.png"
+        page.screenshot(path=str(shot_mc))
+        assert _stage_ghost_pixels(shot_mc, page.locator(".stage-canvas").bounding_box(), "red") > 0, "closed magnet ghost not visible"
         page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
         page.get_by_role("button", name="All tools").click()
+        assert page.locator(".stage").get_attribute("data-view") == "solid"
         title3 = _tools_place(page, "magnet", [22, 8, 5], lambda: page.get_by_role("radio", name="Side slot").click())
         assert title3 == "Side magnet slot (Ø6 × 2 mm)", title3
         removed = -_tools_apply(page)

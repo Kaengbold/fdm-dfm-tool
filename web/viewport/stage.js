@@ -172,6 +172,9 @@ export class Stage {
     this.part = null;
     this.oriented = null;
     this._orientKey = null;
+    this.viewMode = "solid";
+    this.xray = false;
+    this.onViewChange = null;
     this._w = 0;
     this._h = 0;
     this.bedSize = [256, 256];
@@ -190,6 +193,7 @@ export class Stage {
       el.prepend(this.canvas);
       this.resizeObserver.observe(el);
     }
+    this.el.dataset.view = this.viewMode;
     this.resize();
   }
 
@@ -250,6 +254,7 @@ export class Stage {
     this._orientKey = null;
     this.scene.add(this.part.group);
     if (this.printUp) this.orient(this.printUp); // an edited part comes back as loaded: stand it as it prints again
+    this._applyPartView();
     this.view("iso");
   }
 
@@ -310,16 +315,37 @@ export class Stage {
     this.render();
   }
 
-  /** X-ray: see through the part (holds and loads behind it stay visible). */
-  setXray(on) {
-    if (!this.part) return;
-    const m = this.part.mesh.material;
-    m.transparent = on;
-    m.opacity = on ? 0.35 : 1;
-    m.depthWrite = !on;
-    m.needsUpdate = true;
-    this.xray = on;
+  /** How the part is drawn: ``solid`` (opaque), ``xray`` (30 % opaque with edges and ghosts outlined on top, T-681),
+   * or ``cut`` (section view, T-682). Keeps ``data-view`` on the stage element and ``this.xray`` in sync. */
+  setViewMode(mode) {
+    const next = mode === "xray" || mode === "cut" ? mode : "solid";
+    this.viewMode = next;
+    this.xray = next === "xray";
+    if (this.el) this.el.dataset.view = next;
+    this._applyPartView();
+    this.onViewChange?.(next);
     this.render();
+  }
+
+  /** Apply the current ``viewMode`` to the part mesh, its edges, and any ghosts. */
+  _applyPartView() {
+    if (!this.part) return;
+    const xray = this.viewMode === "xray";
+    const m = this.part.mesh.material;
+    m.transparent = xray;
+    m.opacity = xray ? 0.3 : 1;
+    m.depthWrite = !xray;
+    m.needsUpdate = true;
+    if (this.part.edges) {
+      this.part.edges.material.opacity = xray ? 0.65 : 0.55;
+      this.part.edges.renderOrder = xray ? 1 : 0;
+    }
+    this._styleGhosts();
+  }
+
+  /** X-ray: see through the part (holds, loads and inside tool ghosts stay visible). */
+  setXray(on) {
+    this.setViewMode(on ? "xray" : "solid");
   }
 
   clearPart() {
@@ -332,6 +358,9 @@ export class Stage {
     this.part = null;
     this.oriented = null;
     this._orientKey = null;
+    this.viewMode = "solid";
+    this.xray = false;
+    this.onViewChange = null;
     this.render();
   }
 
@@ -388,8 +417,8 @@ export class Stage {
     return out;
   }
 
-  /** Pending design changes as ghosts (T-561): ``list`` of {mesh: Float32Array in part coordinates, op: add | cut};
-   * plastic added shows green, plastic cut away red, both see-through so the part stays readable. */
+  /** Pending design changes as ghosts (T-561, T-681): ``list`` of {mesh: Float32Array in part coordinates, op: add | cut};
+   * plastic added shows green, plastic cut away red, both see-through with crisp outlines so thin internal gaps show. */
   showGhosts(list) {
     this.clearGhosts();
     if (!this.part || !list.length) return;
@@ -403,15 +432,41 @@ export class Stage {
       geo.computeVertexNormals();
       const color = css.getPropertyValue(op === "cut" ? "--bad" : "--good").trim() || (op === "cut" ? "#d33" : "#2a2");
       const ghost = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide }));
-      ghost.renderOrder = 2;
+      let outline = null;
+      // Edge outline makes thin internal features (like a 0.2 mm strength gap) readable over the translucent part.
+      if (pos.length / 9 <= MAX_EDGE_TRIANGLES) {
+        outline = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 20),
+          new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.65 }));
+        ghost.add(outline);
+      }
+      ghost.userData = { op, outline };
       this.part.group.add(ghost);
       return ghost;
     });
+    this._styleGhosts();
     this.render();
   }
 
+  /** Match ghost fill and outline depth/opacity to the active view mode (on top in See-through so inside edits show). */
+  _styleGhosts() {
+    const xray = this.viewMode === "xray";
+    for (const ghost of this.ghosts ?? []) {
+      ghost.material.opacity = xray ? 0.72 : 0.55;
+      ghost.material.depthTest = !xray;
+      ghost.material.needsUpdate = true;
+      ghost.renderOrder = xray ? 3 : 2;
+      const outline = ghost.userData?.outline;
+      if (outline) {
+        outline.material.opacity = xray ? 0.95 : 0.65;
+        outline.material.depthTest = !xray;
+        outline.material.needsUpdate = true;
+        outline.renderOrder = xray ? 4 : 3;
+      }
+    }
+  }
+
   clearGhosts() {
-    for (const g of this.ghosts ?? []) { g.removeFromParent(); g.geometry.dispose(); g.material.dispose(); }
+    for (const g of this.ghosts ?? []) { g.removeFromParent(); disposeGroup(g); }
     this.ghosts = [];
     this.render();
   }
@@ -493,6 +548,13 @@ export class Stage {
       const c = palette();
       this.part.base.set(c.part);
       this.part.edges?.material.color.set(c.edge);
+      const css = getComputedStyle(document.documentElement);
+      for (const ghost of this.ghosts ?? []) {
+        const cut = ghost.userData?.op === "cut";
+        const color = css.getPropertyValue(cut ? "--bad" : "--good").trim() || (cut ? "#d33" : "#2a2");
+        ghost.material.color.set(color);
+        ghost.userData?.outline?.material.color.set(color);
+      }
       this.onRecolor?.(); // a picker re-tints its regions on the new base colour
       if (!this.onRecolor) this.paint(() => null);
     }

@@ -9,6 +9,7 @@
 // (the edits written into the original, stepwrite.js).
 import { h, download } from "../ui/dom.js";
 import { Button } from "../ui/button.js";
+import { SegmentedControl } from "../ui/choice.js";
 import { Select } from "../ui/select.js";
 import { FindingRow } from "../ui/finding.js";
 import { Disclosure } from "../ui/disclosure.js";
@@ -28,27 +29,29 @@ const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
 
 const TOOLS = { ...HAND_TOOLS, ...MORE_TOOLS, split: splitTool };
 /** The tools, one card each, in groups by what they're for: ``open(go)`` takes the user to a step, ``hand`` opens a
- * tool in this panel. */
+ * tool in this panel. ``inside`` marks tools whose edits sit inside the part and therefore open in See-through (T-681). */
 export const TOOL_CARDS = [
   { id: "edge", group: "strong", hand: "edge" },
-  { id: "gaps", group: "strong", hand: "gaps" },
+  { id: "gaps", group: "strong", hand: "gaps", inside: true },
   { id: "gussets", group: "strong", hand: "gussets" },
-  { id: "hollow", group: "strong", hand: "hollow" },
+  { id: "hollow", group: "strong", hand: "hollow", inside: true },
   { id: "ledge", group: "print", hand: "ledge" },
-  { id: "roof", group: "print", hand: "roof" },
+  { id: "roof", group: "print", hand: "roof", inside: true },
   { id: "ears", group: "print", hand: "ears" },
-  { id: "bridge", group: "print", hand: "bridge" },
+  { id: "bridge", group: "print", hand: "bridge", inside: true },
   { id: "tolerances", group: "fit", open: (go) => go("tolerances") },
-  { id: "hole", group: "fit", hand: "hole" },
-  { id: "magnet", group: "fit", hand: "magnet" },
+  { id: "hole", group: "fit", hand: "hole", inside: true },
+  { id: "magnet", group: "fit", hand: "magnet", inside: true },
   { id: "clip", group: "fit", hand: "clip" },
-  { id: "hinge", group: "fit", hand: "hinge" },
+  { id: "hinge", group: "fit", hand: "hinge", inside: true },
   { id: "split", group: "fit", hand: "split" },
   { id: "text", group: "label", hand: "text" },
 ];
 const GROUPS = ["strong", "print", "fit", "label"];
+const isInsideTool = (id) => Boolean(TOOL_CARDS.find((c) => c.hand === id)?.inside);
 let active = null; // the hand tool open in the panel (TOOLS key)
 let wired = false;
+let settingView = false;
 
 let res = null; // {key, check, design} for the part as it is now
 let work = null; // text while checking, applying or undoing
@@ -239,17 +242,43 @@ function setupRow(store) {
     h("div", {}, h("div", { class: "ui-label" }, t("setup.material")), materialSelect));
 }
 
+function setStageView(services, mode) {
+  settingView = true;
+  try { services.stage.setViewMode(mode); } finally { settingView = false; }
+}
+
 function openHand(id, services) {
   if (active) TOOLS[active].reset(services);
   active = id;
+  setStageView(services, isInsideTool(id) ? "xray" : "solid");
   services.rerender();
 }
 
-/** Back to the tool list: what Back and "All tools" do while a tool is open (T-680). */
+/** Back to the tool list: what Back and "All tools" do while a tool is open (T-680); restores Solid view (T-681). */
 function closeHand(services) {
   if (active) TOOLS[active].reset(services);
   active = null;
+  setStageView(services, "solid");
   services.rerender();
+}
+
+/** Stage overlay while a hand tool is open: switch between Solid, See-through and Cut views (T-681). */
+function viewBar(services) {
+  const seg = SegmentedControl({
+    label: t("workshop.view.label"),
+    size: "small",
+    value: services.stage.viewMode ?? "solid",
+    options: [
+      { value: "solid", label: t("workshop.view.solid") },
+      { value: "xray", label: t("workshop.view.xray") },
+      { value: "cut", label: t("workshop.view.cut"), disabled: true },
+    ],
+    onChange: (v) => { setStageView(services, v); services.rerender(); },
+  });
+  seg.dataset.role = "shop-view-switch";
+  // Focus keys let shell.js keep keyboard focus on the chosen radio button across rerenders.
+  for (const btn of seg.querySelectorAll("[role=radio]")) btn.dataset.focusKey = `shop-view-${btn.dataset.value}`;
+  return h("div", { class: "shop-view", dataset: { role: "shop-view" } }, seg);
 }
 
 function toolCards(go, services) {
@@ -355,8 +384,11 @@ function downloads(store, services) {
     ...(src?.stepBytes && stepNotes?.count === s.design.length ? stepNotes.lines.map((line) => h("p", { class: "ui-hint" }, line)) : []));
 }
 
-/** Clicks on the part go to the open hand tool. */
+/** Clicks on the part go to the open hand tool; keyboard X-ray on the stage keeps the view switch in sync. */
 function wire(store, services) {
+  services.stage.onViewChange = () => {
+    if (!settingView && store.get().step === "workshop" && active) services.rerender();
+  };
   if (wired || !services.picker) return;
   wired = true;
   services.picker.on("pick", (hit) => {
@@ -366,7 +398,7 @@ function wire(store, services) {
 }
 
 registerStep("workshop", {
-  render({ body, store, go, services }) {
+  render({ body, stage, store, go, services }) {
     const s = store.get();
     if (!s.catalog?.printers || !s.catalog?.materials) {
       body.append(h("p", { class: "hint step-loading" }, t("setup.loading")));
@@ -395,6 +427,7 @@ registerStep("workshop", {
       const batch = batchBox(store, services);
       if (batch) body.append(batch);
       body.append(downloads(store, services));
+      stage.append(viewBar(services));
       showGhosts(store, services);
       return;
     }
@@ -417,6 +450,8 @@ registerStep("workshop", {
   leave({ services }) {
     if (active) TOOLS[active].reset(services);
     active = null;
+    services.stage.onViewChange = null;
+    setStageView(services, "solid");
     services.stage.clearGhosts();
     services.stage.clearMarker();
     services.stage.hideField();
