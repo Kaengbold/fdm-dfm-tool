@@ -343,6 +343,24 @@ def hand_foot_chamfer(up, size: float = 0.5, holes: bool = True, profile: dict |
     return _hand(edit)
 
 
+def hand_boss(point, up, size: str = "M3", kind: str = "insert", height: float = 10.0,
+              diameter: float | None = None, foot: bool = True, ribs: bool = False,
+              profile: dict | None = None) -> dict:
+    """The Tools mode's Mounting boss / PCB standoff (T-703): adds a raised cylinder at ``point`` (part coordinates,
+    on a flat face) with a heat-set insert hole, screw pilot hole or plain peg, an optional 1 mm 45° chamfered foot,
+    and optional 4 radial 45° ribs. One design edit with exact cylinders, cone and prisms for STEP."""
+    from ..handshapes import boss_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    d = None if diameter in (None, "") else float(diameter)
+    edit = boss_edit(s.mesh, point, up, str(size), kind, float(height), d, bool(foot), bool(ribs), p.line_width,
+                     edit_id=_hand_id("boss", [round(v, 2) for v in point], str(size), kind,
+                                      round(float(height), 2), d, bool(foot), bool(ribs)))
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

@@ -2226,6 +2226,14 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"{title_nb} +{added_nb:.1f} mm³, exact in the STEP")
+        # T-703: Mounting boss / PCB standoff with 45° foot + 4 ribs on solid_block.step's top face, exact in the STEP.
+        title_boss = _tools_place(page, "boss", [-8, 0, 20], lambda: page.get_by_role("radio", name="Foot + 4 ribs").click())
+        assert title_boss == "M3 insert boss (Ø8 × 10 mm)", title_boss
+        added_boss = _tools_apply(page)
+        assert 480 < added_boss < 560, added_boss
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"{title_boss} +{added_boss:.0f} mm³ (foot + 4 ribs), exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

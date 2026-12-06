@@ -1299,6 +1299,22 @@ def add_foot_chamfer(output_path: str, up: list[float], size: float = 0.5, holes
 
 
 @server.tool()
+def add_mounting_boss(point: list[float], output_path: str, up: list[float], size: str = "M3", kind: str = "insert",
+                      height: float = 10.0, diameter: float | None = None, foot: bool = True, ribs: bool = False,
+                      printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Mounting boss / PCB standoff: adds a cylindrical standoff on the flat face at ``point``
+    (part coordinates) rising ``height`` mm along the face normal, sized for ``size`` (M2–M6) and ``kind`` ("insert"
+    heat-set insert, "screw" pilot hole, or "plain" peg), with optional 1 mm 45° chamfered foot (``foot=True``) and
+    4 radial 45° support ribs (``ribs=True``). ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded
+    as the part."""
+    edit = api.hand_boss(point, up, size, kind, height, diameter, foot, ribs, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "diameter_mm": edit["diameter_mm"], "height_mm": edit["height_mm"], "bore_mm": edit["bore_mm"],
+            "hole_depth_mm": edit["hole_depth_mm"], "foot_mm": edit["foot_mm"], "ribs": edit["ribs"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1398,6 +1414,7 @@ API_TOOLS = {
     "hand_hinge": "add_living_hinge",
     "hand_nut_slot": "add_nut_slot",
     "hand_foot_chamfer": "add_foot_chamfer",
+    "hand_boss": "add_mounting_boss",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }

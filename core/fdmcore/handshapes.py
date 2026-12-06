@@ -1849,3 +1849,185 @@ def foot_chamfer_edit(mesh: Mesh, up, size: float = 0.5, holes: bool = True, pro
     if intent is not None:
         edit["intent"] = intent
     return edit
+
+
+# ---------------------------------------------------------------- T-703 mounting boss / PCB standoff
+
+BOSS_KINDS = ("insert", "screw", "plain")
+BOSS_HEIGHT_RANGE = (3.0, 60.0)  # mm
+BOSS_DIAMETER_RANGE = (3.0, 40.0)  # mm
+
+
+def _cone_mesh(f: dict, r1: float, r2: float, z0: float, z1: float, sides: int = HOLE_SIDES) -> np.ndarray:
+    """Closed frustum (truncated cone) along axis ``f`` from ``z0`` (radius ``r1``) to ``z1`` (radius ``r2``)."""
+    from .features import _frame
+
+    c, u, s, a = _frame(f)
+    ang = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False)
+    ca, sa = np.cos(ang), np.sin(ang)
+    p0 = c + a * z0
+    p1 = c + a * z1
+    ring0 = p0 + (ca[:, None] * u + sa[:, None] * s) * r1
+    ring1 = p1 + (ca[:, None] * u + sa[:, None] * s) * r2
+    tris = []
+    for i in range(sides):
+        j = (i + 1) % sides
+        tris.append([ring0[i], ring0[j], ring1[j]])
+        tris.append([ring0[i], ring1[j], ring1[i]])
+        if r1 > 1e-6:
+            tris.append([p0, ring0[j], ring0[i]])
+        if r2 > 1e-6:
+            tris.append([p1, ring1[i], ring1[j]])
+    t = np.asarray(tris, float)
+    return t if Mesh(t).volume() > 0 else t[:, ::-1]
+
+
+def _cone_shape(f: dict, r1: float, r2: float, z0: float, z1: float, add: bool = True) -> dict:
+    """Exact CAD frustum (``BRepPrimAPI_MakeCone`` in web/brep.js) along ``f['axis']`` from ``z0`` to ``z1``."""
+    from .features import _r
+
+    return {"kind": "cone", "center": _r(f["center"]), "axis": _r(f["axis"]),
+            "r1": _r(r1), "r2": _r(r2), "from": _r(z0), "to": _r(z1), "add": bool(add)}
+
+
+def boss_edit(mesh: Mesh, point, up, size: str = "M3", kind: str = "insert", height: float = 10.0,
+              diameter: float | None = None, foot: bool = True, ribs: bool = False,
+              line_width: float = 0.42, edit_id: str = "hand-boss") -> dict:
+    """Standalone mounting boss / PCB standoff on the clicked flat face ``point`` (part coordinates, T-703):
+    adds a cylinder rising ``height`` mm along the face's outward normal, sized from ``thresholds.yaml["fasteners"]``
+    (``kind``: "insert" heat-set insert with 2 mm wall, "screw" pilot hole with 1×d wall, or "plain" peg at ISO 7089
+    washer OD), with an optional 45° chamfered foot collar (size from ``thresholds.yaml["fillets"]["foot_radius_mm"]``
+    = 1.0 mm) and optional 4 radial 45° support ribs (matching ``features._boss_ribs``). Exact cylinders, cone and
+    prisms for STEP."""
+    from .additions import extrude
+    from .features import (BOSS_RIB_HEIGHT, BOSS_RIB_MM, BOSS_TALL_RATIO, _axis_prism, _edit, _frame, _intent,
+                           _polygon_prism, _ring_shape)
+    from .profile import load_data
+
+    if kind not in BOSS_KINDS:
+        raise ValueError(f"kind must be one of {BOSS_KINDS}")
+    T = load_data("thresholds")
+    F = T["fasteners"]
+    if not isinstance(F.get(size), dict):
+        raise ValueError(f"size must be one of {[k for k, v in F.items() if isinstance(v, dict)]}")
+    spec = F[size]
+    H = float(np.clip(height, *BOSS_HEIGHT_RANGE))
+    bore_d = {"insert": float(spec["insert_hole_mm"]), "screw": float(spec["pilot_mm"]), "plain": 0.0}[kind]
+    need_wall = {"insert": 2.0, "screw": float(spec["d"]), "plain": 0.0}[kind]
+    auto_d = float(spec["washer_od_mm"]) if kind == "plain" else round(bore_d + 2.0 * need_wall, 2)
+    outer_d = auto_d if diameter is None else float(np.clip(diameter, *BOSS_DIAMETER_RANGE))
+    if bore_d > 0 and outer_d < bore_d + 2.0 * line_width - 1e-6:
+        raise ValueError(f"A Ø{outer_d:g} mm boss is too narrow for a {size} {kind} hole (Ø{bore_d:g} mm): "
+                         f"make the outer diameter at least {bore_d + 2.0 * line_width:.1f} mm")
+    R = outer_d / 2.0
+    r_bore = bore_d / 2.0
+
+    p, n = clicked_face(mesh, point, "mounting boss")
+    t = thickness_at(mesh, p, -n)
+    if t < 0.4:
+        raise ValueError("The face is too thin here to anchor a mounting boss")
+    f = {"center": p, "axis": n, "radius": R}
+    _, u, s, _ = _frame(f)
+    up_v = np.asarray(up, float) / np.linalg.norm(up)
+
+    pieces: list[np.ndarray] = []
+    ops: list[str] = []
+    shapes: list[dict] = []
+    warnings: list[str] = []
+
+    # 1. Main cylindrical boss (reaches OUT_MM into the base face so the union joins cleanly).
+    pieces.append(_axis_prism(f, Point(0, 0).buffer(R, HOLE_SIDES // 4), -OUT_MM, H))
+    ops.append("add")
+    shapes.append(_ring_shape(f, 0.0, R, -OUT_MM, H, True))
+
+    # 2. Optional 45° chamfered foot collar (fillets.foot_radius_mm = 1.0 mm, clamped to 40 % of height).
+    foot_mm = 0.0
+    if foot:
+        foot_mm = min(float(T["fillets"]["foot_radius_mm"]), round(H * 0.4, 2))
+        if foot_mm >= 0.3:
+            pieces.append(_cone_mesh(f, R + foot_mm + OUT_MM, R, -OUT_MM, foot_mm))
+            ops.append("add")
+            shapes.append(_cone_shape(f, R + foot_mm + OUT_MM, R, -OUT_MM, foot_mm, True))
+
+    # 3. Optional 4 radial 45° gusset ribs round the foot (trimmed to stay on the clicked face).
+    ribs_made = 0
+    if ribs:
+        rib_th = max(BOSS_RIB_MM, round(2.0 * line_width, 2))
+        rib_h = min(BOSS_RIB_HEIGHT * H, H - 0.5)
+        r_in = max(r_bore + 0.2, R - 0.3) if r_bore > 0 else max(0.1, R - 0.3)
+        if rib_h >= 1.5 and r_in < R:
+            for k in range(4):
+                w = u * np.cos(k * np.pi / 2.0) + s * np.sin(k * np.pi / 2.0)
+                reach = _leg(mesh, p + w * R, w, n, rib_h)
+                if reach < 1.0:
+                    continue
+                rib = Polygon([(r_in, -OUT_MM), (R + reach, -OUT_MM), (R + reach, 0.0), (r_in, rib_h)])
+                tri = extrude(rib, -rib_th / 2.0, rib_th / 2.0)
+                if tri is None:
+                    continue
+                v = np.cross(w, n)
+                frame_fn = lambda pts, w=w, v=v: p + pts[..., :1] * w + pts[..., 1:2] * n + pts[..., 2:] * v
+                placed = frame_fn(tri)
+                pieces.append(placed if np.linalg.det(np.stack([w, n, v])) > 0 else placed[:, ::-1])
+                ops.append("add")
+                shapes.append(_polygon_prism(rib, frame_fn, -rib_th / 2.0, rib_th / 2.0, add=True))
+                ribs_made += 1
+        if ribs_made == 0:
+            warnings.append("Not enough flat face around the boss for ribs: placed the boss without ribs")
+        elif ribs_made < 4:
+            warnings.append(f"Only {ribs_made} of 4 ribs fit on this face near the edge")
+
+    # 4. Screw pilot or heat-set insert bore from the top of the boss down (continues into base plate if boss is short).
+    hole_depth = 0.0
+    if kind in ("insert", "screw"):
+        want = float(spec["insert_length_mm"] + F["insert_extra_depth_mm"]) if kind == "insert" else float(F["engage_d"] * spec["d"])
+        max_d = H + t - HOLE_FLOOR_MM
+        if want <= max_d + 1e-6:
+            hole_depth = want
+        else:
+            hole_depth = max(0.5, max_d)
+            warnings.append(f"Only {hole_depth:.1f} mm of depth fits before breaking through the back wall "
+                            f"(a {size} {kind} wants {want:.1f} mm): make the standoff taller or use a shorter fastener")
+        pieces.append(_axis_prism(f, Point(0, 0).buffer(r_bore, HOLE_SIDES // 4), H - hole_depth, H + OUT_MM))
+        ops.append("cut")
+        shapes.append(_ring_shape(f, 0.0, r_bore, H - hole_depth, H + OUT_MM, False))
+
+    # Plain-language printability and strength warnings.
+    check_r = R + foot_mm
+    edge_ok = all(_on_face(mesh, p + (u * np.cos(a) + s * np.sin(a)) * (check_r - 0.05), n)
+                  for a in np.linspace(0.0, 2.0 * np.pi, 8, endpoint=False))
+    if not edge_ok:
+        warnings.append("Part of the boss base reaches past the edge of this face: move it inward or make it smaller")
+    if bore_d > 0 and (outer_d - bore_d) / 2.0 < need_wall - 1e-6:
+        warnings.append(f"Only {(outer_d - bore_d) / 2.0:.1f} mm of wall around the {size} {kind} hole: "
+                        f"at least {need_wall:.1f} mm stops the boss splitting")
+    if H > BOSS_TALL_RATIO * outer_d + 1e-6 and ribs_made == 0:
+        warnings.append(f"This standoff is {H / outer_d:.1f} × taller than it is wide: add ribs so it doesn't snap along layer lines")
+    if n @ up_v < 0.7:
+        warnings.append("This boss sticks out sideways or downward: print it pointing up if you can, or it will need support and be weaker")
+
+    kind_word = {"insert": f"{size} insert boss", "screw": f"{size} screw boss", "plain": f"{size} standoff"}[kind]
+    title = f"{kind_word} (Ø{outer_d:g} × {H:g} mm)"
+    parts_desc = [f"Adds a Ø{outer_d:g} mm × {H:g} mm mounting boss on this face"]
+    if kind == "insert":
+        parts_desc.append(f"with a Ø{bore_d:g} × {hole_depth:.1f} mm heat-set insert hole")
+    elif kind == "screw":
+        parts_desc.append(f"with a Ø{bore_d:g} × {hole_depth:.1f} mm screw pilot hole")
+    extras = []
+    if foot_mm >= 0.3:
+        extras.append(f"{foot_mm:g} mm 45° foot")
+    if ribs_made:
+        extras.append(f"{ribs_made} ribs")
+    if extras:
+        parts_desc.append("and " + " + ".join(extras))
+    desc = " ".join(parts_desc) + "."
+    edit = _edit(edit_id, "hand_boss", title, desc, pieces, op="add", param=None,
+                 intent=_intent("boss", {"size": size, "kind": kind, "diameter_mm": outer_d, "height_mm": H,
+                                         "bore_mm": bore_d, "hole_depth_mm": round(hole_depth, 2),
+                                         "foot_mm": foot_mm, "ribs": ribs_made}, shapes))
+    if "cut" in ops:
+        edit["piece_ops"] = ops
+    edit["warnings"] = warnings
+    edit.update({"diameter_mm": outer_d, "height_mm": H, "bore_mm": bore_d, "hole_depth_mm": round(hole_depth, 2),
+                 "foot_mm": foot_mm, "ribs": ribs_made})
+    return edit
