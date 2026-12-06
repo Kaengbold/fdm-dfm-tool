@@ -2234,6 +2234,22 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"{title_boss} +{added_boss:.0f} mm³ (foot + 4 ribs), exact in the STEP")
+        # T-704: Rubber foot recess on solid_block.step's bottom bed face (includes 0.5 mm 45° rim chamfer cone),
+        # exact in the STEP.
+        page.locator("[data-tool=footrecess]").click()
+        page.wait_for_selector("[data-role=hand-footrecess]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-10, -5, 0])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_fr = page.locator("[data-role=hand-preview] b").inner_text()
+        assert title_fr == "Rubber foot recess (Ø10 × 1.5 mm)", title_fr
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        removed_fr = -_tools_apply(page)
+        assert 115 < removed_fr < 145, removed_fr  # ≈ 125.0 (cylinder) + 4.2 (0.5 mm bed rim chamfer) mm³
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"{title_fr} −{removed_fr:.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

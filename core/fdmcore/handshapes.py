@@ -2031,3 +2031,71 @@ def boss_edit(mesh: Mesh, point, up, size: str = "M3", kind: str = "insert", hei
     edit.update({"diameter_mm": outer_d, "height_mm": H, "bore_mm": bore_d, "hole_depth_mm": round(hole_depth, 2),
                  "foot_mm": foot_mm, "ribs": ribs_made})
     return edit
+
+
+# ---------------------------------------------------------------- T-704 rubber foot / bumper recess
+
+FOOT_RECESS_DIAMETER_RANGE = (4.0, 40.0)  # mm
+FOOT_RECESS_DEPTH_RANGE = (0.4, 10.0)  # mm
+FOOT_RECESS_CLEARANCE_MM = 0.3  # printed small-hole undersize upper bound (thresholds.yaml holes.typical_undersize_mm)
+FOOT_RECESS_FLOOR_MM = 0.6  # minimum solid plastic left behind the recess (same as MAGNET_FLOOR_MM)
+FOOT_RECESS_CHAMFER_MM = 0.5  # 45° mouth relief chamfer on bed faces (matches features.PARAMS["foot_chamfer_mm"])
+
+
+def foot_recess_edit(mesh: Mesh, point, up, diameter: float = 10.0, depth: float = 1.5,
+                     line_width: float = 0.42, max_bridge_mm: float = 35.0,
+                     edit_id: str = "hand-foot-recess") -> dict:
+    """Shallow circular recess for a self-adhesive rubber foot or silicone bumper at the clicked flat face ``point``
+    (part coordinates, T-704): adds ``FOOT_RECESS_CLEARANCE_MM`` (+0.3 mm) diameter clearance so the foot seats
+    without binding, and adds a 0.5 mm 45° relief chamfer at the mouth when placed on a bottom face sitting on the
+    bed (swallows first-layer elephant foot). Exact cylinder (+ cone on bed) for STEP."""
+    from .features import _axis_prism, _edit, _intent, _ring_shape
+
+    d = float(np.clip(diameter, *FOOT_RECESS_DIAMETER_RANGE))
+    dep = float(np.clip(depth, *FOOT_RECESS_DEPTH_RANGE))
+    pocket_d = d + FOOT_RECESS_CLEARANCE_MM
+    pocket_r = pocket_d / 2.0
+
+    p, n = clicked_face(mesh, point, "rubber foot recess")
+    axis = -n
+    f = {"center": p, "axis": axis, "radius": 0.0}
+    t = thickness_at(mesh, p, axis)
+    need = dep + FOOT_RECESS_FLOOR_MM
+    if t < need - 1e-6:
+        raise ValueError(f"The wall is only {t:.1f} mm thick here: a {dep:g} mm foot recess needs at least "
+                         f"{need:.1f} mm ({dep:g} mm deep plus {FOOT_RECESS_FLOOR_MM:.1f} mm behind it)")
+
+    up_v = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up_v)
+    on_bed = bool(n @ up_v < -0.7 and fr.to_print(p)[2] < 0.2)
+    chamfer = min(FOOT_RECESS_CHAMFER_MM, round(dep * 0.5, 2)) if on_bed else 0.0
+    if chamfer < 0.2:
+        chamfer = 0.0
+
+    pieces = [_axis_prism(f, Point(0, 0).buffer(pocket_r, HOLE_SIDES // 4), -OUT_MM, dep)]
+    shapes = [_ring_shape(f, 0.0, pocket_r, -OUT_MM, dep, False)]
+    if chamfer > 0.0:
+        pieces.append(_cone_mesh(f, pocket_r + chamfer + OUT_MM, pocket_r, -OUT_MM, chamfer))
+        shapes.append(_cone_shape(f, pocket_r + chamfer + OUT_MM, pocket_r, -OUT_MM, chamfer, False))
+
+    warnings: list[str] = []
+    wall = _wall_round(mesh, f, dep / 2.0, pocket_r + chamfer)
+    if wall is not None and wall <= 0.05:
+        warnings.append("The recess breaks out of the side here: move it away from the edge")
+    elif wall is not None and wall < 2.0 * line_width - 1e-6:
+        warnings.append(f"Only {max(wall, 0.0):.1f} mm of rim left round the recess: at least {2.0 * line_width:.1f} mm holds better")
+    if n @ up_v < -0.7 and pocket_d > max_bridge_mm:
+        warnings.append(f"This recess opens downward and is {pocket_d:.1f} mm wide, wider than a clean bridge "
+                        f"({max_bridge_mm:g} mm): its ceiling may sag")
+    elif abs(n @ up_v) < 0.3 and pocket_d >= 5.0:
+        warnings.append("This recess lies on its side, so its round top may sag slightly without support")
+
+    title = f"Rubber foot recess (Ø{d:g} × {dep:g} mm)"
+    desc = (f"Cuts a Ø{pocket_d:.1f} × {dep:g} mm flat-bottomed recess into this face "
+            f"(+{FOOT_RECESS_CLEARANCE_MM:g} mm clearance for a Ø{d:g} mm rubber foot)"
+            + (f" with a {chamfer:g} mm 45° rim chamfer to swallow elephant foot." if chamfer > 0 else "."))
+    edit = _edit(edit_id, "hand_foot_recess", title, desc, pieces, op="cut", param=None,
+                 intent=_intent("hole", {"diameter_mm": round(pocket_d, 2), "depth_mm": dep, "chamfer_mm": chamfer}, shapes))
+    edit["warnings"] = warnings
+    edit.update({"pocket_diameter_mm": round(pocket_d, 2), "depth_mm": dep, "chamfer_mm": chamfer})
+    return edit

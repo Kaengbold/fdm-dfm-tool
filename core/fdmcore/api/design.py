@@ -361,6 +361,23 @@ def hand_boss(point, up, size: str = "M3", kind: str = "insert", height: float =
     return _hand(edit)
 
 
+def hand_foot_recess(point, up, diameter: float = 10.0, depth: float = 1.5, profile: dict | None = None) -> dict:
+    """The Tools mode's Rubber foot recess (T-704): cuts a flat-bottomed round pocket at ``point`` (part coordinates,
+    on a flat face) for a Ø``diameter`` mm self-adhesive rubber foot or bumper (+0.3 mm clearance, ``depth`` mm deep),
+    with a 0.5 mm 45° rim relief chamfer when placed on the bed to swallow elephant foot. Exact cylinder (+ cone) for
+    STEP."""
+    from ..handshapes import foot_recess_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    edit = foot_recess_edit(s.mesh, point, up, float(diameter), float(depth), p.line_width,
+                            float(p.material["max_bridge_mm"]),
+                            edit_id=_hand_id("foot-recess", [round(v, 2) for v in point],
+                                             round(float(diameter), 2), round(float(depth), 2)))
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while
