@@ -396,6 +396,25 @@ def hand_keyhole(point, up, size: str = "M4", length: float = 10.0, wall: float 
     return _hand(edit)
 
 
+def hand_ziptie(point, up, kind: str = "through", size: str = "standard", bridge: float = 5.0, angle: float = 0.0,
+                profile: dict | None = None) -> dict:
+    """The Tools mode's Zip-tie slot / anchor bridge (T-706): cuts either a through-wall pass-through slot
+    (``kind="through"``, with a 45° peaked roof on vertical faces when wider than 4 mm) or a flush anchor bridge
+    (``kind="bridge"``, two entry slots joined by a recessed tunnel with 45° bend ramps under a solid strap) at
+    ``point`` (part coordinates, on a flat face) for ``size`` ("small" 2.5, "standard" 3.6, or "heavy" 4.8 mm tie).
+    Exact prism for STEP."""
+    from ..handshapes import ziptie_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    edit = ziptie_edit(s.mesh, point, up, kind, str(size), float(bridge), float(angle), p.line_width,
+                       float(p.material["max_bridge_mm"]),
+                       edit_id=_hand_id("ziptie", [round(v, 2) for v in point], kind, str(size),
+                                        round(float(bridge), 2), round(float(angle), 1)))
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

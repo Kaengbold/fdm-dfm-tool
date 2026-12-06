@@ -2380,3 +2380,189 @@ def keyhole_edit(mesh: Mesh, point, up, size: str = "M4", length: float = 10.0, 
     edit.update({"head_diameter_mm": head_d, "slot_width_mm": slot_w, "pocket_depth_mm": pocket_d,
                  "total_depth_mm": round(float(total_d), 2), "roof_style": roof_style})
     return edit
+
+
+# ---------------------------------------------------------------- T-706 zip-tie slot & anchor bridge
+
+# Standard nylon cable tie widths and strap thicknesses (UL 62275 / IEC 62275: miniature 2.5, intermediate 3.6,
+# standard 4.8 mm). Clearances add 2 × 0.3 mm = 0.6 mm (thresholds.yaml holes.typical_undersize_mm[1] / gaps.open_to_mm)
+# so the strap threads smoothly without binding.
+ZIPTIE_SIZES = {
+    "small": (2.5, 1.2),
+    "standard": (3.6, 1.3),
+    "heavy": (4.8, 1.4),
+}
+ZIPTIE_KINDS = ("through", "bridge")
+ZIPTIE_CLEARANCE_MM = 0.6  # +0.3 mm per side (gaps.open_to_mm = 0.3 mm)
+ZIPTIE_BRIDGE_RANGE = (3.0, 15.0)  # mm, solid strap length between the two anchor slots
+ZIPTIE_STRAP_THICK_MM = 2.5  # mm, solid strap thickness (>= 6 lines at 0.42 mm and > load_bearing_min_mm 1.6 mm)
+ZIPTIE_BACK_MM = 0.8  # minimum solid plastic left behind a blind anchor bridge tunnel
+
+
+def ziptie_edit(mesh: Mesh, point, up, kind: str = "through", size: str = "standard", bridge: float = 5.0,
+                angle: float = 0.0, line_width: float = 0.42, max_bridge_mm: float = 35.0,
+                edit_id: str = "hand-ziptie") -> dict:
+    """Zip-tie pass-through slot or flush anchor bridge on the clicked flat face ``point`` (part coordinates, T-706).
+    - ``kind="through"``: cuts a rectangular pass-through slot sized for ``size`` ("small" 2.5, "standard" 3.6, or
+      "heavy" 4.8 mm nylon cable tie + 0.6 mm clearance) straight through the wall; adds a 45° peaked roof when on a
+      vertical face and wider than ``thresholds.yaml["bridges"]["sag_from_mm"]`` (4.0 mm).
+    - ``kind="bridge"``: cuts two short entry slots connected by a recessed tunnel under a flush solid strap
+      (``bridge`` mm wide, at least 2.5 mm thick) with 45° bend guides so the tie loops cleanly with no back access.
+    Exact prism for STEP."""
+    from .features import _edit, _intent, _polygon_prism
+    from .handedits import _ear_clip, _ring_prism
+    from .profile import load_data
+
+    if kind not in ZIPTIE_KINDS:
+        raise ValueError(f"kind must be one of {ZIPTIE_KINDS}")
+    if size not in ZIPTIE_SIZES:
+        raise ValueError(f"size must be one of {tuple(ZIPTIE_SIZES)}")
+    T = load_data("thresholds")
+    nom_w, nom_t = ZIPTIE_SIZES[size]
+    slot_w = round(nom_w + ZIPTIE_CLEARANCE_MM, 2)
+    slot_h = round(nom_t + ZIPTIE_CLEARANCE_MM, 2)
+    bridge_len = float(np.clip(bridge, *ZIPTIE_BRIDGE_RANGE))
+    strap_t = max(ZIPTIE_STRAP_THICK_MM, round(6.0 * line_width, 2))
+
+    p, n = clicked_face(mesh, point, "zip-tie slot" if kind == "through" else "zip-tie anchor bridge")
+    axis = -n
+    t = thickness_at(mesh, p, axis)
+    up_v = np.asarray(up, float) / np.linalg.norm(up)
+    dot_up = float(n @ up_v)
+
+    # Local orthonormal face axes (u_dir, v_dir, axis) right-handed (det = +1).
+    if abs(dot_up) <= 0.7:
+        v0 = up_v - dot_up * n
+        v0 /= np.linalg.norm(v0)
+    else:
+        fr = PrintFrame(mesh, up_v)
+        y_part = fr.dir_to_part([0.0, 1.0, 0.0])
+        v0 = y_part - float(y_part @ n) * n
+        vn = float(np.linalg.norm(v0))
+        v0 = v0 / vn if vn > 1e-6 else np.array([1.0, 0.0, 0.0])
+    ang = np.radians(float(angle))
+    perp0 = np.cross(n, v0)
+    v_dir = np.cos(ang) * v0 + np.sin(ang) * perp0
+    v_dir /= np.linalg.norm(v_dir)
+    u_dir = np.cross(v_dir, axis)
+    u_dir /= np.linalg.norm(u_dir)
+
+    warnings: list[str] = []
+    if kind == "through":
+        if t < 0.8:
+            raise ValueError("The wall is too thin here for a zip-tie slot")
+        hw, hh = slot_w / 2.0, slot_h / 2.0
+        # On a vertical face, give the slot a 45° peaked roof in print-up if its horizontal span exceeds sag_from_mm.
+        sag_from = float(T["bridges"]["sag_from_mm"])
+        peaked = False
+        if abs(dot_up) <= 0.7:
+            u_up = up_v - dot_up * n
+            u_up /= np.linalg.norm(u_up)
+            # Express rectangle aligned with (u_dir, v_dir), then check which axis is horizontal vs vertical.
+            if abs(v_dir @ u_up) >= 0.7 and slot_w > sag_from:
+                sign = 1.0 if float(v_dir @ u_up) > 0 else -1.0
+                wf = min(KEYHOLE_FLAT_HALF_MM, hw * 0.4)
+                peak = hh + (hw - wf)
+                ring2d = np.array([
+                    [-hw, -hh], [hw, -hh], [hw, hh], [wf, peak], [-wf, peak], [-hw, hh],
+                ], float) if sign > 0 else np.array([
+                    [-hw, -hh], [-wf, -peak], [wf, -peak], [hw, -hh], [hw, hh], [-hw, hh],
+                ], float)
+                peaked = True
+            elif abs(u_dir @ u_up) >= 0.7 and slot_h > sag_from:
+                sign = 1.0 if float(u_dir @ u_up) > 0 else -1.0
+                wf = min(KEYHOLE_FLAT_HALF_MM, hh * 0.4)
+                peak = hw + (hh - wf)
+                ring2d = np.array([
+                    [-hw, -hh], [hw, -hh], [peak, -wf], [peak, wf], [hw, hh], [-hw, hh],
+                ], float) if sign > 0 else np.array([
+                    [-peak, -wf], [-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh], [-peak, wf],
+                ], float)
+                peaked = True
+            else:
+                ring2d = np.array([[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]], float)
+        else:
+            ring2d = np.array([[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]], float)
+        to_part = lambda pts: p + pts[..., :1] * u_dir + pts[..., 1:2] * v_dir + pts[..., 2:3] * axis
+        caps = _ear_clip(ring2d)
+        if caps is None:
+            raise ValueError("Could not build the zip-tie slot shape there")
+        tri = to_part(_ring_prism(ring2d, caps, -OUT_MM, t + OUT_MM))
+        pieces = [tri if Mesh(tri).volume() > 0 else tri[:, ::-1]]
+        shapes = [_polygon_prism(Polygon(ring2d), to_part, -OUT_MM, t + OUT_MM, add=False)]
+        if t > 20.0:
+            warnings.append(f"This wall is {t:.0f} mm thick: a long slot to thread a zip tie through")
+        f_sec = {"center": p, "axis": axis, "radius": 0.0}
+        poly = _face_section(mesh, f_sec, t / 2.0)
+        if poly is not None:
+            from .features import _frame as _feat_frame
+
+            _, u_s, v_s, _ = _feat_frame(f_sec)
+            corners = [p + u_dir * sx * hw + v_dir * sy * hh for sx in (-1.0, 1.0) for sy in (-1.0, 1.0)]
+            min_d = min(float(poly.boundary.distance(Point(float((q - p) @ u_s), float((q - p) @ v_s))))
+                        if poly.contains(Point(float((q - p) @ u_s), float((q - p) @ v_s))) else -1.0
+                        for q in corners)
+            if min_d < 0.05:
+                warnings.append("The zip-tie slot breaks out of the edge here: move it further inward")
+            elif min_d < 2.0 * line_width - 1e-6:
+                warnings.append(f"Only {min_d:.1f} mm of plastic left beside the slot: at least "
+                                f"{2.0 * line_width:.1f} mm holds tie tension better")
+        title = f"Zip-tie slot ({nom_w:g} mm tie, through)"
+        desc = (f"Cuts a {slot_w:g} × {slot_h:g} mm slot straight through this {t:.1f} mm wall for a {nom_w:g} mm "
+                f"zip tie" + (" with a 45° peaked top so it prints without sagging." if peaked else "."))
+        extra = {"kind": kind, "tie_width_mm": nom_w, "slot_width_mm": slot_w, "slot_height_mm": slot_h,
+                 "depth_mm": round(float(t), 2), "peaked_roof": peaked}
+    else:
+        # Flush anchor bridge: U-shaped channel in (v_dir, axis) extruded across u_dir ∈ [-slot_w/2, +slot_w/2].
+        d_bot = strap_t + slot_h
+        need = d_bot + ZIPTIE_BACK_MM
+        if t < need - 1e-6:
+            raise ValueError(f"The wall is only {t:.1f} mm thick here: a flush anchor bridge for a {nom_w:g} mm tie "
+                             f"needs at least {need:.1f} mm ({strap_t:.1f} mm strap + {slot_h:.1f} mm tunnel + "
+                             f"{ZIPTIE_BACK_MM:.1f} mm back). Use a Through-wall slot on thin walls")
+        half_b = bridge_len / 2.0
+        entry_len = round(max(slot_h + 0.8, 2.8), 2)
+        s_out = half_b + entry_len
+        c45 = round(min(slot_h, entry_len * 0.6), 2)
+        # Counter-clockwise U-channel in (v_dir, axis) extruded along u_dir (det([v_dir, axis, u_dir]) = +1).
+        ring_sd = np.array([
+            [-half_b, -OUT_MM], [-half_b, strap_t], [half_b, strap_t], [half_b, -OUT_MM],
+            [s_out, -OUT_MM], [s_out, d_bot - c45], [s_out - c45, d_bot],
+            [-s_out + c45, d_bot], [-s_out, d_bot - c45], [-s_out, -OUT_MM],
+        ], float)
+        to_part_u = lambda pts: p + pts[..., :1] * v_dir + pts[..., 1:2] * axis + pts[..., 2:3] * u_dir
+        caps = _ear_clip(ring_sd)
+        if caps is None:
+            raise ValueError("Could not build the zip-tie anchor bridge shape there")
+        tri = to_part_u(_ring_prism(ring_sd, caps, -slot_w / 2.0, slot_w / 2.0))
+        pieces = [tri if Mesh(tri).volume() > 0 else tri[:, ::-1]]
+        shapes = [_polygon_prism(Polygon(ring_sd), to_part_u, -slot_w / 2.0, slot_w / 2.0, add=False)]
+
+        f_sec = {"center": p, "axis": axis, "radius": 0.0}
+        poly = _face_section(mesh, f_sec, strap_t / 2.0)
+        if poly is not None:
+            from .features import _frame as _feat_frame
+
+            _, u_s, v_s, _ = _feat_frame(f_sec)
+            corners = [p + u_dir * sx * (slot_w / 2.0) + v_dir * sy * s_out for sx in (-1.0, 1.0) for sy in (-1.0, 1.0)]
+            min_d = min(float(poly.boundary.distance(Point(float((q - p) @ u_s), float((q - p) @ v_s))))
+                        if poly.contains(Point(float((q - p) @ u_s), float((q - p) @ v_s))) else -1.0
+                        for q in corners)
+            if min_d < 0.05:
+                warnings.append("The anchor bridge breaks out of the edge here: move it further inward")
+            elif min_d < 2.0 * line_width - 1e-6:
+                warnings.append(f"Only {min_d:.1f} mm of plastic left beside the anchor slots: at least "
+                                f"{2.0 * line_width:.1f} mm holds better")
+        if slot_w > max_bridge_mm:
+            warnings.append(f"The tunnel is {slot_w:.1f} mm wide, wider than a clean bridge ({max_bridge_mm:g} mm)")
+        title = f"Zip-tie anchor bridge ({nom_w:g} mm tie, {bridge_len:g} mm strap)"
+        desc = (f"Cuts two {slot_w:g} × {entry_len:g} mm entry slots joined by a {slot_h:g} mm tunnel (with 45° bend "
+                f"ramps) under a flush {bridge_len:g} × {strap_t:g} mm strap for a {nom_w:g} mm zip tie.")
+        extra = {"kind": kind, "tie_width_mm": nom_w, "slot_width_mm": slot_w, "slot_height_mm": slot_h,
+                 "bridge_length_mm": bridge_len, "strap_thickness_mm": strap_t, "depth_mm": round(float(d_bot), 2)}
+
+    edit = _edit(edit_id, "hand_ziptie", title, desc, pieces, op="cut", param=None,
+                 intent=_intent("hole", extra, shapes))
+    edit["warnings"] = warnings
+    edit.update(extra)
+    return edit

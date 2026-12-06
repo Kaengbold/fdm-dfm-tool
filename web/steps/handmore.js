@@ -418,4 +418,35 @@ const keyholePlace = createPlacement(keyholeTool);
 keyholeTool.fresh = () => ({ point: null });
 keyholeTool.onPick = (hit, store, services) => keyholePlace.pick(hit, store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool };
+// ---------- Zip-tie slot & anchor bridge (T-706) ----------
+
+const ziptieState = { kind: "through", size: "standard", bridge: 5, angle: 0, point: null, edit: null, error: null, busy: false };
+export const ziptieTool = makeTool("ziptie", ziptieState,
+  (s, services) => call(services, "hand_ziptie", { point: ziptieState.point, up: TOOLS_UP, kind: ziptieState.kind,
+    size: ziptieState.size, bridge: ziptieState.bridge, angle: ziptieState.angle, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    body.append(h("p", { class: "ui-hint" }, t("hand.ziptie.how")),
+      SegmentedControl({ label: t("hand.ziptie.kind"), size: "small", value: st.kind,
+        options: ["through", "bridge"].map((v) => ({ value: v, label: t(`hand.ziptie.${v}`) })),
+        onChange: (v) => set({ kind: v }) }),
+      h("p", { class: "ui-hint" }, t(`hand.ziptie.${st.kind}.line`)),
+      SegmentedControl({ label: t("hand.ziptie.size"), size: "small", value: st.size,
+        options: ["small", "standard", "heavy"].map((v) => ({ value: v, label: t(`hand.ziptie.size.${v}`) })),
+        onChange: (v) => set({ size: v }) }));
+    if (st.kind === "bridge") {
+      body.append(NumberField({ label: t("hand.ziptie.bridgeLen"), value: st.bridge, min: 3, max: 15, units: [{ value: "mm", label: "mm" }],
+        onChange: (v) => { if (v != null && v !== st.bridge) set({ bridge: v }); } }));
+    }
+    body.append(SegmentedControl({ label: t("hand.ziptie.angle"), size: "small", value: String(st.angle),
+      options: ["0", "90"].map((v) => ({ value: v, label: `${v}°` })),
+      onChange: (v) => set({ angle: Number(v) }) }));
+    ziptiePlace.render({ body, store, services });
+    status(tool, body, store, services, st.point ? null : t("hand.ziptie.pick"));
+  });
+const ziptiePlace = createPlacement(ziptieTool);
+ziptieTool.fresh = () => ({ point: null });
+ziptieTool.onPick = (hit, store, services) => ziptiePlace.pick(hit, store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool };
