@@ -2338,6 +2338,24 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"vent hex + 45° louvres −{removed_v:.0f} mm³, exact in the STEP")
+        # T-709: Thicken a thin wall on enclosure.step's 2 mm back wall (y = +30 -> 3.0 mm, this side only),
+        # exact in the STEP.
+        page.locator("[data-tool=thicken]").click()
+        page.wait_for_selector("[data-role=hand-thicken]")
+        page.get_by_role("radio", name="This side only").click()
+        page.locator("[data-role=hand-thicken] input").fill("3")
+        page.locator("[data-role=hand-thicken] input").dispatch_event("change")
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [0, 30, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_tw = page.locator("[data-role=hand-preview] b").inner_text()
+        assert "Thicken" in title_tw and "3.00 mm" in title_tw, title_tw
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        added_tw = _tools_apply(page)
+        assert 2800 < added_tw < 3400, added_tw  # ≈ 1 mm × 80 mm × 38 mm = 3040 mm³ on y = +30 wall
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"{title_tw} +{added_tw:.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

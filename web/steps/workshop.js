@@ -34,6 +34,7 @@ export const TOOL_CARDS = [
   { id: "edge", group: "strong", hand: "edge" },
   { id: "gaps", group: "strong", hand: "gaps", inside: true },
   { id: "gussets", group: "strong", hand: "gussets" },
+  { id: "thicken", group: "strong", hand: "thicken" },
   { id: "hollow", group: "strong", hand: "hollow", inside: true },
   { id: "ledge", group: "print", hand: "ledge" },
   { id: "roof", group: "print", hand: "roof", inside: true },

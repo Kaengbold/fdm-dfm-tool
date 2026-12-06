@@ -403,6 +403,105 @@ def thicken_walls(mesh: Mesh, profile: Profile, lines: float, max_layers: int = 
     return out
 
 
+def thicken_wall_at(mesh: Mesh, point_pr: np.ndarray, normal_pr: np.ndarray, profile: Profile, target_mm: float,
+                    side: str = "both", wall_mm: float | None = None, max_layers: int = 160) -> dict | None:
+    """Hand-placed local version of ``thicken_walls`` (T-709): finds the thin vertical wall containing ``point_pr``
+    (print frame) using the same opening/tracker detection as ``thicken_walls``, grows only that wall to
+    ``target_mm`` (on ``"both"`` sides or ``"this"`` clicked face only along ``normal_pr``), keeps
+    ``gaps.fuse_below_mm + lw / 2`` clear of other nearby walls so gaps never fuse shut, and extrudes exact
+    prisms via ``_slabs``. Returns None when no thin upright wall sits at ``point_pr``."""
+    T = load_data("thresholds")
+    lw, lh = profile.line_width, profile.layer_height
+    fuse = T["gaps"]["fuse_below_mm"]
+    layers = slice_mesh(mesh, lh, max_layers)
+    n2 = np.asarray(normal_pr[:2], float)
+    n2_len = float(np.linalg.norm(n2))
+    n2 = n2 / n2_len if n2_len > 0.1 else None
+    t2 = np.array([-n2[1], n2[0]]) if n2 is not None else None
+    p2 = np.asarray(point_pr[:2], float)
+    big = float(np.linalg.norm(mesh.bounds()[1] - mesh.bounds()[0])) * 2.0 + 10.0
+
+    tracker = Tracker(link=2 * lw)
+    pieces: dict[int, list] = {}
+    for idx, layer in enumerate(layers):
+        g = layer.geom
+        if g.is_empty:
+            continue
+        opened = _opening(g, target_mm / 2.0)
+        if opened.covers(g):
+            continue
+        thin = _safe_diff(g, opened)
+        for piece in parts(thin, max(lw * 1.5, 0.5)):
+            w = _strip_width(piece)
+            if w >= target_mm * 0.98:
+                continue
+            if side == "this" and n2 is not None and t2 is not None:
+                # Isolate the clicked wall strip before tracking so cutouts on other walls don't split its height.
+                band_d = (float(wall_mm) + 0.05) if wall_mm is not None else (w + 0.15)
+                band = Polygon([
+                    p2 - t2 * big + n2 * 0.25, p2 + t2 * big + n2 * 0.25,
+                    p2 + t2 * big - n2 * band_d, p2 - t2 * big - n2 * band_d,
+                ])
+                local = _safe_overlay(shapely.intersection, piece, band)
+                for lp in parts(local, 0.1):
+                    w_lp = float(wall_mm) if wall_mm is not None else _strip_width(lp)
+                    if w_lp >= target_mm * 0.98:
+                        continue
+                    region = tracker.add("thin", lp, layer, min_width=w_lp)
+                    pieces.setdefault(id(region), []).append((idx, lp, piece, w_lp))
+            else:
+                region = tracker.add("thin", piece, layer, min_width=w)
+                pieces.setdefault(id(region), []).append((idx, piece, piece, w))
+
+    pt2 = Point(float(point_pr[0]), float(point_pr[1]))
+    pz = float(point_pr[2])
+    reach = max(1.5, target_mm)
+    best = None
+    best_d = reach
+    for region in tracker.of("thin"):
+        if region.z1 - region.z0 < lh * 0.5:
+            continue
+        if pz < region.z0 - lh - 0.5 or pz > region.z1 + lh + 0.5:
+            continue
+        reg_items = pieces[id(region)]
+        near_i = min(reg_items, key=lambda item: abs(layers[item[0]].z - pz))
+        d = float(near_i[1].distance(pt2))
+        if d < best_d:
+            best, best_d = region, d
+    if best is None:
+        return None
+
+    stack = []
+    clipped = False
+    for i, local_piece, full_piece, w in pieces[id(best)]:
+        g = layers[i].geom
+        other = _safe_diff(g, full_piece.buffer(0.05, quad_segs=QUAD))
+        if side == "this" and n2 is not None:
+            delta = max(target_mm - w, 0.0) + 0.02
+            steps = max(2, int(np.ceil(delta / max(w * 0.5, 0.2))) + 1)
+            shifted = [shapely.transform(local_piece, lambda xy, d=s: xy + n2 * d) for s in np.linspace(0.0, delta, steps)]
+            grown = shapely.union_all(shifted)
+        else:
+            grown = local_piece.buffer((target_mm - w) / 2.0 + 0.02, quad_segs=QUAD, join_style="mitre", mitre_limit=2.0)
+        if not other.is_empty:
+            before_a = grown.area
+            grown = _safe_diff(grown, other.buffer(fuse + lw / 2.0, quad_segs=QUAD))
+            if grown.area < before_a - 0.2:
+                clipped = True
+        if not grown.is_empty:
+            stack.append((i, grown))
+
+    if not stack:
+        return None
+    height = float(mesh.triangles[..., 2].max())
+    verts = np.unique(mesh.triangles.reshape(-1, 3), axis=0)
+    slabs, prisms = _slabs(stack, layers, best, verts, height)
+    if not slabs:
+        return None
+    return {"z0": best.z0, "z1": best.z1, "width": best.metrics["min_width"], "target": target_mm,
+            "pieces": slabs, "prisms": prisms, "bbox": best.bounds, "clipped": clipped}
+
+
 def _slabs(stack, layers, region, verts, height) -> tuple[list[np.ndarray], list[tuple]]:
     """Prisms for consecutive layers with the same grown outline. The first and last reach to the
     wall's real bottom and top (mesh vertices in its footprint), or one layer past it into the part.

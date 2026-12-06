@@ -2995,3 +2995,115 @@ def vent_edit(mesh: Mesh, point, up, style: str = "hex", width: float = 24.0, he
     edit["warnings"] = warnings
     edit.update(extra)
     return edit
+
+
+# ---------------------------------------------------------------- T-709 local thin-wall thickener
+
+THICKEN_SIDES = ("both", "this")
+THICKEN_LINES_RANGE = (2.0, 6.0)  # printed lines; auto thicken_walls (features.PARAMS["wall_lines"]) is 2–4
+THICKEN_MM_RANGE = (0.8, 10.0)  # mm, optional explicit target wall thickness
+
+
+def thicken_wall_edit(mesh: Mesh, point, up, lines: float = 3.0, thickness: float | None = None,
+                      side: str = "both", profile=None, edit_id: str = "hand-thicken") -> dict:
+    """Thicken the thin wall clicked at ``point`` (part coordinates, T-709): the hand-placed local version of
+    ``additions.thicken_walls``. Grows the clicked wall to ``thickness`` mm (or ``lines`` printed lines when
+    ``thickness`` is None) on ``"both"`` sides or ``"this"`` clicked face only, staying clear of nearby walls so
+    no gap fuses shut. Handles both upright walls (reusing ``additions.thicken_wall_at`` / ``_slabs``) and thin
+    horizontal plates/floors (via ``face_frame``). Exact prisms for STEP."""
+    from .additions import extrude, thicken_wall_at
+    from .faceframe import face_frame as build_frame
+    from .features import _edit, _intent, _polygon_prism
+    from .profile import Profile
+
+    if side not in THICKEN_SIDES:
+        raise ValueError(f"side must be one of {THICKEN_SIDES}")
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+    if thickness is not None:
+        target_mm = round(float(np.clip(thickness, *THICKEN_MM_RANGE)), 2)
+        n_lines = round(target_mm / lw, 1)
+    else:
+        n_lines = float(np.clip(lines, *THICKEN_LINES_RANGE))
+        target_mm = round(n_lines * lw, 2)
+
+    p, n = clicked_face(mesh, point, "thin wall")
+    t = thickness_at(mesh, p, -n)
+    if t < 0.1:
+        raise ValueError("Could not measure a wall thickness there: click a flat wall face")
+    if t >= target_mm - 0.05:
+        raise ValueError(f"This wall is already {t:.2f} mm thick (at least {target_mm:.2f} mm): "
+                         "pick a thicker target or click a thinner wall")
+
+    up_v = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up_v)
+    p_pr = fr.to_print(p)
+    n_pr = n @ fr.r.T
+    warnings: list[str] = []
+
+    if abs(n_pr[2]) <= 0.7:
+        w = thicken_wall_at(fr.mesh, p_pr, n_pr, prof, target_mm, side=side, wall_mm=t)
+        if w is None:
+            raise ValueError(f"No wall thinner than {target_mm:.2f} mm found at that spot: "
+                             "try a thicker target or click the side of the thin wall")
+        pieces = [fr.to_part(piece) for piece in w["pieces"]]
+        shapes = [_polygon_prism(poly, fr.to_part, z0, z1, add=True) for poly, z0, z1 in w["prisms"]]
+        from_mm = round(float(w["width"]), 2)
+        if w.get("clipped"):
+            warnings.append("Growth was trimmed near a neighbouring wall so the gap between them won't fuse shut")
+        if w["z0"] > 0.2:
+            warnings.append("This thickened wall starts above the bed: check that any stepped underside prints cleanly")
+    else:
+        # Thin horizontal floor / lid / plate: thicken along the clicked face normal using its exact 2D outline.
+        ff = build_frame(mesh, p, up_v)
+        origin = np.asarray(ff["origin"], float)
+        u_f = np.asarray(ff["u"], float)
+        v_f = np.asarray(ff["v"], float)
+        n_f = np.asarray(ff["normal"], float)
+        face_poly = Polygon(ff["outline"], ff["holes"])
+        if face_poly.is_empty or face_poly.area < 0.5:
+            raise ValueError("Click on a flat face of the thin wall to thicken it")
+        delta = target_mm - t
+        to_part_f = lambda pts: origin + pts[..., :1] * u_f + pts[..., 1:2] * v_f + pts[..., 2:3] * n_f
+        pieces, shapes = [], []
+        back_z = float(fr.to_print(p - n_f * t)[2])
+        if side == "both" and not (n_pr[2] > 0.7 and back_z < 0.15) and not (n_pr[2] < -0.7 and p_pr[2] < 0.15):
+            half_d = delta / 2.0
+            for d0, d1 in ((-OUT_MM, half_d), (-t - half_d, -t + OUT_MM)):
+                tri = extrude(face_poly, d0, d1)
+                if tri is None:
+                    continue
+                placed = to_part_f(tri)
+                pieces.append(placed if Mesh(placed).volume() > 0 else placed[:, ::-1])
+                shapes.append(_polygon_prism(face_poly, to_part_f, d0, d1, add=True))
+        else:
+            if side == "both" and ((n_pr[2] > 0.7 and back_z < 0.15) or (n_pr[2] < -0.7 and p_pr[2] < 0.15)):
+                warnings.append("The opposite side sits on the bed, so all added thickness went onto the top face")
+                d0, d1 = (-OUT_MM, delta) if n_pr[2] > 0.7 else (-t - delta, -t + OUT_MM)
+            else:
+                if n_pr[2] < -0.7 and p_pr[2] < 0.15:
+                    warnings.append("This face sits on the bed: growing outward extends below the original base")
+                d0, d1 = -OUT_MM, delta
+            tri = extrude(face_poly, d0, d1)
+            if tri is None:
+                raise ValueError("Could not build the thickened plate shape on this face")
+            placed = to_part_f(tri)
+            pieces.append(placed if Mesh(placed).volume() > 0 else placed[:, ::-1])
+            shapes.append(_polygon_prism(face_poly, to_part_f, d0, d1, add=True))
+        from_mm = round(float(t), 2)
+
+    if not pieces:
+        raise ValueError("Could not build the thickened wall there")
+    if side == "both":
+        warnings.append("Grows on both sides of the wall: check that nothing needs to fit tightly beside it")
+    title = f"Thicken {from_mm:.2f} mm wall to {target_mm:.2f} mm"
+    side_word = "both sides" if side == "both" else "this side only"
+    lines_note = f" (~{n_lines:g} lines)" if thickness is None else ""
+    desc = (f"Grows this {from_mm:.2f} mm wall to {target_mm:.2f} mm{lines_note} on {side_word}, "
+            "staying clear of nearby walls so gaps don't fuse shut.")
+    extra = {"from_mm": from_mm, "to_mm": target_mm, "lines": round(float(n_lines), 2), "side": side}
+    edit = _edit(edit_id, "hand_thicken_wall", title, desc, pieces, op="add", param=None,
+                 intent=_intent("slab", extra, shapes))
+    edit["warnings"] = warnings
+    edit.update(extra)
+    return edit
