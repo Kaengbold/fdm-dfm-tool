@@ -1366,6 +1366,25 @@ def add_ziptie_slot(point: list[float], output_path: str, up: list[float], kind:
 
 
 @server.tool()
+def add_press_fit(point: list[float], output_path: str, up: list[float], kind: str = "hole", diameter: float = 6.0,
+                  length: float = 8.0, ribs: int | None = None, printer: str = "bambu_p1s", material: str = "pla",
+                  nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Press-fit pin & crush-rib hole: cuts a crush-ribbed hole (``kind="hole"``, oversized
+    relief bore with 3/4/6 inward crush ribs + mouth chamfer) or adds a chamfered press-fit pin (``kind="pin"``,
+    optionally with ``ribs`` = 3, 4, or 6 crush ribs) at the flat face ``point`` (part coordinates) for nominal
+    mating diameter ``diameter`` mm and depth/length ``length`` mm. Sizes follow the printer/material tolerance
+    rules. ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_press_fit(point, up, kind, diameter, length, ribs, _profile(printer, material, nozzle))
+    out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+           "tip_diameter_mm": edit["tip_diameter_mm"], "ribs": edit["ribs"],
+           **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    for k in ("bore_diameter_mm", "core_diameter_mm", "depth_mm", "length_mm"):
+        if k in edit:
+            out[k] = edit[k]
+    return out
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1469,6 +1488,7 @@ API_TOOLS = {
     "hand_foot_recess": "add_foot_recess",
     "hand_keyhole": "add_keyhole_slot",
     "hand_ziptie": "add_ziptie_slot",
+    "hand_press_fit": "add_press_fit",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }

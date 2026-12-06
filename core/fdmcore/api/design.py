@@ -415,6 +415,24 @@ def hand_ziptie(point, up, kind: str = "through", size: str = "standard", bridge
     return _hand(edit)
 
 
+def hand_press_fit(point, up, kind: str = "hole", diameter: float = 6.0, length: float = 8.0,
+                   ribs: int | None = None, profile: dict | None = None) -> dict:
+    """The Tools mode's Press-fit pin & crush-rib hole (T-707): places either a crush-ribbed hole
+    (``kind="hole"``) or a chamfered press-fit pin (``kind="pin"``, with optional crush ribs) at ``point``
+    (part coordinates, on a flat face) for nominal mating diameter ``diameter`` mm and depth/length ``length`` mm.
+    Sizes are driven by ``features.fit_size_messages`` and ``thresholds.yaml["fits"]``. Exact shapes for STEP."""
+    from ..handshapes import press_fit_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    r_cnt = None if ribs in (None, "") else int(ribs)
+    edit = press_fit_edit(s.mesh, point, up, kind, float(diameter), float(length), r_cnt, p,
+                          edit_id=_hand_id("press-fit", [round(v, 2) for v in point], kind,
+                                           round(float(diameter), 2), round(float(length), 2), r_cnt))
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while
