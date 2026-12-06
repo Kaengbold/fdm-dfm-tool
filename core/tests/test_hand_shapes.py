@@ -608,3 +608,74 @@ def test_living_hinge_on_sample_and_refusals():
     _boxes(((-30, -15, 0), (30, 15, 0.4)))
     with pytest.raises(ValueError, match="2 layers"):
         api.hand_hinge([0, 0, 0.4], UP, profile={"material": "petg"})
+
+
+# ---------------------------------------------------------------- T-700 side nut slot
+
+
+def test_nut_slot_geometry_volume_custom_depth_and_intent():
+    """M3 side nut slot on a 40 × 20 × 10 mm block: through-bolt hole + hex-backed slot exiting nearest side
+    (y = ±10, reach = 10 mm), exact cylinder + prism for STEP, and custom depth."""
+    from shapely.geometry import Point
+    from fdmcore.slicer import section
+
+    part = _boxes(((-20, -10, 0), (20, 10, 10)))
+    # M3: bolt Ø3.4 mm, nut_af 5.5 + 0.3 = 5.8 mm, nut_thickness 2.4 + 0.3 = 2.7 mm; centred depth = (10 - 2.7)/2 = 3.65 mm.
+    edit = api.hand_nut_slot([0, 0, 10], UP, size="M3")
+    assert edit["title"] == "M3 side nut slot" and edit["op"] == "cut"
+    assert edit["slot_width_mm"] == pytest.approx(5.8) and edit["slot_height_mm"] == pytest.approx(2.7)
+    assert edit["depth_mm"] == pytest.approx(3.65) and edit["reach_mm"] == pytest.approx(10.0)
+    assert [s["kind"] for s in edit["intent"]["shapes"]] == ["ring", "prism"]
+    assert all(not s["add"] for s in edit["intent"]["shapes"])
+    assert any("bridge" in w.lower() for w in edit["warnings"])  # upright bolt above flat slot ceiling
+
+    out = _applied(part, edit)
+    r, w, slot_h = 1.7, 2.9, 2.7
+    r_hex = 5.8 / np.sqrt(3.0)
+    # Slot area = rectangle from -r_hex/2 to +10 (width 5.8) + back triangle (base 5.8, height r_hex/2).
+    slot_area = (10.0 + r_hex / 2.0) * 5.8 + 0.5 * 5.8 * (r_hex / 2.0)
+    want_vol = np.pi * r ** 2 * (10.0 - slot_h) + slot_area * slot_h
+    assert part.volume() - out.volume() == pytest.approx(want_vol, rel=0.015)
+
+    # Top and bottom faces have only the bolt hole, solid plastic outside r; mid-slot opens to y = ±10 with hex back.
+    top_s = section(out.triangles, 8.5)
+    assert not top_s.covers(Point(0, 0))
+    assert top_s.covers(Point(2.5, 0)) and top_s.covers(Point(0, 5.0))
+    bot_s = section(out.triangles, 1.5)
+    assert not bot_s.covers(Point(0, 0)) and bot_s.covers(Point(0, 5.0))
+    mid_s = section(out.triangles, 5.0)
+    sign = 1.0 if not mid_s.covers(Point(0, 9.9)) else -1.0
+    assert not mid_s.covers(Point(0, sign * 9.9))  # open mouth at side edge
+    assert not mid_s.covers(Point(0, -sign * (r_hex - 0.1)))  # back apex of hex seat is cut
+    assert mid_s.covers(Point(0, -sign * (r_hex + 0.2)))  # solid behind hex back apex
+    assert mid_s.covers(Point(w + 0.2, sign * 5.0)) and mid_s.covers(Point(-(w + 0.2), sign * 5.0))
+
+    # Custom depth puts the slot closer to the clicked face.
+    shallow = api.hand_nut_slot([0, 0, 10], UP, size="M3", depth=1.5)
+    assert shallow["depth_mm"] == pytest.approx(1.5)
+    out_sh = _applied(part, shallow)
+    assert not section(out_sh.triangles, 10.0 - 2.5).covers(Point(0, sign * 9.9)) or not section(out_sh.triangles, 10.0 - 2.5).covers(Point(0, -sign * 9.9))
+    assert section(out_sh.triangles, 2.0).covers(Point(0, 5.0))
+
+
+def test_nut_slot_on_sample_and_refusals():
+    """Fits on the L-bracket's 5 mm base for M3; refuses thin walls, edge clicks, bad depths and unknown sizes."""
+    part = _load("l_bracket")
+    edit = api.hand_nut_slot([20, 6, 5], UP, size="M3")
+    assert edit["op"] == "cut"
+    assert _applied(part, edit).volume() < part.volume() - 100
+
+    # 3.5 mm plate is too thin for an M3 slot (needs 2.7 + 1.6 = 4.3 mm), fine for M2 (needs 1.9 + 1.6 = 3.5 mm).
+    _boxes(((-20, -10, 0), (20, 10, 3.6)))
+    assert api.hand_nut_slot([0, 0, 3.6], UP, size="M2")["op"] == "cut"
+    with pytest.raises(ValueError, match="only 3.6 mm thick"):
+        api.hand_nut_slot([0, 0, 3.6], UP, size="M3")
+
+    # Too close to the side edge so the nut would poke out; out-of-range depth; unknown size.
+    _boxes(((-20, -10, 0), (20, 10, 10)))
+    with pytest.raises(ValueError, match="Too close to the side edge"):
+        api.hand_nut_slot([0, 8.5, 10], UP, size="M3")
+    with pytest.raises(ValueError, match="too little plastic"):
+        api.hand_nut_slot([0, 0, 10], UP, size="M3", depth=0.3)
+    with pytest.raises(ValueError, match="size must be"):
+        api.hand_nut_slot([0, 0, 10], UP, size="M9")

@@ -2182,6 +2182,27 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"hollow STEP block −{removed_hollow:.0f} mm³ (2 mm walls, STL explained), exact in the STEP")
+        # Side nut slot (T-700): M3 captive hex nut slot on a fresh solid_block.step (40 × 30 × 20 mm), exact in the STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "solid_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'solid_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=nutslot]").click()
+        page.wait_for_selector("[data-role=hand-nutslot]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [12, 8, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_ns = page.locator("[data-role=hand-preview] b").inner_text()
+        assert title_ns == "M3 side nut slot", title_ns
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        removed_ns = -_tools_apply(page)
+        assert 260 < removed_ns < 340, removed_ns  # bolt hole + 5.8 × 2.7 mm hex slot to y = 15 (reach 7 mm)
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"{title_ns} −{removed_ns:.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

@@ -1272,6 +1272,20 @@ def add_living_hinge(point: list[float], output_path: str, up: list[float], gap:
 
 
 @server.tool()
+def add_nut_slot(point: list[float], output_path: str, up: list[float], size: str = "M3", depth: float | None = None,
+                 printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Side nut slot: cuts a bolt clearance through-hole at ``point`` (part coordinates, on a
+    flat face) and a captive hex nut slot entering from the nearest side edge partway down the bolt axis (``depth``
+    mm from the clicked face, or centred in the wall when None), for ``size`` M2, M2.5, M3, M4, M5 or M6.
+    ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_nut_slot(point, up, size, depth, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "slot_width_mm": edit["slot_width_mm"], "slot_height_mm": edit["slot_height_mm"],
+            "depth_mm": edit["depth_mm"], "reach_mm": edit["reach_mm"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1369,6 +1383,7 @@ API_TOOLS = {
     "hand_magnet": "add_magnet_pocket",
     "hand_clip": "add_snap_clip",
     "hand_hinge": "add_living_hinge",
+    "hand_nut_slot": "add_nut_slot",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }

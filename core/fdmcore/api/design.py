@@ -310,6 +310,22 @@ def hand_hinge(point, up, gap: float = 1.5, direction: str = "auto", profile: di
     return _hand(edit)
 
 
+def hand_nut_slot(point, up, size: str = "M3", depth: float | None = None, profile: dict | None = None) -> dict:
+    """The Tools mode's Side nut slot (T-700): cuts a bolt clearance through-hole at ``point`` (part coordinates, on
+    a flat face) and a captive hex nut slot entering from the nearest side wall partway down the bolt axis
+    (``depth`` mm from the clicked face, or centred in the wall when None). One design edit (cut) with exact
+    cylinder + prism for STEP."""
+    from ..handshapes import nut_slot_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    d = None if depth in (None, "") else float(depth)
+    edit = nut_slot_edit(s.mesh, point, up, str(size), d, p.line_width, float(p.material["max_bridge_mm"]),
+                         edit_id=_hand_id("nut-slot", [round(v, 2) for v in point], str(size), d))
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

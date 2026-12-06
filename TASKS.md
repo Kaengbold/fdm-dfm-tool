@@ -1743,7 +1743,8 @@ The Start screen's "Fix your broken prints" card is still "Coming soon" (`web/st
 
 From `research/tools_round3.md` §C, best value for effort first. Effort S / M / L. Breakaway support fins are T-688 above. Not started until the owner picks.
 
-- [ ] **T-700 P2** [TM3] Tools: nut slot from the side (a captive nut slid in from an edge; reuses the magnet slot's exit). S · owner: —
+- [x] **T-700 P2** [TM3] Tools: nut slot from the side (a captive nut slid in from an edge; reuses the magnet slot's exit). S · owner: Gemini Neon for Claude (`task/T-700-side-nut-slot`)
+  - Outcome: added `nut_slot_edit` (reusing `_slot_exit` and `thresholds.yaml["fasteners"]` + `nut_slot_extra_mm`), `api.hand_nut_slot`, MCP `add_nut_slot`, and the `nutslot` Tools card (with edge-distance placement and See-through), exact cylinder + prism in STEP, pytest and e2e check.
 - [ ] **T-701 P2** [TM3] Tools: elephant-foot chamfer on all bottom edges in one click (the engine's `_foot_chamfer` exists). S · owner: —
 - [ ] **T-702 P2** [TM3] Tools: bridge steps for nut pockets and slots that face down (today the hole tool points to Counterbore bridge, which refuses hex pockets). S · owner: —
 - [ ] **T-703 P2** [TM3] Tools: mounting boss or PCB standoff with a screw or insert hole, ribs and a rounded foot. S · owner: —
