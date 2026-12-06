@@ -59,7 +59,10 @@ export async function loadPart({ name, bytes, store, go, services, rerender }) {
     let bodyChanged = false, scaled = false;
     if (!stepBodies && info.bodies.length > 1) {
       const index = await new Promise((resolve) => set({ mode: "bodies", bodies: info.bodies.map((b) => ({ name: b.name, volume: b.volume_mm3 })), pick: resolve }));
-      if (index) { info = await engine.call("select_body", { index }); bodyChanged = true; }
+      if (index) info = await engine.call("select_body", { index });
+      // Keep only the chosen body: later reloads keep shells together (a print-in-place hinge, T-710), so the
+      // stored file must not be the whole plate.
+      bodyChanged = true;
     }
     if (info.unit_hint) {
       const factor = await new Promise((resolve) => set({ mode: "unit", hint: info.unit_hint, pick: resolve }));
