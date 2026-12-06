@@ -679,3 +679,39 @@ def test_nut_slot_on_sample_and_refusals():
         api.hand_nut_slot([0, 0, 10], UP, size="M3", depth=0.3)
     with pytest.raises(ValueError, match="size must be"):
         api.hand_nut_slot([0, 0, 10], UP, size="M9")
+
+
+# ---------------------------------------------------------------- T-701 elephant-foot chamfer
+
+
+def test_foot_chamfer_volume_holes_toggle_and_exact_intent():
+    """One-click 45° bottom chamfer on a 40 × 30 × 20 mm block and on L-bracket (with and without bottom holes):
+    exact chamfer intent over the bottom edges, plausible removed volume, and size clamping/warnings."""
+    from fdmcore.slicer import section
+
+    part = _boxes(((-20, -15, 0), (20, 15, 20)))
+    edit = api.hand_foot_chamfer(UP, size=0.5, holes=True)
+    assert edit["op"] == "cut" and edit["title"] == "0.5 mm elephant-foot chamfer (all bottom edges)"
+    assert edit["warnings"] == []
+    assert edit["intent"]["op"] == "chamfer" and edit["edge_count"] == 4
+    assert all(e["op"] == "chamfer" and e["size"] == pytest.approx(0.5) for e in edit["intent"]["refs"]["edges"])
+    out = _applied(part, edit)
+    # 140 mm perimeter × (0.5² / 2) = 17.5 mm³ (minus 4 corner tetrahedra ≈ 0.17 mm³).
+    assert part.volume() - out.volume() == pytest.approx(17.33, rel=0.05)
+    # Footprint at z = 0.05 is shrunk by ~0.45 mm on each side; at z = 1.0 it stays 40 × 30 = 1200 mm².
+    assert section(out.triangles, 0.05).area == pytest.approx(39.1 * 29.1, rel=0.02)
+    assert section(out.triangles, 1.0).area == pytest.approx(1200.0, rel=0.005)
+
+    # Large chamfer warns about narrowing bed contact.
+    big = api.hand_foot_chamfer(UP, size=1.2)
+    assert any("bed contact" in w for w in big["warnings"])
+
+    # L-bracket has one Ø6 mm through-hole on the bottom face: holes=True chamfers outer + hole, holes=False outer only.
+    bracket = _load("l_bracket")
+    all_e = api.hand_foot_chamfer(UP, size=0.5, holes=True)
+    outer_e = api.hand_foot_chamfer(UP, size=0.5, holes=False)
+    assert all_e["edge_count"] > outer_e["edge_count"]
+    vol_all = bracket.volume() - _applied(bracket, all_e).volume()
+    vol_outer = bracket.volume() - _applied(bracket, outer_e).volume()
+    # One Ø6 mm bottom hole: extra perimeter π × 6 ≈ 18.85 mm × 0.125 ≈ 2.4 mm³.
+    assert vol_all - vol_outer == pytest.approx(2.4, rel=0.1)

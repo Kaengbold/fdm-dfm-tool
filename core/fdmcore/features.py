@@ -1401,7 +1401,8 @@ def _match_corner(p: np.ndarray, classified: list[tuple[np.ndarray, dict[str, np
 
 
 def _foot_chamfer(oriented: Mesh, to_part, profile, size: float,
-                  protect: dict | None = None, skipped: list[str] | None = None) -> list[dict]:
+                  protect: dict | None = None, skipped: list[str] | None = None,
+                  include_holes: bool = True) -> list[dict]:
     """A small 45° chamfer along every bottom edge (outline and holes): the first layers are squashed
     and bulge out (elephant foot); the chamfer takes that material away, so edges stay straight and
     holes at the bed keep their size. Working outlines (teeth/splines/knurls, threads, sized fits,
@@ -1431,7 +1432,8 @@ def _foot_chamfer(oriented: Mesh, to_part, profile, size: float,
     pieces, points = [], 0
     for poly in parts(first):
         poly = orient_poly(poly.simplify(0.05), 1.0)  # exterior CCW, holes CW: material on the left
-        for ring in [poly.exterior, *poly.interiors]:
+        rings = [poly.exterior, *poly.interiors] if include_holes else [poly.exterior]
+        for ring in rings:
             c = np.asarray(ring.coords)[:-1, :2]
             c = c[np.linalg.norm(c - np.roll(c, 1, axis=0), axis=1) > 1e-3]
             if len(c) < 3:

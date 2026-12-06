@@ -38,6 +38,7 @@ export const TOOL_CARDS = [
   { id: "ledge", group: "print", hand: "ledge" },
   { id: "roof", group: "print", hand: "roof", inside: true },
   { id: "ears", group: "print", hand: "ears" },
+  { id: "footchamfer", group: "print", hand: "footchamfer" },
   { id: "bridge", group: "print", hand: "bridge", inside: true },
   { id: "tolerances", group: "fit", open: (go) => go("tolerances") },
   { id: "hole", group: "fit", hand: "hole", inside: true },
@@ -275,13 +276,14 @@ function syncCutAnchor(services) {
   services.stage.setCutAnchor(center, normal);
 }
 
-function openHand(id, services) {
+function openHand(id, store, services) {
   if (active) TOOLS[active].reset(services);
   active = id;
   lastPick = null;
   cutAnchorKey = null;
   setStageView(services, isInsideTool(id) ? "xray" : "solid");
-  services.rerender();
+  if (TOOLS[id].onOpen) TOOLS[id].onOpen(store, services);
+  else services.rerender();
 }
 
 /** Back to the tool list: what Back and "All tools" do while a tool is open (T-680); restores Solid view (T-681). */
@@ -342,8 +344,8 @@ function viewBar(services) {
   return wrap;
 }
 
-function toolCards(go, services) {
-  const card = (c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id }, onclick: () => (c.hand ? openHand(c.hand, services) : c.open(go)) },
+function toolCards(go, store, services) {
+  const card = (c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id }, onclick: () => (c.hand ? openHand(c.hand, store, services) : c.open(go)) },
     h("b", {}, t(`workshop.tool.${c.id}`)), h("span", {}, t(`workshop.tool.${c.id}.line`)));
   return h("div", { class: "shop-groups", dataset: { role: "shop-tools" } }, GROUPS.map((g) => h("div", { class: "shop-group" },
     h("h4", {}, t(`workshop.group.${g}`)), h("div", { class: "shop-tools" }, TOOL_CARDS.filter((c) => c.group === g).map(card)))));
@@ -498,7 +500,7 @@ registerStep("workshop", {
     workLine();
     const batch = batchBox(store, services);
     if (batch) body.append(batch);
-    body.append(h("section", { class: "shop-sec" }, h("h3", {}, t("workshop.tools")), toolCards(go, services)));
+    body.append(h("section", { class: "shop-sec" }, h("h3", {}, t("workshop.tools")), toolCards(go, store, services)));
     if (res?.key === keyOf(store)) {
       body.append(h("section", { class: "shop-sec" }, h("h3", {}, t("workshop.problems")), h("p", { class: "ui-hint" }, t("workshop.problemsHint")),
         problemList(store, services)));

@@ -1286,6 +1286,19 @@ def add_nut_slot(point: list[float], output_path: str, up: list[float], size: st
 
 
 @server.tool()
+def add_foot_chamfer(output_path: str, up: list[float], size: float = 0.5, holes: bool = True,
+                     printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Elephant-foot chamfer: cuts a 45° chamfer of ``size`` mm (0.2–1.5 mm, default 0.5) along
+    all bottom edges sitting on the bed in build direction ``up`` (set ``holes=False`` to chamfer only the outer rim
+    and leave bottom holes sharp). ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded as the
+    part."""
+    edit = api.hand_foot_chamfer(up, size, holes, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "edge_count": edit["edge_count"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1384,6 +1397,7 @@ API_TOOLS = {
     "hand_clip": "add_snap_clip",
     "hand_hinge": "add_living_hinge",
     "hand_nut_slot": "add_nut_slot",
+    "hand_foot_chamfer": "add_foot_chamfer",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }

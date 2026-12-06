@@ -1743,7 +1743,8 @@ From `research/tools_round3.md` §C, best value for effort first. Effort S / M /
 
 - [x] **T-700 P2** [TM3] Tools: nut slot from the side (a captive nut slid in from an edge; reuses the magnet slot's exit). S · owner: Gemini Neon for Claude (`task/T-700-side-nut-slot`)
   - Outcome: added `nut_slot_edit` (reusing `_slot_exit` and `thresholds.yaml["fasteners"]` + `nut_slot_extra_mm`), `api.hand_nut_slot`, MCP `add_nut_slot`, and the `nutslot` Tools card (with edge-distance placement and See-through), exact cylinder + prism in STEP, pytest and e2e check.
-- [ ] **T-701 P2** [TM3] Tools: elephant-foot chamfer on all bottom edges in one click (the engine's `_foot_chamfer` exists). S · owner: —
+- [x] **T-701 P2** [TM3] Tools: elephant-foot chamfer on all bottom edges in one click (the engine's `_foot_chamfer` exists). S · owner: Gemini Neon for Claude (`task/T-701-foot-chamfer`)
+  - Outcome: added `foot_chamfer_edit` (reusing `features._foot_chamfer` with `include_holes` toggle and exact `chamfer` intent over bottom CAD edges; updated `web/brep.js` to deduplicate chamfer edges and apply points-only corner edits in sequence), `api.hand_foot_chamfer`, MCP `add_foot_chamfer`, one-click auto-previewing `footchamfer` Tools card, pytest and e2e check.
 - [ ] **T-702 P2** [TM3] Tools: bridge steps for nut pockets and slots that face down (today the hole tool points to Counterbore bridge, which refuses hex pockets). S · owner: —
 - [ ] **T-703 P2** [TM3] Tools: mounting boss or PCB standoff with a screw or insert hole, ribs and a rounded foot. S · owner: —
 - [ ] **T-704 P2** [TM3] Tools: recess for a rubber foot or bumper (pairs with four-corner patterns, T-686). S · owner: —
