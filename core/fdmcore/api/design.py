@@ -539,6 +539,28 @@ def hand_side_brace(point, up, thickness: float | None = None, reach: float | No
     return _hand(edit)
 
 
+def hand_support_walls(point, up, z_gap: float | None = None, spacing: float | None = None,
+                       thickness: float | None = None, xy_gap: float | None = None,
+                       connect_base: bool = True, profile: dict | None = None) -> dict:
+    """The Tools mode's Breakaway support walls (T-689): places a comb of thin parallel walls under the flat
+    downward overhang clicked at ``point`` (part coordinates), stopping a snapped 1–2 layer Z gap below it
+    (wider for PETG) and clear of adjacent side walls. Tagged ``role: "designed_support"``; exact STEP prisms."""
+    from ..handshapes import support_walls_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    zg = None if z_gap in (None, "") else float(z_gap)
+    sp = None if spacing in (None, "") else float(spacing)
+    th = None if thickness in (None, "") else float(thickness)
+    xg = None if xy_gap in (None, "") else float(xy_gap)
+    edit = support_walls_edit(
+        s.mesh, point, up, zg, sp, th, xg, bool(connect_base), p,
+        edit_id=_hand_id("support-walls", [round(v, 2) for v in point], zg, sp, th, xg, bool(connect_base)),
+    )
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

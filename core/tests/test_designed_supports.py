@@ -299,3 +299,119 @@ def test_side_brace_exact_in_step(tmp_path):
     assert r["valid"] and r["solids"] == 1 and [n["how"] for n in r["notes"]] == ["exact"]
     assert out["written"]["valid"] and out["written"]["solids"] == 1
 
+
+# ---------------------------------------------------------------- T-689 breakaway support walls
+
+
+def test_support_walls_supports_mushroom_overhang(tmp_path):
+    """Breakaway support walls under mushroom.stl's cap leave an exact 1-layer gap (wider for PETG),
+    stay a separate valid body, and clear support_marks on re-check."""
+    from pathlib import Path
+    from fdmcore import mcp_server
+
+    mush = Path(__file__).resolve().parents[2] / "web" / "samples" / "mushroom.stl"
+    api.load(mush.read_bytes(), name="mushroom.stl")
+    before = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    assert any(f["rule"] == "support_marks" for f in before["findings"])
+
+    edit = api.hand_support_walls([12.0, 12.0, 20.0], [0, 0, 1],
+                                  profile={"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    assert edit["role"] == "designed_support"
+    assert edit["support"]["kind"] == "support_walls"
+    assert edit["z_gap_mm"] == pytest.approx(0.20, abs=1e-3)
+    assert edit["wall_count"] >= 4 and edit["connect_base"] is True
+    assert all(s["kind"] == "prism" for s in edit["intent"]["shapes"])
+    # Top of every generated piece is exactly z_gap below ceiling (20.0 mm).
+    tris = np.frombuffer(edit["mesh"], "<f4").reshape(-1, 3, 3)
+    assert float(tris[..., 2].max()) == pytest.approx(20.0 - 0.20, abs=1e-3)
+
+    refused: list[dict] = []
+    combined = apply_edits(api._require().mesh, [edit], refused=refused)
+    assert not refused
+    info = inspect_mesh(combined)
+    assert info["closed"] and info["pieces"] == 2  # mushroom + separate support comb
+
+    api.load(to_binary_stl(combined), name="mush_sup.stl", keep_together=True, designed_supports=[edit["support"]])
+    after = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    rules = {f["rule"] for f in after["findings"]}
+    assert "support_marks" not in rules
+    assert "flat_gap_fuses" not in rules
+    assert "gap_fuses" not in rules
+    assert "fine_detail_rough" not in rules
+    assert "single_line_wall" not in rules
+    assert after["stats"]["needs_support"] is False
+    by_key = {s["key"]: s for s in after["settings"]}
+    assert by_key["enable_support"]["value"] == "0"
+    assert by_key["wall_generator"]["value"] == "arachne"
+
+    # PETG gets a wider snapped gap (2 layers = 0.40 mm at 0.20 mm layers) and still resolves the overhang.
+    api.load(mush.read_bytes(), name="mushroom.stl")
+    petg_edit = api.hand_support_walls([12.0, 12.0, 20.0], [0, 0, 1],
+                                       profile={"printer": "bambu_p1s", "material": "petg", "nozzle": "0.4"})
+    assert petg_edit["z_gap_mm"] > edit["z_gap_mm"]
+    assert petg_edit["z_gap_mm"] == pytest.approx(0.40, abs=1e-3)
+    comb_petg = apply_edits(api._require().mesh, [petg_edit])
+    api.load(to_binary_stl(comb_petg), name="mush_petg.stl", keep_together=True, designed_supports=[petg_edit["support"]])
+    after_petg = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "petg", "nozzle": "0.4"})
+    assert not any(f["rule"] == "support_marks" for f in after_petg["findings"])
+
+    # MCP add_support_walls works end-to-end.
+    api.load(mush.read_bytes(), name="mushroom.stl")
+    out_path = str(tmp_path / "mush_mcp.stl")
+    res = mcp_server.add_support_walls([12.0, 12.0, 20.0], out_path, [0, 0, 1])
+    assert res["wall_count"] >= 4
+    assert not any(f["rule"] == "support_marks" for f in api.check([0, 0, 1])["findings"])
+
+
+def test_support_walls_lower_shelf_and_closed_cavity_refusal():
+    """Walls landing on a lower part shelf also get a bottom z_gap; closed cavities are refused."""
+    # C-shaped bracket: base z=0..4, spine x=0..6 z=0..18, upper shelf z=14..18 x=0..26.
+    c_mesh = apply_edits(
+        Mesh(_box_tris(0.0, 0.0, 26.0, 20.0, 0.0, 4.0)),
+        [dict(_edit("c", "design_change", "C", "",
+                    [_box_tris(0.0, 0.0, 6.0, 20.0, 0.0, 18.0), _box_tris(0.0, 0.0, 26.0, 20.0, 14.0, 18.0)], op="add"),
+              placed_by_user=True)],
+    )
+    api.load(to_binary_stl(c_mesh), name="c_bracket.stl")
+    edit = api.hand_support_walls([16.0, 10.0, 14.0], [0, 0, 1])
+    tris = np.frombuffer(edit["mesh"], "<f4").reshape(-1, 3, 3)
+    assert float(tris[..., 2].min()) == pytest.approx(4.0 + 0.20, abs=1e-3)
+    assert float(tris[..., 2].max()) == pytest.approx(14.0 - 0.20, abs=1e-3)
+    assert any("lower face" in w.lower() for w in edit["warnings"])
+
+    # Closed hollow box: roof at z=16 above an enclosed cavity z=4..16 must be refused.
+    outer = Mesh(_box_tris(0.0, 0.0, 30.0, 30.0, 0.0, 20.0))
+    cav = dict(_edit("cav", "design_change", "Cav", "", [_box_tris(4.0, 4.0, 26.0, 26.0, 4.0, 16.0)], op="cut"),
+               placed_by_user=True)
+    hollow = apply_edits(outer, [cav])
+    api.load(to_binary_stl(hollow), name="hollow.stl")
+    with pytest.raises(ValueError, match="closed cavity"):
+        api.hand_support_walls([15.0, 15.0, 16.0], [0, 0, 1])
+
+
+def test_support_walls_exact_in_step(tmp_path):
+    """Support walls on mushroom.step produce 2 valid exact solids in OpenCascade STEP write-back."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    node = shutil.which("node")
+    if not node or not (root / "tools" / "node_modules" / "replicad-opencascadejs").exists():
+        pytest.skip("needs node and replicad-opencascadejs")
+    api.load((root / "web" / "samples" / "mushroom.stl").read_bytes(), name="mushroom.stl")
+    edit = api.hand_support_walls([12.0, 12.0, 20.0], [0, 0, 1])
+    plain = {k: (np.frombuffer(v, "<f4").tolist() if k == "mesh" else v) for k, v in edit.items() if not k.startswith("_")}
+    epath = tmp_path / "walls.json"
+    epath.write_text(json.dumps([plain]))
+    proc = subprocess.run([node, str(root / "tools" / "check_brep_edits.mjs"),
+                           str(root / "web" / "samples" / "mushroom.step"), str(epath)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    r = out["edits"][edit["id"]]["exact"]
+    assert r["valid"] and r["solids"] == 2 and [n["how"] for n in r["notes"]] == ["exact"]
+    assert out["written"]["valid"] and out["written"]["solids"] == 2
+
+

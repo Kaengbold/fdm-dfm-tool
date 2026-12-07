@@ -43,6 +43,7 @@ export const TOOL_CARDS = [
   { id: "footchamfer", group: "print", hand: "footchamfer" },
   { id: "bridge", group: "print", hand: "bridge", inside: true },
   { id: "sidebrace", group: "print", hand: "sidebrace" },
+  { id: "supportwalls", group: "print", hand: "supportwalls" },
   { id: "vent", group: "print", hand: "vent", inside: true },
   { id: "tolerances", group: "fit", open: (go) => go("tolerances") },
   { id: "hole", group: "fit", hand: "hole", inside: true },

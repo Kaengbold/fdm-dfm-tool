@@ -612,4 +612,32 @@ export const sideBraceTool = makeTool("sidebrace", sideBraceState,
 sideBraceTool.fresh = () => ({ point: null });
 sideBraceTool.onPick = pickAt(sideBraceTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };
+// ---------- Breakaway support walls under an overhang (T-689) ----------
+
+const supportWallsState = { zGap: null, spacing: null, thickness: null, xyGap: null, connectBase: true, point: null, edit: null, error: null, busy: false };
+export const supportWallsTool = makeTool("supportwalls", supportWallsState,
+  (s, services) => call(services, "hand_support_walls", { point: supportWallsState.point, up: TOOLS_UP,
+    z_gap: supportWallsState.zGap, spacing: supportWallsState.spacing, thickness: supportWallsState.thickness,
+    xy_gap: supportWallsState.xyGap, connect_base: supportWallsState.connectBase, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const optNum = (key, label, opts) => NumberField({ label, value: st[key] ?? "", units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null)) set({ [key]: v }); } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.supportwalls.how")),
+      h("div", { class: "shop-fields" },
+        optNum("zGap", t("hand.supportwalls.zGap"), { min: 0.15, max: 0.6 }),
+        optNum("spacing", t("hand.supportwalls.spacing"), { min: 4, max: 16 })),
+      h("div", { class: "shop-fields" },
+        optNum("thickness", t("hand.supportwalls.thickness"), { min: 0.8, max: 2.5 }),
+        optNum("xyGap", t("hand.supportwalls.xyGap"), { min: 0.3, max: 1.5 })),
+      h("p", { class: "ui-hint" }, t("hand.supportwalls.autoHint")),
+      SegmentedControl({ label: t("hand.supportwalls.base"), size: "small", value: st.connectBase ? "on" : "off",
+        options: [{ value: "on", label: t("hand.supportwalls.baseOn") }, { value: "off", label: t("hand.supportwalls.baseOff") }],
+        onChange: (v) => set({ connectBase: v === "on" }) }));
+    status(tool, body, store, services, st.point ? null : t("hand.supportwalls.pick"));
+  });
+supportWallsTool.fresh = () => ({ point: null });
+supportWallsTool.onPick = pickAt(supportWallsTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };
