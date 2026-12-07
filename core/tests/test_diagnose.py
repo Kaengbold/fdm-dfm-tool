@@ -237,3 +237,13 @@ def test_inspect_spot_sideways_hole_on_l_bracket():
     diag = api.diagnose("sagging_hole", [0, 0, 1], {"printer": "bambu_p1s", "material": "pla"}, findings=[], spot=spot)
     assert diag["ranked_causes"][0]["id"] == "sideways_hole_roof"
     assert diag["ranked_causes"][0]["confidence"] == "flagged_on_print"
+
+
+def test_retraction_calibration_part():
+    from fdmcore.mesh import load_stl
+
+    r = api.calibration_part("retraction")
+    assert r["name"] == "retraction_test.stl"
+    assert "towers" in r["how"].lower()
+    mesh = load_stl(r["stl"])
+    assert mesh.face_count > 40 and mesh.volume() > 1500

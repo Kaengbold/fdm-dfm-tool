@@ -3,6 +3,60 @@
 // Each one starts from a built-in preset (based_on) and overrides a few values.
 const STORAGE = "fdm.myPresets";
 const PRINT_STORAGE = "fdm.printProfile";
+const FAILURE_LOG_STORAGE = "fdm.failureLog";
+const FAILURE_LOG_LIMIT = 50;
+
+export function loadFailureLog() {
+  try {
+    const v = JSON.parse(localStorage.getItem(FAILURE_LOG_STORAGE) ?? "[]");
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveFailureLog(entries) {
+  try {
+    localStorage.setItem(FAILURE_LOG_STORAGE, JSON.stringify((entries ?? []).slice(0, FAILURE_LOG_LIMIT)));
+  } catch {
+    // Storage blocked or full: history stays for this visit only.
+  }
+}
+
+export function addFailureNote(entry) {
+  const item = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    date: new Date().toISOString().slice(0, 10),
+    ...entry,
+  };
+  const next = [item, ...loadFailureLog()].slice(0, FAILURE_LOG_LIMIT);
+  saveFailureLog(next);
+  return next;
+}
+
+export function historyForSetup(entries, printer, material) {
+  return (entries ?? []).filter((e) => (!printer || e.printer === printer) && (!material || e.material === material));
+}
+
+/** Save one learned calibration value (e.g. nozzle_temp_c, bed_temp_c, fit_snug, support_gap_mm) to My presets. */
+export function saveLearnedMaterialValue({ materialId, field, value, builtins }) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) throw new Error("Enter a valid number.");
+  const mine = loadMine();
+  const isCustom = String(materialId || "").startsWith("my_");
+  const baseKey = isCustom ? (mine.materials[materialId.slice(3)]?.based_on ?? mine.materials[materialId]?.based_on ?? "pla") : (builtins[materialId] ? materialId : "pla");
+  const slug = isCustom ? materialId.replace(/^my_/, "") : `${baseKey}_tuned`;
+  const existing = mine.materials[slug] ?? mine.materials[`my_${slug}`];
+  const basePreset = builtins[baseKey] ?? Object.values(builtins)[0];
+  const form = existing
+    ? { ...toForm("materials", { ...basePreset, ...existing }), based_on: existing.based_on || baseKey, name: existing.name }
+    : { ...toForm("materials", basePreset), based_on: baseKey, name: `My ${basePreset.name}` };
+  form[field] = num;
+  const spec = toSpec("materials", form);
+  mine.materials[slug] = spec;
+  saveMine(mine);
+  return { id: `my_${slug}`, mine, spec };
+}
 
 export function loadPrintProfile() {
   try { return JSON.parse(localStorage.getItem(PRINT_STORAGE)) || null; } catch { return null; }
