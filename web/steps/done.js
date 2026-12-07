@@ -15,6 +15,7 @@ import { thumbnail } from "../viewport/stage.js";
 import { designedSupportsOf, holdToEngine, loadToEngine, markedFaces, optimizeArgs, printShells, SLICERS, SLICER_KEY, targetSlicer } from "./args.js";
 import { optionGcode, setupLine, simProfile } from "./simulate.js";
 import { openTool } from "./tools.js";
+import { openFix } from "./fix.js";
 import { exportZones } from "./tools/zones.js";
 import { formatLayerHeight, formatSafety, formatSafetyRange } from "./format.js";
 
@@ -321,7 +322,7 @@ function settingsList(store, rows) {
 }
 
 registerStep("done", {
-  render({ body, store, go, services }) {
+  render({ body, store, go, openRoute, services }) {
     const s = store.get();
     const o = s.option;
     if (!o) {
@@ -408,5 +409,34 @@ registerStep("done", {
       body.append(h("p", { class: "ui-hint" }, t("done.pauses", { heights: s.pauses.map((z) => `${z} mm`).join(", ") }), " ",
         h("button", { type: "button", class: "ui-link", onclick: () => store.set({ pauses: [] }) }, t("done.pausesOff"))));
     }
+    const failBtn = Button({
+      label: t("done.failedOpen"),
+      variant: "secondary",
+      size: "small",
+      onClick: () => {
+        const cur = store.get();
+        const cachedCheck = (!store.isStale("check") && store.result("check")?.check)
+          || (!store.isStale("simulate") && store.result("simulate")?.check)
+          || (checked?.check ?? null);
+        openFix({
+          store,
+          openRoute,
+          services,
+          from: "done",
+          partContext: {
+            name: cur.part?.name || "part",
+            up: upOf(cur),
+            profile: profileOf(cur),
+            settings: cur.option?.settings ?? {},
+            findings: cachedCheck?.findings ?? null,
+          },
+        });
+      },
+    });
+    failBtn.dataset.role = "done-fix";
+    body.append(h("div", { class: "done-failed-card" },
+      h("b", {}, t("done.failedTitle")),
+      h("span", {}, t("done.failedText")),
+      failBtn));
   },
 });
