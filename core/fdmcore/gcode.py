@@ -69,6 +69,7 @@ class Toolpath:
     src: np.ndarray | None = None  # (N,) int32 text line each extruded line comes from (0-based, _line_blocks' split)
     chamber_target_c: float | None = None
     chamber_waited: bool = False
+    temps: dict | None = None  # M104/M109/M140/M190: {"line", "t", "target": ("nozzle"|"bed", ...), "temp_c", "wait"}
 
     def part(self) -> np.ndarray:
         return np.isin(self.kind, PART_KINDS)
@@ -241,6 +242,7 @@ def parse(source, settings: dict | None = None) -> Toolpath:
     t = 0.0
     lines, travel = _Columns(_LINE_COLS), _Columns(_TRAVEL_COLS)
     fan_ev, pa_ev, retract_ev, dwell_ev, motion_ev = [], [], [], [], []
+    temp_ev = []  # (line_idx, t, target_str, temp_c, wait_bool) for M104/M109/M140/M190
     features, feature_id, feature_kind = ["(none)"], {"(none)": 0}, [OTHER]
     objects, object_id, label_ids, named = [], {}, False, set()  # named: objects from PrusaSlicer-style labels
     fan_names, fan_id = ["part"], {"part": 0}
@@ -373,6 +375,12 @@ def parse(source, settings: dict | None = None) -> Toolpath:
                 continue
             if cmd in ("M141", "M191"):
                 chamber_events.append((len(lines), cmd, _words(line)))
+            elif cmd in ("M104", "M109", "M140", "M190"):
+                w = _words(line)
+                temp_val = w.get("S", w.get("R") if cmd in ("M109", "M190") else None)
+                if temp_val is not None and 0 <= temp_val < 600:
+                    target = "nozzle" if cmd in ("M104", "M109") else "bed"
+                    temp_ev.append((len(lines), t, target, float(temp_val), cmd in ("M109", "M190")))
             elif cmd in ("M106", "M107"):
                 w = _words(line)
                 p = int(w.get("P", 0))
@@ -521,7 +529,38 @@ def parse(source, settings: dict | None = None) -> Toolpath:
                     travel={"p0": np.column_stack(tr[0:3]), "p1": np.column_stack(tr[3:6]), "t0": tr[6] * scale,
                             "t1": tr[7] * scale, "speed": tr[8] / 60, "line": tr[9]},
                     firmware=firmware, settings=found, src=src_of,
-                    chamber_target_c=chamber_target, chamber_waited=chamber_waited)
+                    chamber_target_c=chamber_target, chamber_waited=chamber_waited,
+                    temps={
+                        "line": np.array([e[0] for e in temp_ev], dtype=np.int32),
+                        "t": np.array([e[1] * scale for e in temp_ev], dtype=float),
+                        "target": tuple(e[2] for e in temp_ev),
+                        "temp_c": np.array([e[3] for e in temp_ev], dtype=np.float32),
+                        "wait": np.array([e[4] for e in temp_ev], dtype=bool),
+                    })
+
+
+def unpack_gcode(data: bytes | str) -> tuple[bytes | str, dict | None]:
+    """Return ``(gcode_bytes_or_str, settings_dict_or_None)`` for plain ``.gcode``, ``.bgcode``, or ``.gcode.3mf``."""
+    if isinstance(data, (bytes, bytearray)) and data[:2] == b"PK":
+        import io
+        import json
+        import zipfile
+
+        from .formats import read_zip
+
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            names = sorted(n for n in z.namelist() if n.lower().endswith(".gcode"))
+            if not names:
+                raise ValueError("This 3MF has no G-code inside: slice it and export the sliced file (.gcode.3mf)")
+            raw = read_zip(z, names[0])
+            settings = None
+            if "Metadata/project_settings.config" in z.namelist():
+                try:
+                    settings = json.loads(read_zip(z, "Metadata/project_settings.config"))
+                except ValueError:
+                    pass
+            return raw, settings
+    return data, None
 
 
 def _arc(p0: np.ndarray, p1: np.ndarray, i: float, j: float, clockwise: bool) -> np.ndarray:
