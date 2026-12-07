@@ -561,6 +561,29 @@ def hand_support_walls(point, up, z_gap: float | None = None, spacing: float | N
     return _hand(edit)
 
 
+def hand_bed_anchor(point, up, diameter: float | None = None, pad_layers: int | None = None,
+                    gap: float | None = None, tab_width: float | None = None, around: bool = False,
+                    count: int = 3, profile: dict | None = None) -> dict:
+    """The Tools mode's Snap-off bed anchor (T-690): places a flat round hold-down pad on the bed outside
+    a curved or small base edge at ``point`` (or ``count`` pads evenly spaced ``around`` the base), linked
+    by a 1-layer twist-off tab. Tagged ``role: "designed_support"``; exact STEP cylinder + prism."""
+    from ..handshapes import bed_anchor_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    pt = None if point is None else [float(v) for v in point]
+    d = None if diameter in (None, "") else float(diameter)
+    pl = None if pad_layers in (None, "") else int(pad_layers)
+    g = None if gap in (None, "") else float(gap)
+    tw = None if tab_width in (None, "") else float(tab_width)
+    edit = bed_anchor_edit(
+        s.mesh, pt, up, d, pl, g, tw, bool(around), int(count), p,
+        edit_id=_hand_id("bed-anchor", None if pt is None else [round(v, 2) for v in pt],
+                         d, pl, g, tw, bool(around), int(count)),
+    )
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while
