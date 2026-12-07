@@ -1131,3 +1131,59 @@ def test_vent_grille_hex_and_louvre_volume_intent_and_clipping():
         api.hand_vent([-40, 0, 20], UP, style="round")
     with pytest.raises(ValueError, match="No vent openings fit"):
         api.hand_vent([-40, 0, 20], UP, style="hex", width=6.0, height=6.0, slot=10.0, wall=2.0)
+
+
+# ---------------------------------------------------------------- T-709 local thin-wall thickener
+
+
+def test_thicken_wall_local_fin_gap_clearance_one_side_horizontal_and_refusals():
+    """Local thin-wall thickener (reusing additions.thicken_wall_at): grows only the clicked thin fin to
+    whole nozzle lines, keeps nearby walls clear so gaps don't fuse, supports one-sided thickening on an
+    enclosure wall and horizontal thin plates, produces exact prism STEP intents, and refuses thick walls."""
+    from shapely.geometry import Point
+    from fdmcore.slicer import section
+
+    # 1. Base plate with TWO parallel 0.6 mm upright fins separated by a 1.0 mm gap + a thick block:
+    #    clicking fin A grows ONLY fin A (not fin B) and stays clear of fin B so the gap doesn't fuse.
+    part = _boxes(
+        ((-15, -15, 0), (15, 15, 2)),       # base
+        ((-5.0, -10, 2), (-4.4, 10, 12)),   # fin A (0.6 mm thick at x ∈ [-5.0, -4.4])
+        ((-3.4, -10, 2), (-2.8, 10, 12)),   # fin B (0.6 mm thick at x ∈ [-3.4, -2.8], 1.0 mm gap to fin A)
+    )
+    e = api.hand_thicken_wall([-5.0, 0, 7], UP, lines=3.0, side="both")
+    assert e["op"] == "add" and e["from_mm"] == pytest.approx(0.6, abs=0.05) and e["to_mm"] == pytest.approx(1.35, abs=0.05)
+    assert e["intent"]["shapes"] and all(s["kind"] == "prism" and s["add"] for s in e["intent"]["shapes"])
+    out = _applied(part, e)
+    # Fin A grows on the -X side (x = -5.25 is now solid) while fin B (x = -3.1) is untouched and the air gap at
+    # x = -3.6 stays open (didn't fuse shut into fin B!).
+    s7 = section(out.triangles, 7.0)
+    assert s7.covers(Point(-5.25, 0.0))
+    assert not s7.covers(Point(-3.65, 0.0))
+    assert not s7.covers(Point(-2.5, 0.0))  # fin B was NOT thickened
+
+    # 2. One-sided thickening on enclosure.step's 2.0 mm left wall (x = -40 -> x = -41, target 3.0 mm):
+    #    only the clicked left wall grows outward; the inner face (x = -38) and opposite wall stay untouched.
+    enc = _load("enclosure")
+    one = api.hand_thicken_wall([-40, 0, 20], UP, thickness=3.0, side="this")
+    assert one["from_mm"] == pytest.approx(2.0, abs=0.05) and one["to_mm"] == pytest.approx(3.0)
+    assert all(s["kind"] == "prism" and s["add"] for s in one["intent"]["shapes"])
+    out_enc = _applied(enc, one)
+    assert out_enc.volume() - enc.volume() == pytest.approx(2280.0, rel=0.04)
+    assert len(one["intent"]["shapes"]) == 1
+    assert section(out_enc.triangles, 20.0).covers(Point(-40.5, 0.0))
+    assert not section(out_enc.triangles, 20.0).covers(Point(40.5, 0.0))  # right wall untouched
+
+    # 3. Thin horizontal plate (0.8 mm thick) thickened to 1.6 mm on the top face (bottom sits on bed).
+    plate = _boxes(((-10, -10, 0), (10, 10, 0.8)))
+    hp = api.hand_thicken_wall([0, 0, 0.8], UP, thickness=1.6, side="both")
+    assert hp["from_mm"] == pytest.approx(0.8) and hp["to_mm"] == pytest.approx(1.6)
+    assert any("bed" in w for w in hp["warnings"])
+    out_hp = _applied(plate, hp)
+    assert out_hp.volume() - plate.volume() == pytest.approx(20.0 * 20.0 * 0.8, rel=0.02)
+
+    # Thick wall refuses cleanly; invalid side refuses cleanly.
+    _boxes(((-10, -10, 0), (10, 10, 10)))
+    with pytest.raises(ValueError, match="already 10.00 mm thick"):
+        api.hand_thicken_wall([0, 0, 10], UP, lines=3.0)
+    with pytest.raises(ValueError, match="side must be"):
+        api.hand_thicken_wall([0, 0, 10], UP, side="inside")

@@ -510,4 +510,28 @@ const ventPlace = createPlacement(ventTool);
 ventTool.fresh = () => ({ point: null });
 ventTool.onPick = (hit, store, services) => ventPlace.pick(hit, store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool };
+// ---------- Thicken a thin wall where you click (T-709) ----------
+
+const thickenState = { lines: 3, thickness: null, side: "both", point: null, edit: null, error: null, busy: false };
+export const thickenTool = makeTool("thicken", thickenState,
+  (s, services) => call(services, "hand_thicken_wall", { point: thickenState.point, up: TOOLS_UP, lines: thickenState.lines,
+    thickness: thickenState.thickness, side: thickenState.side, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    body.append(h("p", { class: "ui-hint" }, t("hand.thicken.how")),
+      SegmentedControl({ label: t("hand.thicken.lines"), size: "small", value: String(st.lines),
+        options: ["2", "3", "4"].map((v) => ({ value: v, label: t("hand.thicken.linesOpt", { count: Number(v) }) })),
+        onChange: (v) => set({ lines: Number(v), thickness: null }) }),
+      NumberField({ label: t("hand.thicken.thickness"), value: st.thickness ?? "", min: 0.8, max: 10, units: [{ value: "mm", label: "mm" }],
+        onChange: (v) => { if (v !== st.thickness && !(v == null && st.thickness == null)) set({ thickness: v }); } }),
+      h("p", { class: "ui-hint" }, t("hand.thicken.thicknessHint")),
+      SegmentedControl({ label: t("hand.thicken.side"), size: "small", value: st.side,
+        options: ["both", "this"].map((v) => ({ value: v, label: t(`hand.thicken.side.${v}`) })),
+        onChange: (v) => set({ side: v }) }));
+    status(tool, body, store, services, st.point ? null : t("hand.thicken.pick"));
+  });
+thickenTool.fresh = () => ({ point: null });
+thickenTool.onPick = pickAt(thickenTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };

@@ -450,6 +450,24 @@ def hand_vent(point, up, style: str = "hex", width: float = 24.0, height: float 
     return _hand(edit)
 
 
+def hand_thicken_wall(point, up, lines: float = 3.0, thickness: float | None = None, side: str = "both",
+                      profile: dict | None = None) -> dict:
+    """The Tools mode's Thicken thin wall (T-709): local hand-placed version of ``additions.thicken_walls``.
+    Grows the thin wall clicked at ``point`` (part coordinates) to ``thickness`` mm (or ``lines`` printed lines
+    when ``thickness`` is None) on ``"both"`` sides or ``"this"`` clicked face only, staying clear of nearby
+    walls so gaps don't fuse shut. Exact prisms for STEP."""
+    from ..handshapes import thicken_wall_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    th = None if thickness in (None, "") else float(thickness)
+    edit = thicken_wall_edit(s.mesh, point, up, float(lines), th, side, p,
+                             edit_id=_hand_id("thicken", [round(v, 2) for v in point], round(float(lines), 2),
+                                              th, side))
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

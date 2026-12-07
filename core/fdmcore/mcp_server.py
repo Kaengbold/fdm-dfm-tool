@@ -1399,6 +1399,20 @@ def add_vent_grille(point: list[float], output_path: str, up: list[float], style
 
 
 @server.tool()
+def thicken_wall(point: list[float], output_path: str, up: list[float], lines: float = 3.0,
+                 thickness: float | None = None, side: str = "both", printer: str = "bambu_p1s",
+                 material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Thicken thin wall: thickens the thin wall at ``point`` (part coordinates) to
+    ``thickness`` mm (or ``lines`` printed lines when ``thickness`` is omitted) on ``side`` ("both" sides or
+    "this" clicked face only), staying clear of nearby walls so gaps don't fuse shut. ``warnings`` in plain
+    words. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_thicken_wall(point, up, lines, thickness, side, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "from_mm": edit["from_mm"], "to_mm": edit["to_mm"], "side": edit["side"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1504,6 +1518,7 @@ API_TOOLS = {
     "hand_ziptie": "add_ziptie_slot",
     "hand_press_fit": "add_press_fit",
     "hand_vent": "add_vent_grille",
+    "hand_thicken_wall": "thicken_wall",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }
