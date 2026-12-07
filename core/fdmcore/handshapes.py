@@ -4168,3 +4168,174 @@ def bed_anchor_edit(mesh: Mesh, point, up, diameter: float | None = None, pad_la
         count=placed, warnings=warnings,
     )
     return edit
+
+
+# ---------------------------------------------------------------- T-691 breakaway support pillar
+
+
+PILLAR_DIAM_RANGE = (2.0, 8.0)
+PILLAR_TIP_RANGE = (0.8, 3.0)
+PILLAR_FOOT_RANGE = (3.0, 18.0)
+PILLAR_SIDES = 36
+PILLAR_OVERLAP_MM = 0.05  # narrower cylinder overlaps into wider cylinder so OpenCascade fuses cleanly
+
+
+def _point_in_closed_cavity(fr: PrintFrame, p: np.ndarray, lh: float) -> bool:
+    """True if point ``p`` sits under a roof inside a closed cavity down to a floor with no open side."""
+    from .slicer import parts, section
+
+    if p[2] <= 2.0 * lh:
+        return False
+    pt = Point(p[0], p[1])
+    zs = np.linspace(max(0.1, p[2] - max(0.3, lh)), max(0.05, lh / 2), max(4, min(16, int(p[2] / max(lh, 0.2)))))
+    enclosed_layers = 0
+    for z in zs:
+        g = section(fr.mesh.triangles, float(z))
+        if g.is_empty:
+            return False  # opens to the bed
+        if g.contains(pt):
+            return enclosed_layers > 0  # reached a floor while enclosed on all sides
+        filled = shapely.union_all([Polygon(poly.exterior) for poly in parts(g)])
+        if not filled.contains(pt):
+            return False  # opens to the outside
+        enclosed_layers += 1
+    return False
+
+
+def support_pillar_edit(mesh: Mesh, point, up, diameter: float | None = None, z_gap: float | None = None,
+                        tip: float | None = None, foot: float | None = None, profile=None,
+                        edit_id: str = "hand-support-pillar") -> dict:
+    """Breakaway support pillar under a small overhang (T-691, research/designed_supports.md §5 Rank 4):
+    places a single post (wide bed foot, solid shaft, small top contact tip) under the clicked downward spot
+    with a snapped 1–2 layer Z gap at the top (and a small bottom breakaway tip + Z gap if landing on a lower
+    face of the part). Built from stacked exact ``ring`` cylinders for STEP write-back; tagged
+    ``role: "designed_support"``."""
+    from .features import _axis_prism, _edit, _intent, _ring_shape
+    from .slicer import section
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up)
+    p = fr.to_print(point)
+    lh = float(profile.layer_height) if profile else 0.2
+    DS = _ds_thresholds()["pillar"]
+
+    _, n = clicked_face(fr.mesh, p, "a support pillar")
+    if n[2] >= -0.3:
+        raise ValueError("Click a downward-facing overhang or hanging tip")
+    if p[2] <= 2.0 * lh + 0.1:
+        raise ValueError("This spot already sits right on the bed and needs no pillar")
+    if _point_in_closed_cavity(fr, p, lh):
+        raise ValueError("This overhang sits inside a closed cavity — a support pillar printed there couldn't be removed")
+
+    gap_z, gap_layers = _ds_z_gap(profile, z_gap)
+    d = round(float(np.clip(diameter if diameter is not None else DS["diameter_mm"], *PILLAR_DIAM_RANGE)), 2)
+    tip_d = round(float(np.clip(tip if tip is not None else DS["tip_mm"], PILLAR_TIP_RANGE[0], min(PILLAR_TIP_RANGE[1], d))), 2)
+    default_foot = max(float(DS["foot_min_mm"]), float(DS["foot_ratio"]) * d)
+    foot_d = round(float(np.clip(foot if foot is not None else default_foot, d, PILLAR_FOOT_RANGE[1])), 2)
+
+    # Find where the pillar lands: bed (z = 0) or a lower part face (with bottom z_gap).
+    dn_hits = [p[2] - 0.05 - dist for dist, _ in ray_hits(fr.mesh, np.array([p[0], p[1], p[2] - 0.05]),
+                                                          np.array([0.0, 0.0, -1.0])) if dist > 0.02]
+    above_bed = [zh for zh in dn_hits if 0.25 < zh < p[2] - 0.1]
+    if above_bed:
+        on_bed = False
+        floor_z = max(above_bed)
+        z_bot = round(floor_z + gap_z, 4)
+    else:
+        on_bed = True
+        z_bot = 0.0
+
+    z_top = round(p[2] - gap_z, 4)
+    height = round(z_top - z_bot, 4)
+    if height < max(0.8, 2.0 * lh):
+        raise ValueError("Not enough vertical room under this spot for a support pillar")
+
+    r_shaft, r_tip, r_foot = d / 2.0, tip_d / 2.0, foot_d / 2.0
+    tip_h = min(float(DS["tip_height_mm"]), max(2.0 * lh, 0.30 * height))
+    foot_h = (_snap_layers(DS["foot_layers"] * lh, lh, min_layers=1) if on_bed
+              else min(float(DS["tip_height_mm"]), max(2.0 * lh, 0.25 * height)))
+
+    # Check if the pillar shaft touches a nearby side wall.
+    side_touch = False
+    mid_lo = z_bot + foot_h + 0.1
+    mid_hi = z_top - tip_h - 0.1
+    if mid_hi > mid_lo:
+        probe_disc = Point(p[0], p[1]).buffer(max(r_shaft - 0.05, 0.3), 16)
+        for z_q in np.linspace(mid_lo, mid_hi, 4):
+            g = section(fr.mesh.triangles, float(z_q))
+            if not g.is_empty and g.intersects(probe_disc):
+                side_touch = True
+                break
+
+    f = {"center": fr.to_part([p[0], p[1], 0.0]), "axis": up}
+    pieces, shapes = [], []
+
+    def add_cyl(radius: float, z0: float, z1: float):
+        if z1 - z0 <= 1e-4:
+            return
+        pieces.append(_axis_prism(f, Point(0, 0).buffer(radius, PILLAR_SIDES // 4), float(z0), float(z1)))
+        shapes.append(_ring_shape(f, 0.0, float(radius), float(z0), float(z1), True))
+
+    if height <= foot_h + tip_h + 0.25:
+        z_mid = round(z_bot + 0.5 * height, 4)
+        if on_bed:
+            add_cyl(r_foot, z_bot, z_mid)
+            add_cyl(r_tip, max(z_bot, z_mid - PILLAR_OVERLAP_MM), z_top)
+        else:
+            add_cyl(r_tip, z_bot, z_top)
+    elif on_bed:
+        if r_foot > r_shaft + 1e-3:
+            add_cyl(r_foot, z_bot, z_bot + foot_h)
+            shaft_z0 = max(z_bot, z_bot + foot_h - PILLAR_OVERLAP_MM)
+        else:
+            shaft_z0 = z_bot
+        shaft_z1 = round(z_top - tip_h, 4)
+        add_cyl(r_shaft, shaft_z0, shaft_z1)
+        if r_tip < r_shaft - 1e-3:
+            add_cyl(r_tip, max(shaft_z0, shaft_z1 - PILLAR_OVERLAP_MM), z_top)
+        else:
+            pieces.pop()
+            shapes.pop()
+            add_cyl(r_shaft, shaft_z0, z_top)
+    else:
+        # Part-to-part pillar: narrow breakaway tip at both bottom and top, wider shaft in the middle.
+        shaft_z0 = round(z_bot + foot_h, 4)
+        shaft_z1 = round(z_top - tip_h, 4)
+        if r_tip < r_shaft - 1e-3:
+            add_cyl(r_tip, z_bot, min(shaft_z1, shaft_z0 + PILLAR_OVERLAP_MM))
+            add_cyl(r_shaft, shaft_z0, shaft_z1)
+            add_cyl(r_tip, max(shaft_z0, shaft_z1 - PILLAR_OVERLAP_MM), z_top)
+        else:
+            add_cyl(r_shaft, z_bot, z_top)
+
+    warnings: list[str] = []
+    aspect = height / max(d, 0.1)
+    if aspect > float(DS["max_aspect"]):
+        warnings.append(f"Tall thin pillar ({height:.0f} mm tall, Ø{d:g} mm) may wobble — widen it or use a side brace")
+    if side_touch:
+        warnings.append("Pillar shaft touches a nearby side wall — click slightly further out or use a narrower shaft")
+    if not on_bed:
+        warnings.append(f"Pillar lands on a lower face of the part with a {gap_z:.2f} mm breakaway gap at the bottom too")
+    if _is_tpu(profile):
+        warnings.append("Flexible filament stretches instead of snapping — plan to snip the tip off with flush cutters")
+
+    title = f"Support pillar (Ø{d:g} × {height:.1f} mm)"
+    desc = (f"Places a snap-off post (Ø{d:g} mm shaft, Ø{tip_d:g} mm tip"
+            + (f", Ø{foot_d:g} mm bed foot" if on_bed else ", narrow breakaway foot")
+            + f") stopping {gap_z:.2f} mm ({gap_layers} layer{'s' if gap_layers != 1 else ''}) below this overhang. "
+            "Slice with supports turned off and snap the post away by hand.")
+    edit = _edit(
+        edit_id, "hand_support_pillar", title, desc, pieces, op="add", param=None,
+        intent=_intent("rib", {
+            "diameter_mm": d, "tip_mm": tip_d, "foot_mm": foot_d if on_bed else tip_d,
+            "height_mm": round(height, 2), "z_gap_mm": gap_z, "gap_layers": gap_layers, "on_bed": on_bed,
+        }, shapes),
+        role="designed_support",
+        support_meta={"kind": "pillar", "z_gap_mm": gap_z, "xy_pad_mm": float(DS["overhang_reach_mm"])},
+    )
+    edit.update(
+        diameter_mm=d, tip_mm=tip_d, foot_mm=foot_d if on_bed else tip_d,
+        height_mm=round(height, 2), z_gap_mm=gap_z, gap_layers=gap_layers, on_bed=on_bed,
+        warnings=warnings,
+    )
+    return edit

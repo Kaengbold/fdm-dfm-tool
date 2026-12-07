@@ -671,4 +671,29 @@ export const bedAnchorTool = makeTool("bedanchor", bedAnchorState,
 bedAnchorTool.fresh = () => ({ point: null, where: "edge" });
 bedAnchorTool.onPick = (hit, store, services) => { bedAnchorState.where = "edge"; bedAnchorState.point = hit.point; bedAnchorTool.ask(store, services); };
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };
+// ---------- Breakaway support pillar (T-691) ----------
+
+const pillarState = { diameter: 3.5, zGap: null, tip: 1.2, foot: null, point: null, edit: null, error: null, busy: false };
+export const pillarTool = makeTool("pillar", pillarState,
+  (s, services) => call(services, "hand_support_pillar", { point: pillarState.point, up: TOOLS_UP,
+    diameter: pillarState.diameter, z_gap: pillarState.zGap, tip: pillarState.tip, foot: pillarState.foot,
+    profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const optNum = (key, label, opts) => NumberField({ label, value: st[key] ?? "", units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null)) set({ [key]: v }); } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.pillar.how")),
+      h("div", { class: "shop-fields" },
+        optNum("diameter", t("hand.pillar.diameter"), { min: 2, max: 8 }),
+        optNum("tip", t("hand.pillar.tip"), { min: 0.8, max: 3 })),
+      h("div", { class: "shop-fields" },
+        optNum("zGap", t("hand.pillar.zGap"), { min: 0.15, max: 0.6 }),
+        optNum("foot", t("hand.pillar.foot"), { min: 3, max: 18 })),
+      h("p", { class: "ui-hint" }, t("hand.pillar.autoHint")));
+    status(tool, body, store, services, st.point ? null : t("hand.pillar.pick"));
+  });
+pillarTool.fresh = () => ({ point: null });
+pillarTool.onPick = pickAt(pillarTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };

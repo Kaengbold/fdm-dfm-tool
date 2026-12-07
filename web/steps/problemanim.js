@@ -173,6 +173,7 @@ export const TOOL_ICONS = {
   sidebrace: ["M6 19V5h4v14z", "M12 19V7l7 12z", "M10 10h2", "M10 14h2", "M4 19h16"],
   supportwalls: ["M4 5h16v4H4z", "M6 19v-8", "M10 19v-8", "M14 19v-8", "M18 19v-8", "M5 19h14"],
   bedanchor: ["M4 18h16", "M7 18V8h6v10", "M13 17h3", "M16 18a3 3 0 1 1 5 0"],
+  pillar: ["M4 5h16v3H4z", "M11 10h2v2h-2z", "M10 12h4v5h-4z", "M7 17h10v2H7z"],
   vent: ["M4 6l16 0", "M5 10l4-2 4 2v4l-4 2-4-2z", "M13 10l4-2 2 1v6l-2 1-4-2z"],
   tolerances: ["M8 5v14", "M16 5v14", "M8 12h8", "M10 9l-2 3 2 3", "M14 9l2 3-2 3"],
   hole: ["M4 5h16v14H4z", "M9 5v9h6V5", "M9 14l3 2 3-2"],
@@ -292,6 +293,13 @@ function drawToolScene(id) {
         s("ellipse", { cx: 48, cy: 58, rx: 18, ry: 4, class: "pa-fix-add" }),
         s("rect", { x: 134, y: 57, width: 22, height: 3, class: "pa-fix-add" }),
         s("ellipse", { cx: 172, cy: 58, rx: 18, ry: 4, class: "pa-fix-add" }));
+    case "pillar":
+      return svg(base,
+        s("line", { x1: 16, y1: 64, x2: 204, y2: 64, class: "pa-bed" }),
+        s("path", { d: "M42 64 L42 16 L154 16 L154 28 L72 28 L72 64 Z", class: "pa-part" }),
+        s("rect", { x: 122, y: 33, width: 8, height: 6, class: "pa-fix-add" }),
+        s("rect", { x: 118, y: 39, width: 16, height: 21, class: "pa-fix-add" }),
+        s("rect", { x: 108, y: 60, width: 36, height: 4, class: "pa-fix-add" }));
     case "vent":
       return svg(base,
         s("rect", { x: 34, y: 12, width: 152, height: 52, rx: 4, class: "pa-part" }),
@@ -591,6 +599,14 @@ export function ghostLabels(toolId, edit, translate = t) {
       }
       if (edit.tab_height_mm != null && edit.count != null) {
         push(translate("hand.label.anchorTabs", { count: edit.count, mm: fmt2(edit.tab_height_mm) }), "info");
+      }
+      break;
+    case "pillar":
+      if (edit.diameter_mm != null && edit.height_mm != null) {
+        push(translate("hand.label.diamDepth", { d: fmt1(edit.diameter_mm), h: fmt1(edit.height_mm) }), "main");
+      }
+      if (edit.tip_mm != null && edit.z_gap_mm != null) {
+        push(translate("hand.label.pillarTipGap", { tip: fmt1(edit.tip_mm), gap: fmt2(edit.z_gap_mm) }), "info");
       }
       break;
     default:
