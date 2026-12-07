@@ -433,6 +433,23 @@ def hand_press_fit(point, up, kind: str = "hole", diameter: float = 6.0, length:
     return _hand(edit)
 
 
+def hand_vent(point, up, style: str = "hex", width: float = 24.0, height: float = 18.0, slot: float = 4.0,
+              wall: float = 1.5, profile: dict | None = None) -> dict:
+    """The Tools mode's Vent grille (T-708): cuts a support-free array of point-up hexagons (``style="hex"``)
+    or 45° angled louvres (``style="louvre"``) through the clicked flat wall at ``point`` (part coordinates)
+    over a ``width`` × ``height`` mm area with ``slot`` mm openings and ``wall`` mm ribs between. Exact prisms
+    for STEP."""
+    from ..handshapes import vent_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    edit = vent_edit(s.mesh, point, up, style, float(width), float(height), float(slot), float(wall), p.line_width,
+                     edit_id=_hand_id("vent", [round(v, 2) for v in point], style, round(float(width), 1),
+                                      round(float(height), 1), round(float(slot), 2), round(float(wall), 2)))
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

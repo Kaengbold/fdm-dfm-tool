@@ -1089,3 +1089,45 @@ def test_press_fit_crush_rib_hole_and_pin_driven_by_fits_and_intent():
         api.hand_press_fit([0, 0, 20], UP, kind="bad")
     with pytest.raises(ValueError, match="ribs must be"):
         api.hand_press_fit([0, 0, 20], UP, ribs=5)
+
+
+# ---------------------------------------------------------------- T-708 support-free vent grille
+
+
+def test_vent_grille_hex_and_louvre_volume_intent_and_clipping():
+    """Vent grille on a 2 mm enclosure wall: point-up hexagons and 45° angled louvres both cut clean exact
+    prisms through the wall, stay inside the wall boundary without hitting perpendicular flanges, and refuse
+    areas too small to fit any cell."""
+    from shapely.geometry import Point
+    from fdmcore.slicer import section
+
+    enc = _load("enclosure")  # [-40, 40] × [-30, 30] × [0, 40], 2.0 mm side walls
+
+    # 1. Point-up hexagons on left vertical wall (x = -40, 2 mm thick): 24 × 18 mm area, 4 mm hex, 1.5 mm wall.
+    hex_e = api.hand_vent([-40, 0, 20], UP, style="hex", width=24.0, height=18.0, slot=4.0, wall=1.5)
+    assert "Point-up hex vent grille" in hex_e["title"] and hex_e["op"] == "cut" and hex_e["warnings"] == []
+    assert hex_e["count"] >= 8 and all(s["kind"] == "prism" and not s["add"] for s in hex_e["intent"]["shapes"])
+    out_h = _applied(enc, hex_e)
+    expected_h = hex_e["open_area_mm2"] * 2.0
+    assert enc.volume() - out_h.volume() == pytest.approx(expected_h, rel=0.03)
+    # Centre hex at y = 0, z = 20 opens cleanly through the left wall (x = -39).
+    assert not section(out_h.triangles, 20.0).covers(Point(-39.0, 0.0))
+
+    # 2. 45° angled louvres on right vertical wall (x = +40, 2 mm thick): 24 × 18 mm area, 3 mm gap, 1.5 mm blade.
+    louv = api.hand_vent([40, 0, 20], UP, style="louvre", width=24.0, height=18.0, slot=3.0, wall=1.5)
+    assert "45° louvre vent grille" in louv["title"] and louv["op"] == "cut" and louv["warnings"] == []
+    assert louv["count"] >= 2 and all(s["kind"] == "prism" and not s["add"] for s in louv["intent"]["shapes"])
+    out_l = _applied(enc, louv)
+    # Each 45° louvre cuts a parallelogram of vertical height slot*sqrt(2) across depth 2 mm and width 24 mm:
+    # volume = count * width * slot * sqrt(2) * 2 = open_area * 2 * sqrt(2).
+    assert enc.volume() - out_l.volume() == pytest.approx(louv["open_area_mm2"] * 2.0 * np.sqrt(2.0), rel=0.03)
+    # Verify 45° slope: at z = 20, the cut centre shifts by +1 mm in Z from front (x=40) to mid-wall (x=39).
+    assert not section(out_l.triangles, 20.0).covers(Point(39.0, 0.0))
+
+    # Thin wall warning when rib < 2 lines; invalid style and too-small area refuse cleanly.
+    thin_w = api.hand_vent([-40, 0, 20], UP, style="hex", width=20.0, height=16.0, slot=4.0, wall=0.8)
+    assert any("2 nozzle lines" in w for w in thin_w["warnings"])
+    with pytest.raises(ValueError, match="style must be"):
+        api.hand_vent([-40, 0, 20], UP, style="round")
+    with pytest.raises(ValueError, match="No vent openings fit"):
+        api.hand_vent([-40, 0, 20], UP, style="hex", width=6.0, height=6.0, slot=10.0, wall=2.0)

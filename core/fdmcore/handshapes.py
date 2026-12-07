@@ -2785,3 +2785,213 @@ def press_fit_edit(mesh: Mesh, point, up, kind: str = "hole", diameter: float = 
     edit["warnings"] = warnings
     edit.update(extra)
     return edit
+
+
+# ---------------------------------------------------------------- T-708 support-free vent grille
+
+VENT_STYLES = ("hex", "louvre")
+VENT_AREA_RANGE = (6.0, 120.0)  # mm, grille width / height
+VENT_SLOT_RANGE = (1.5, 15.0)  # mm, hex across-flats or perpendicular louvre opening
+VENT_WALL_RANGE = (0.8, 10.0)  # mm, rib wall between openings (default 1.5 mm >= 3 × 0.42 mm lines)
+VENT_MAX_CELLS = 60  # caps STEP B-rep boolean complexity on huge grilles
+
+
+def _plane_section_at(mesh: Mesh, origin: np.ndarray, u: np.ndarray, v: np.ndarray, axis: np.ndarray,
+                      depth: float) -> Polygon | None:
+    """2D solid polygon covering ``(0, 0)`` in the ``(u, v, axis)`` plane at ``origin + axis * depth``."""
+    from .slicer import section
+
+    geom = section((mesh.triangles - (origin + axis * depth)) @ np.stack([u, v, axis]).T, 0.0)
+    centre = Point(0.0, 0.0)
+    for piece in getattr(geom, "geoms", [geom]):
+        if not piece.is_empty and piece.geom_type == "Polygon" and piece.contains(centre):
+            return piece
+    return None
+
+
+def vent_edit(mesh: Mesh, point, up, style: str = "hex", width: float = 24.0, height: float = 18.0,
+              slot: float = 4.0, wall: float = 1.5, line_width: float = 0.42,
+              edit_id: str = "hand-vent") -> dict:
+    """Support-free ventilation grille on the clicked flat face ``point`` (part coordinates, T-708):
+    - ``style="hex"``: honeycomb array of point-up regular hexagons (across-flats ``slot`` mm, rib wall ``wall`` mm),
+      oriented with peaks pointing along print-up on vertical walls.
+    - ``style="louvre"``: array of 45° angled louvre slots (perpendicular opening ``slot`` mm, blade wall ``wall`` mm)
+      extruded through the wall at 45° relative to print-up so every blade and ceiling prints self-supported.
+    Automatically skips cells that would break out of the face or run into a perpendicular flange behind the wall.
+    Exact prisms for STEP."""
+    from .features import _edit, _intent, _polygon_prism
+    from .handedits import _ear_clip, _ring_prism
+
+    if style not in VENT_STYLES:
+        raise ValueError(f"style must be one of {VENT_STYLES}")
+    W = float(np.clip(width, *VENT_AREA_RANGE))
+    H = float(np.clip(height, *VENT_AREA_RANGE))
+    slot_mm = float(np.clip(slot, *VENT_SLOT_RANGE))
+    wall_mm = float(np.clip(wall, *VENT_WALL_RANGE))
+
+    p, n = clicked_face(mesh, point, "vent grille")
+    axis = -n
+    t = thickness_at(mesh, p, axis)
+    if t < 0.5:
+        raise ValueError("The wall is too thin here for a vent grille")
+    up_v = np.asarray(up, float) / np.linalg.norm(up)
+    dot_up = float(n @ up_v)
+
+    # Right-handed face frame (u_dir, v_dir, axis) with v_dir aligned to print-up on vertical walls.
+    if abs(dot_up) <= 0.7:
+        v_dir = up_v - dot_up * n
+        v_dir /= np.linalg.norm(v_dir)
+    else:
+        fr = PrintFrame(mesh, up_v)
+        y_part = fr.dir_to_part([0.0, 1.0, 0.0])
+        v_dir = y_part - float(y_part @ n) * n
+        vn = float(np.linalg.norm(v_dir))
+        v_dir = v_dir / vn if vn > 1e-6 else np.array([1.0, 0.0, 0.0])
+    u_dir = np.cross(v_dir, axis)
+    u_dir /= np.linalg.norm(u_dir)
+
+    d_sec = min(t * 0.5, 0.5)
+    face_poly = _plane_section_at(mesh, p, u_dir, v_dir, axis, d_sec)
+    if face_poly is None:
+        raise ValueError("Click on a solid flat wall where the vent grille should go")
+    border = max(1.2, wall_mm)
+    safe = face_poly.buffer(-border)
+    if safe.is_empty:
+        safe = face_poly.buffer(-0.5)
+    if safe.is_empty:
+        raise ValueError("This face is too small to fit a vent grille with a solid rim around it")
+
+    pieces: list[np.ndarray] = []
+    shapes: list[dict] = []
+    warnings: list[str] = []
+    capped = False
+
+    if style == "hex":
+        r_hex = slot_mm / np.sqrt(3.0)  # centre-to-vertex radius (across-flats = slot_mm)
+        pitch_u = slot_mm + wall_mm
+        pitch_v = pitch_u * np.sqrt(3.0) / 2.0
+        # Point-up hexagon: vertices at 90°, 150°, 210°, 270°, 330°, 30° (peaks along ±v_dir).
+        ang = np.pi / 2.0 + np.arange(6) * (np.pi / 3.0)
+        hex_unit = np.column_stack([r_hex * np.cos(ang), r_hex * np.sin(ang)])
+        max_rows = int(np.floor(max(H / 2.0 - r_hex, 0.0) / pitch_v)) + 1
+        max_cols = int(np.floor(max(W / 2.0 - slot_mm / 2.0, 0.0) / pitch_u)) + 1
+        cands: list[tuple[float, float, float]] = []
+        for row in range(-max_rows, max_rows + 1):
+            cv = row * pitch_v
+            if abs(cv) + r_hex > H / 2.0 + 1e-6:
+                continue
+            off = (pitch_u / 2.0) if (row % 2) else 0.0
+            for col in range(-max_cols - 1, max_cols + 2):
+                cu = col * pitch_u + off
+                if abs(cu) + slot_mm / 2.0 > W / 2.0 + 1e-6:
+                    continue
+                ring = hex_unit + np.array([cu, cv])
+                cell_poly = Polygon(ring)
+                if not safe.covers(cell_poly):
+                    continue
+                # Skip cells backed by a perpendicular flange/wall thicker than this wall.
+                c3 = p + cu * u_dir + cv * v_dir
+                if thickness_at(mesh, c3, axis) > t + 0.5:
+                    continue
+                cands.append((cu * cu + cv * cv, cu, cv))
+        cands.sort(key=lambda x: x[0])
+        if len(cands) > VENT_MAX_CELLS:
+            cands = cands[:VENT_MAX_CELLS]
+            capped = True
+        to_part = lambda pts: p + pts[..., :1] * u_dir + pts[..., 1:2] * v_dir + pts[..., 2:3] * axis
+        for _, cu, cv in cands:
+            ring = hex_unit + np.array([cu, cv])
+            caps = _ear_clip(ring)
+            if caps is None:
+                continue
+            tri = to_part(_ring_prism(ring, caps, -OUT_MM, t + OUT_MM))
+            pieces.append(tri if Mesh(tri).volume() > 0 else tri[:, ::-1])
+            shapes.append(_polygon_prism(Polygon(ring), to_part, -OUT_MM, t + OUT_MM, add=False))
+        if abs(dot_up) <= 0.7 and slot_mm > 8.0:
+            warnings.append(f"{slot_mm:g} mm hexagons on an upright wall have long angled top edges that may droop "
+                            "slightly: use 4–6 mm hexes or 45° louvres for larger vents")
+        open_area_mm2 = len(pieces) * (0.5 * np.sqrt(3.0) * slot_mm ** 2)
+    else:
+        # 45° louvre slats: perpendicular gap = slot_mm, perpendicular blade thickness = wall_mm.
+        h_v = slot_mm * np.sqrt(2.0)
+        w_v = wall_mm * np.sqrt(2.0)
+        pitch_v = h_v + w_v
+        back_poly = _plane_section_at(mesh, p, u_dir, v_dir, axis, max(t - d_sec, d_sec))
+        safe_back = back_poly.buffer(-border) if back_poly is not None else safe
+        if safe_back.is_empty:
+            safe_back = back_poly.buffer(-0.5) if back_poly is not None else safe
+        n_rows = max(1, int(np.floor((H + w_v) / pitch_v)))
+        if n_rows > VENT_MAX_CELLS:
+            n_rows = VENT_MAX_CELLS
+            capped = True
+        row_centers = [(i - (n_rows - 1) / 2.0) * pitch_v for i in range(n_rows)]
+        to_part_u = lambda pts: p + pts[..., :1] * v_dir + pts[..., 1:2] * axis + pts[..., 2:3] * u_dir
+        slat_area = 0.0
+        for v_mid in row_centers:
+            vf_lo, vf_hi = v_mid - t / 2.0 - h_v / 2.0, v_mid - t / 2.0 + h_v / 2.0
+            vb_lo, vb_hi = v_mid + t / 2.0 - h_v / 2.0, v_mid + t / 2.0 + h_v / 2.0
+            # Clip horizontal slat extent inside [-W/2, W/2], safe front wall, and safe back wall.
+            u_lo, u_hi = -W / 2.0, W / 2.0
+            front_box = Polygon([(u_lo, vf_lo), (u_hi, vf_lo), (u_hi, vf_hi), (u_lo, vf_hi)])
+            back_box = Polygon([(u_lo, vb_lo), (u_hi, vb_lo), (u_hi, vb_hi), (u_lo, vb_hi)])
+            if not safe.covers(front_box) or not safe_back.covers(back_box):
+                # Try shrinking horizontal extent to the intersection of safe front & back strips.
+                f_int = safe.intersection(front_box)
+                b_int = safe_back.intersection(back_box)
+                if f_int.is_empty or b_int.is_empty:
+                    continue
+                u_lo = max(f_int.bounds[0], b_int.bounds[0])
+                u_hi = min(f_int.bounds[2], b_int.bounds[2])
+                if u_hi - u_lo < max(slot_mm, 3.0):
+                    continue
+                f2 = Polygon([(u_lo, vf_lo), (u_hi, vf_lo), (u_hi, vf_hi), (u_lo, vf_hi)])
+                b2 = Polygon([(u_lo, vb_lo), (u_hi, vb_lo), (u_hi, vb_hi), (u_lo, vb_hi)])
+                if not safe.covers(f2) or not safe_back.covers(b2):
+                    continue
+            # Also check the slat doesn't run into a perpendicular flange behind its ends.
+            u_mid = 0.5 * (u_lo + u_hi)
+            if thickness_at(mesh, p + u_mid * u_dir + (v_mid - t / 2.0) * v_dir, axis) > t + 0.5:
+                continue
+            # CCW 45° parallelogram in (v_dir, axis) extruded along u_dir (det([v_dir, axis, u_dir]) = +1).
+            ring_va = np.array([
+                [vf_lo - OUT_MM, -OUT_MM], [vf_hi - OUT_MM, -OUT_MM],
+                [vb_hi + OUT_MM, t + OUT_MM], [vb_lo + OUT_MM, t + OUT_MM],
+            ], float)
+            caps = _ear_clip(ring_va)
+            if caps is None:
+                continue
+            tri = to_part_u(_ring_prism(ring_va, caps, u_lo, u_hi))
+            pieces.append(tri if Mesh(tri).volume() > 0 else tri[:, ::-1])
+            shapes.append(_polygon_prism(Polygon(ring_va), to_part_u, u_lo, u_hi, add=False))
+            slat_area += (u_hi - u_lo) * slot_mm
+        if t > 12.0:
+            warnings.append(f"This wall is {t:.1f} mm thick: 45° louvres shift {t:.0f} mm across the back face "
+                            "(best on walls 1.5–6 mm thick)")
+        open_area_mm2 = slat_area
+
+    if not pieces:
+        raise ValueError("No vent openings fit inside this area on this face: make the grille area larger, "
+                         "shrink the openings, or move away from the edge")
+    if wall_mm < 2.0 * line_width - 1e-6:
+        warnings.append(f"Walls between openings ({wall_mm:g} mm) are thinner than 2 nozzle lines "
+                        f"({2.0 * line_width:.2f} mm): they may print weak or stringy")
+    elif wall_mm < 3.0 * line_width - 1e-6:
+        warnings.append(f"Walls between openings ({wall_mm:g} mm) are under 3 nozzle lines ({3.0 * line_width:.2f} mm): "
+                        "1.5 mm or more prints more cleanly")
+    if capped:
+        warnings.append(f"Capped at {VENT_MAX_CELLS} vent openings to keep the CAD file fast: use larger openings to "
+                        "cover a bigger area")
+
+    count = len(pieces)
+    kind_word = "point-up hex vent grille" if style == "hex" else "45° louvre vent grille"
+    title = f"{kind_word.capitalize()} ({count} {'cells' if style == 'hex' else 'slots'})"
+    desc = (f"Cuts {count} {'point-up hexagon' if style == 'hex' else '45° angled louvre'} vent openings "
+            f"({slot_mm:g} mm opening, {wall_mm:g} mm wall between, ~{open_area_mm2 / 100:.1f} cm² airflow) "
+            f"through this {t:.1f} mm wall — prints without support.")
+    extra = {"style": style, "width_mm": W, "height_mm": H, "slot_mm": slot_mm, "wall_mm": wall_mm,
+             "count": count, "open_area_mm2": round(float(open_area_mm2), 1)}
+    edit = _edit(edit_id, "hand_vent", title, desc, pieces, op="cut", param=None,
+                 intent=_intent("hole", extra, shapes))
+    edit["warnings"] = warnings
+    edit.update(extra)
+    return edit

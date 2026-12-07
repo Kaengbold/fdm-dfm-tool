@@ -1665,7 +1665,7 @@ def _tools_open(page, site: str, sample: str, name: str) -> None:
 
 
 INSIDE_GHOST_COLOR = {"gaps": "red", "hole": "red", "roof": "red", "magnet": "red", "hinge": "red", "bridge": "green", "hollow": "red",
-                      "nutslot": "red", "footrecess": "red", "keyhole": "red", "ziptie": "red", "pressfit": "red"}
+                      "nutslot": "red", "footrecess": "red", "keyhole": "red", "ziptie": "red", "pressfit": "red", "vent": "red"}
 
 
 def _decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
@@ -2315,6 +2315,29 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"{title_pfh} −{removed_pfh:.0f} mm³ + pin +{added_pfp:.0f} mm³, exact in the STEP")
+        # T-708: Support-free vent grille (point-up hex + 45° louvre) on enclosure.step's 2 mm walls, exact in the STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "web" / "samples" / "enclosure.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'enclosure.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=vent]").click()
+        page.wait_for_selector("[data-role=hand-vent]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-40, 0, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_vh = page.locator("[data-role=hand-preview] b").inner_text()
+        assert "Point-up hex vent grille" in title_vh, title_vh
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        title_vl = _tools_place(page, "vent", [40, 0, 20], lambda: page.get_by_role("radio", name="45° louvres").click())
+        assert "45° louvre vent grille" in title_vl, title_vl
+        removed_v = -_tools_apply(page)
+        assert removed_v > 450, removed_v
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"vent hex + 45° louvres −{removed_v:.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

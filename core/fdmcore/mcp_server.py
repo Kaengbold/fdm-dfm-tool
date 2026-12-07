@@ -1385,6 +1385,20 @@ def add_press_fit(point: list[float], output_path: str, up: list[float], kind: s
 
 
 @server.tool()
+def add_vent_grille(point: list[float], output_path: str, up: list[float], style: str = "hex", width: float = 24.0,
+                    height: float = 18.0, slot: float = 4.0, wall: float = 1.5, printer: str = "bambu_p1s",
+                    material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Vent grille: cuts a support-free ventilation grille through the flat wall at ``point``
+    (part coordinates) over a ``width`` × ``height`` mm area with ``slot`` mm openings and ``wall`` mm ribs
+    between them. ``style`` is "hex" (point-up hexagons aligned with print-up) or "louvre" (45° angled louvre
+    slots). ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_vent(point, up, style, width, height, slot, wall, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "count": edit["count"], "open_area_mm2": edit["open_area_mm2"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1489,6 +1503,7 @@ API_TOOLS = {
     "hand_keyhole": "add_keyhole_slot",
     "hand_ziptie": "add_ziptie_slot",
     "hand_press_fit": "add_press_fit",
+    "hand_vent": "add_vent_grille",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }
