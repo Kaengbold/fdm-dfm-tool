@@ -25,6 +25,7 @@ const fixState = {
   catalog: null, // {symptoms, groups} from api.diagnose()
   presets: null, // {printers, materials, nozzles}
   partContext: null, // {name, up, findings, settings, fromDone}
+  gcodeAudit: null, // {name, bytes, slicer, layers, nozzle_temp_c, bed_temp_c, flags, ...}
   diagnosis: null,
   busy: null,
   error: null,
@@ -59,6 +60,7 @@ export function openFix({ store, openRoute, services, from = "start", partContex
   fixState.symptom = null;
   fixState.answers = {};
   fixState.diagnosis = null;
+  fixState.gcodeAudit = null;
   fixState.error = null;
   fixState.printer = partContext?.profile?.printer || defs.printer;
   fixState.material = partContext?.profile?.material || defs.material;
@@ -104,6 +106,7 @@ async function ensureLoaded(store, services) {
     }
     const diagArgs = { profile: currentProfile() };
     if (fixState.partContext?.findings) diagArgs.findings = fixState.partContext.findings;
+    if (fixState.gcodeAudit?.flags) diagArgs.gcode_flags = fixState.gcodeAudit.flags;
     fixState.catalog = await services.engine.call("diagnose", diagArgs);
   } catch (err) {
     if (tok === loadToken) fixState.error = err?.message || String(err);
@@ -119,9 +122,26 @@ async function refreshCatalog(services) {
   try {
     const diagArgs = { profile: currentProfile() };
     if (fixState.partContext?.findings) diagArgs.findings = fixState.partContext.findings;
+    if (fixState.gcodeAudit?.flags) diagArgs.gcode_flags = fixState.gcodeAudit.flags;
     fixState.catalog = await services.engine.call("diagnose", diagArgs);
     services.rerender();
   } catch { /* ignore background refresh errors */ }
+}
+
+async function auditGcodeFile(name, bytes, services) {
+  fixState.busy = t("fix.loadingGcode");
+  fixState.error = null;
+  services.rerender();
+  try {
+    const res = await services.engine.call("audit_gcode", { profile: currentProfile() }, bytes);
+    fixState.gcodeAudit = { name, bytes, ...res };
+    await refreshCatalog(services);
+  } catch (err) {
+    fixState.error = err?.message || String(err);
+  } finally {
+    fixState.busy = null;
+    services.rerender();
+  }
 }
 
 async function loadFindingsForPart(services) {
@@ -145,11 +165,14 @@ async function loadFindingsForPart(services) {
 
 async function loadOptionalFile(file, services) {
   if (!file) return;
+  const buf = new Uint8Array(await file.arrayBuffer());
+  if (/\.(gcode|bgcode)$/i.test(file.name) || /\.gcode\.3mf$/i.test(file.name)) {
+    return auditGcodeFile(file.name, buf, services);
+  }
   fixState.busy = t("fix.loadingPart");
   fixState.error = null;
   services.rerender();
   try {
-    const buf = new Uint8Array(await file.arrayBuffer());
     let data = buf;
     let faceIds;
     if (/\.(step|stp)$/i.test(file.name)) {
@@ -190,6 +213,7 @@ async function runDiagnosis(services) {
       profile: currentProfile(),
       answers: fixState.answers,
       findings: fixState.partContext?.findings ?? [],
+      gcode_flags: fixState.gcodeAudit?.flags ?? [],
     };
     if (fixState.partContext && fixState.partContext.findings == null) {
       delete args.findings;
@@ -293,6 +317,9 @@ function setupBar(services) {
     .map((value) => ({ value, label: `${value} mm` }));
 
   const onProfileChange = () => {
+    if (fixState.gcodeAudit?.bytes) {
+      auditGcodeFile(fixState.gcodeAudit.name, fixState.gcodeAudit.bytes, services);
+    }
     if (fixState.partContext && !fixState.partContext.fromDone) {
       loadFindingsForPart(services);
     } else {
@@ -304,11 +331,24 @@ function setupBar(services) {
   const fileInput = h("input", {
     type: "file",
     class: "fix-file-input",
-    accept: ".stl,.3mf,.step,.stp",
+    dataset: { role: "fix-part-input" },
+    accept: ".stl,.3mf,.step,.stp,.gcode,.bgcode",
     onchange: (e) => {
       const f = e.target.files?.[0];
       e.target.value = "";
       if (f) loadOptionalFile(f, services);
+    },
+  });
+
+  const gcodeInput = h("input", {
+    type: "file",
+    class: "fix-file-input",
+    dataset: { role: "fix-gcode-input" },
+    accept: ".gcode,.bgcode,.3mf",
+    onchange: (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (f) f.arrayBuffer().then((ab) => auditGcodeFile(f.name, new Uint8Array(ab), services));
     },
   });
 
@@ -335,6 +375,35 @@ function setupBar(services) {
         size: "small",
         onClick: () => {
           fixState.partContext = null;
+          refreshCatalog(services);
+          services.rerender();
+        },
+      })));
+
+  const gc = fixState.gcodeAudit;
+  const tempParts = [];
+  if (gc?.nozzle_temp_c != null) tempParts.push(`${Math.round(gc.nozzle_temp_c)} °C nozzle`);
+  if (gc?.bed_temp_c != null) tempParts.push(`${Math.round(gc.bed_temp_c)} °C bed`);
+  const gcodeBar = h("div", { class: ["fix-part-bar", gc && "has-part"], dataset: { role: "fix-gcode-bar" } },
+    h("div", { class: "fix-part-info" },
+      gc
+        ? [
+            h("b", {}, t("fix.gcodeActive", { name: gc.name })),
+            h("span", {}, `${t("fix.gcodeMeta", { slicer: gc.slicer || "G-code", layers: gc.layers || 0, temps: tempParts.length ? ` · ${tempParts.join(" / ")}` : "" })} — ${gc.flags?.length ? t("fix.gcodeClues", { count: gc.flags.length }) : t("fix.gcodeNone")}`),
+          ]
+        : [
+            h("b", {}, t("fix.dropGcode")),
+            h("span", {}, t("fix.dropGcodeHint")),
+          ]),
+    h("div", { class: "fix-part-actions" },
+      gcodeInput,
+      Button({ label: t("fix.dropGcode"), variant: "secondary", size: "small", onClick: () => gcodeInput.click() }),
+      gc && Button({
+        label: t("fix.clearGcode"),
+        variant: "ghost",
+        size: "small",
+        onClick: () => {
+          fixState.gcodeAudit = null;
           refreshCatalog(services);
           services.rerender();
         },
@@ -367,7 +436,8 @@ function setupBar(services) {
           searchable: false,
           onChange: (v) => { fixState.nozzle = v; onProfileChange(); },
         }))),
-    partBar);
+    partBar,
+    gcodeBar);
 }
 
 function renderPick(services) {
@@ -406,7 +476,7 @@ function renderPick(services) {
     },
     h("div", { class: "fix-symptom-thumb" },
       h("img", { src: `img/symptoms/${sym.svg}`, alt: "" }),
-      matched && h("span", { class: "fix-match-badge" }, t("fix.matchesPart"))),
+      matched && h("span", { class: "fix-match-badge" }, t((sym.matched_gcode || 0) > 0 ? "fix.matchesGcode" : "fix.matchesPart"))),
     h("span", { class: "fix-symptom-title" }, sym.label),
     h("span", { class: "fix-symptom-desc" }, sym.looks_like));
   }));
@@ -529,6 +599,10 @@ function renderResults(services) {
     h("b", {}, t("fix.partEvidenceTitle", { name: fixState.partContext?.name || "your part" })),
     h("ul", {}, d.on_your_part.map((f) => h("li", {}, h("b", {}, f.title), f.detail ? ` — ${f.detail}` : ""))));
 
+  const gcodeEvidence = d.gcode_clues?.length > 0 && h("section", { class: "fix-evidence", dataset: { role: "fix-gcode-evidence" } },
+    h("b", {}, t("fix.gcodeEvidenceTitle", { name: fixState.gcodeAudit?.name || "your G-code" })),
+    h("ul", {}, d.gcode_clues.map((fl) => h("li", {}, h("b", {}, fl.title || fl.id), fl.detail ? ` — ${fl.detail}` : ""))));
+
   const allCauses = d.ranked_causes || [];
   const topCauses = allCauses.slice(0, 3);
   const extraCauses = allCauses.slice(3);
@@ -573,6 +647,7 @@ function renderResults(services) {
       h("p", {}, d.why)),
     banner,
     evidence,
+    gcodeEvidence,
     causesEl,
     calCard,
     aiCard,

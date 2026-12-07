@@ -448,3 +448,483 @@ def diagnose_print(
             "moving_bed": bool(profile.printer.get("moving_bed")),
         },
     }
+
+
+_BOWDEN_PRINTERS = {"prusa_mini"}
+_CROSSING_INFILLS = {"grid", "triangles", "cubic", "tri-hexagon", "trihexagon"}
+
+
+def _setting_float(settings: dict[str, str], *keys: str) -> float | None:
+    for k in keys:
+        raw = settings.get(k)
+        if raw is None or raw == "":
+            continue
+        tok = str(raw).split(",")[0].strip().rstrip("%")
+        try:
+            return float(tok)
+        except ValueError:
+            continue
+    return None
+
+
+def _setting_str(settings: dict[str, str], *keys: str) -> str | None:
+    for k in keys:
+        raw = settings.get(k)
+        if raw is not None and str(raw).strip():
+            return str(raw).split(",")[0].strip().strip('"').lower()
+    return None
+
+
+def _is_bowden(profile: Profile, settings: dict[str, str]) -> bool:
+    base = profile.printer.get("based_on", profile.printer_id)
+    if profile.printer_id in _BOWDEN_PRINTERS or base in _BOWDEN_PRINTERS:
+        return True
+    ext = _setting_str(settings, "extruder_type", "machine_extruder_type") or ""
+    return "bowden" in ext
+
+
+def _active_temps(tp, target: str) -> tuple[float | None, float | None]:
+    """Return ``(first_layer_temp_c, print_temp_c)`` for nozzle or bed from M104/M109/M140/M190 events,
+    ignoring end-of-print cooldown (S0) after the last part extrusion."""
+    temps = getattr(tp, "temps", None)
+    if not temps or not len(temps["line"]):
+        return None, None
+    part_idx = [i for i, k in enumerate(tp.kind) if k in (0, 1, 2)]  # WALL/SOLID/SPARSE
+    if not part_idx:
+        return None, None
+    first_part = part_idx[0]
+    last_part = part_idx[-1]
+    layer0_end = first_part
+    for i in part_idx:
+        if tp.layer[i] == 0:
+            layer0_end = i
+        else:
+            break
+
+    evs = [
+        (int(temps["line"][i]), float(temps["temp_c"][i]))
+        for i in range(len(temps["line"]))
+        if temps["target"][i] == target and int(temps["line"][i]) <= last_part
+    ]
+    if not evs:
+        return None, None
+    # Active temp during layer 0: last positive setpoint at or before end of layer 0 (or first positive setpoint).
+    l0_vals = [temp for ln, temp in evs if ln <= layer0_end and temp > 0]
+    first_t = l0_vals[-1] if l0_vals else next((temp for _, temp in evs if temp > 0), None)
+    # Active temp after layer 0 (layers >= 1): last positive setpoint after layer 0, else layer 0's setpoint.
+    later_vals = [temp for ln, temp in evs if ln > layer0_end and temp > 0]
+    later_t = later_vals[-1] if later_vals else first_t
+    return first_t, later_t
+
+
+def _gcode_at_z(tp, z_mm: float) -> dict[str, Any] | None:
+    """Layer-level metrics and local step changes around ``z_mm`` (±1.5 mm)."""
+    import numpy as np
+
+    from .gcode import PART_KINDS, layer_times
+
+    if not len(tp.layer_z):
+        return None
+    idx = int(np.argmin(np.abs(tp.layer_z - float(z_mm))))
+    mask = (tp.layer == idx) & np.isin(tp.kind, PART_KINDS)
+    if not mask.any():
+        mask = tp.layer == idx
+    lt = layer_times(tp)
+    layer_t = float(lt["seconds"][idx]) if idx < len(lt["seconds"]) else 0.0
+    dt = np.maximum(tp.t1[mask] - tp.t0[mask], 1e-4)
+    flows = tp.volume[mask] / dt
+    speed = float(np.median(tp.speed[mask])) if mask.any() else 0.0
+    fan_pct = int(round(float(np.median(tp.part_fan[mask])) * 100)) if mask.any() else 0
+    peak_flow = round(float(np.percentile(flows, 95)), 1) if len(flows) else 0.0
+
+    # Travel moves whose next printed line sits on this layer.
+    tr_lines = tp.travel["line"]
+    travels = int(np.sum((tr_lines >= 0) & (tr_lines < len(tp.layer)) & (tp.layer[np.minimum(tr_lines, len(tp.layer) - 1)] == idx))) if len(tr_lines) else 0
+
+    step_changes: list[str] = []
+    near = np.flatnonzero(np.abs(tp.layer_z - float(z_mm)) <= 1.5)
+    if len(near) >= 2:
+        lo_i, hi_i = int(near[0]), int(near[-1])
+        m_lo = (tp.layer == lo_i) & np.isin(tp.kind, PART_KINDS)
+        m_hi = (tp.layer == hi_i) & np.isin(tp.kind, PART_KINDS)
+        if m_lo.any() and m_hi.any():
+            f0, f1 = float(np.median(tp.part_fan[m_lo])) * 100, float(np.median(tp.part_fan[m_hi])) * 100
+            if abs(f1 - f0) >= 25:
+                step_changes.append(f"Part fan jumped from {f0:.0f}% to {f1:.0f}% near Z = {z_mm:.1f} mm")
+            s0, s1 = float(np.median(tp.speed[m_lo])), float(np.median(tp.speed[m_hi]))
+            if s0 > 1 and abs(s1 - s0) / max(s0, 1.0) >= 0.45:
+                step_changes.append(f"Print speed jumped from {s0:.0f} to {s1:.0f} mm/s near Z = {z_mm:.1f} mm")
+
+    return {
+        "layer_index": idx,
+        "z_mm": round(float(tp.layer_z[idx]), 2),
+        "speed_mm_s": round(speed, 1),
+        "fan_pct": fan_pct,
+        "peak_flow_mm3s": peak_flow,
+        "layer_time_s": round(layer_t, 1),
+        "travel_count": travels,
+        "step_changes": step_changes,
+    }
+
+
+def audit_gcode(
+    data: bytes | str,
+    profile: Profile,
+    z_mm: float | None = None,
+) -> dict[str, Any]:
+    """Audit a sliced ``.gcode``, ``.bgcode``, or ``.gcode.3mf`` for common failure slip-ups (T-695).
+
+    Does not require a 3D STL to be loaded. Works across OrcaSlicer, Bambu Studio, PrusaSlicer and Cura
+    by checking real G-code commands (M104/M109, M140/M190, M106/M107, M204, extrusions, retractions)
+    first and falling back to slicer comment settings where present.
+    """
+    import numpy as np
+
+    from .gcode import MOTION_KEYS, PART_KINDS, SUPPORT, fan_levels, layer_times, parse, unpack_gcode
+
+    raw, extra_settings = unpack_gcode(data)
+    tp = parse(raw, extra_settings)
+    mat = profile.material
+    mname = mat.get("name", profile.material_id)
+    settings = tp.settings or {}
+    part_mask = np.isin(tp.kind, PART_KINDS)
+    if not part_mask.any():
+        part_mask = np.ones(len(tp.layer), dtype=bool)
+
+    flags: list[dict[str, Any]] = []
+
+    def add_flag(
+        fid: str,
+        severity: str,
+        title: str,
+        msg_key: str,
+        params: dict[str, Any],
+        symptom_hints: list[str],
+        measured: Any = None,
+        recommended: Any = None,
+    ) -> None:
+        m = _msg(msg_key, **params)
+        flags.append({
+            "id": fid,
+            "severity": severity,
+            "title": title,
+            "detail": format_message(m),
+            "message": m,
+            "symptom_hints": symptom_hints,
+            "measured": measured,
+            "recommended": recommended,
+        })
+
+    # 1. Temperatures: M104/M109 (nozzle) and M140/M190 (bed), falling back to slicer settings.
+    noz_l0, noz_mid = _active_temps(tp, "nozzle")
+    if noz_mid is None:
+        noz_mid = _setting_float(settings, "nozzle_temperature", "temperature", "material_print_temperature")
+    if noz_l0 is None:
+        noz_l0 = _setting_float(settings, "nozzle_temperature_initial_layer", "first_layer_temperature") or noz_mid
+
+    bed_l0, bed_mid = _active_temps(tp, "bed")
+    if bed_mid is None:
+        bed_mid = _setting_float(settings, "hot_plate_temp", "textured_plate_temp", "cool_plate_temp",
+                                 "bed_temperature", "material_bed_temperature")
+    if bed_l0 is None:
+        bed_l0 = _setting_float(settings, "hot_plate_temp_initial_layer", "textured_plate_temp_initial_layer",
+                                "first_layer_bed_temperature") or bed_mid
+
+    nom_noz = float(mat["nozzle_temp_c"])
+    nom_bed = float(mat["bed_temp_c"])
+    soft_c = float(mat.get("softening_c", nom_bed))
+
+    # Typical filament datasheet print-temp window is ~±15–20 °C around nominal (Prusament / Bambu / Polymaker TDS).
+    if noz_mid is not None and noz_mid < nom_noz - 20:
+        add_flag(
+            "nozzle_temp_low",
+            "problem",
+            "Nozzle temperature too low",
+            "diagnose.gcode.nozzle_temp_low",
+            {"temp": int(round(noz_mid)), "material": mname, "expected": int(round(nom_noz))},
+            ["layer_split", "under_extrusion", "clog_heat_creep", "broke_in_use"],
+            measured=round(noz_mid, 1),
+            recommended=int(round(nom_noz)),
+        )
+    elif noz_mid is not None and noz_mid > nom_noz + 20:
+        add_flag(
+            "nozzle_temp_high",
+            "warn",
+            "Nozzle temperature too high",
+            "diagnose.gcode.nozzle_temp_high",
+            {"temp": int(round(noz_mid)), "material": mname, "expected": int(round(nom_noz))},
+            ["stringing", "rough_overhang", "sagging_hole", "clog_heat_creep", "seam_blobs", "support_scarring"],
+            measured=round(noz_mid, 1),
+            recommended=int(round(nom_noz)),
+        )
+
+    if bed_l0 is not None and nom_bed >= 40 and bed_l0 < nom_bed - 15:
+        add_flag(
+            "bed_temp_low",
+            "warn",
+            "Bed temperature too low",
+            "diagnose.gcode.bed_temp_low",
+            {"temp": int(round(bed_l0)), "material": mname, "expected": int(round(nom_bed))},
+            ["warped_corner", "came_loose", "poor_first_layer"],
+            measured=round(bed_l0, 1),
+            recommended=int(round(nom_bed)),
+        )
+    # Bed hotter than softening point + 15 °C and > nom_bed + 10 °C softens bottom layers (Prusa KB elephant foot).
+    if bed_mid is not None and bed_mid > max(nom_bed + 10, soft_c + 15):
+        add_flag(
+            "bed_temp_high_elephant_foot",
+            "warn",
+            "Bed temperature too hot after layer 1",
+            "diagnose.gcode.bed_temp_high_elephant_foot",
+            {"temp": int(round(bed_mid)), "material": mname, "soft": int(round(soft_c))},
+            ["elephant_foot", "holes_wrong_size"],
+            measured=round(bed_mid, 1),
+            recommended=int(round(nom_bed)),
+        )
+
+    # 2. First-layer cooling fan (M106 on layer 0 — Ellis' Guide / OrcaSlicer defaults keep layer 1 fan at 0%).
+    layer0_part = part_mask & (tp.layer == 0)
+    if layer0_part.any():
+        l0_fan = float(np.max(tp.part_fan[layer0_part]))
+        if l0_fan > 0.05:
+            add_flag(
+                "fan_on_first_layers",
+                "problem",
+                "Cooling fan on during layer 1",
+                "diagnose.gcode.fan_on_first_layers",
+                {"pct": int(round(l0_fan * 100))},
+                ["warped_corner", "came_loose", "poor_first_layer"],
+                measured=int(round(l0_fan * 100)),
+                recommended=0,
+            )
+
+    # 3. High part cooling fan on warp-prone materials (ABS/ASA/PC — Prusa KB layer separation).
+    upper_part = part_mask & (tp.layer >= 2)
+    if upper_part.any() and mat.get("warp_risk") == "high":
+        med_fan = float(np.median(tp.part_fan[upper_part]))
+        if med_fan > 0.40:
+            add_flag(
+                "fan_high_for_material",
+                "warn",
+                "High cooling fan on shrinking plastic",
+                "diagnose.gcode.fan_high_for_material",
+                {"pct": int(round(med_fan * 100)), "material": mname},
+                ["warped_corner", "layer_split", "broke_in_use"],
+                measured=int(round(med_fan * 100)),
+                recommended=20,
+            )
+
+    # 4. Side auxiliary fan (Bambu P2) high on upper layers (Bambu Lab Wiki warping guidance).
+    if "P2" in tp.fan_names and upper_part.any():
+        aux = fan_levels(tp, "P2")
+        aux_peak = float(np.max(aux[upper_part]))
+        if aux_peak > 0.40:
+            add_flag(
+                "aux_fan_high",
+                "warn",
+                "Auxiliary side fan running high",
+                "diagnose.gcode.aux_fan_high",
+                {"pct": int(round(aux_peak * 100))},
+                ["warped_corner", "came_loose", "layer_split"],
+                measured=int(round(aux_peak * 100)),
+                recommended=20,
+            )
+
+    # 5. First layer speed > 45 mm/s (Ellis' Print Tuning Guide: slow layer 1 to 20–30 mm/s for adhesion).
+    first_speed = float(np.median(tp.speed[layer0_part])) if layer0_part.any() else None
+    if first_speed is not None and first_speed > 45.0:
+        add_flag(
+            "fast_first_layer",
+            "warn",
+            "First layer prints too fast",
+            "diagnose.gcode.fast_first_layer",
+            {"speed": int(round(first_speed))},
+            ["came_loose", "poor_first_layer", "warped_corner"],
+            measured=round(first_speed, 1),
+            recommended=25,
+        )
+
+    # 6. Volumetric flow above material's hotend melt limit (presets.yaml max_flow_mm3s, 15% margin).
+    dt = tp.t1[part_mask] - tp.t0[part_mask]
+    valid_dt = dt >= 0.01
+    peak_flow = None
+    if valid_dt.any():
+        flows = tp.volume[part_mask][valid_dt] / dt[valid_dt]
+        peak_flow = float(np.percentile(flows, 95))
+        max_flow = float(mat["max_flow_mm3s"])
+        if peak_flow > max_flow * 1.15:
+            add_flag(
+                "flow_exceeds_material",
+                "problem",
+                "Volumetric flow exceeds hotend melt limit",
+                "diagnose.gcode.flow_exceeds_material",
+                {"flow": round(peak_flow, 1), "material": mname, "limit": round(max_flow, 1)},
+                ["under_extrusion", "layer_split", "top_gaps_pillowing"],
+                measured=round(peak_flow, 1),
+                recommended=round(max_flow, 1),
+            )
+
+    # 7. Retraction checks: too long for direct drive (> 1.8 mm — Bambu Wiki / Prusa KB heat creep) or absent.
+    ret_mm = tp.retracts["mm"]
+    neg_ret = np.abs(ret_mm[(ret_mm < -0.01) & np.isfinite(ret_mm)]) if len(ret_mm) else np.zeros(0)
+    retract_med = float(np.median(neg_ret)) if len(neg_ret) else _setting_float(settings, "retraction_length", "retract_length")
+    if retract_med is not None and retract_med > 1.8 and not _is_bowden(profile, settings):
+        add_flag(
+            "excessive_retraction",
+            "warn",
+            "Retraction too long for direct drive",
+            "diagnose.gcode.excessive_retraction",
+            {"mm": round(retract_med, 1)},
+            ["clog_heat_creep", "under_extrusion"],
+            measured=round(retract_med, 2),
+            recommended=0.8,
+        )
+    elif len(neg_ret) == 0 and (retract_med is None or retract_med <= 0.01):
+        tr_p0, tr_p1 = tp.travel["p0"], tp.travel["p1"]
+        long_travels = int(np.sum(np.linalg.norm(tr_p1 - tr_p0, axis=1) > 8.0)) if len(tr_p0) else 0
+        if long_travels >= 3:
+            add_flag(
+                "no_retraction",
+                "warn",
+                "No retraction during long travels",
+                "diagnose.gcode.no_retraction",
+                {},
+                ["stringing"],
+                measured=0,
+                recommended=0.8,
+            )
+
+    # 8. Crossing infill pattern (grid / cubic / triangles — nozzle collision risk).
+    infill_pat = _setting_str(settings, "sparse_infill_pattern", "fill_pattern", "infill_pattern")
+    if infill_pat in _CROSSING_INFILLS:
+        add_flag(
+            "crossing_infill_pattern",
+            "warn",
+            "Crossing infill pattern can catch the nozzle",
+            "diagnose.gcode.crossing_infill_pattern",
+            {"pattern": infill_pat},
+            ["came_loose", "layer_shift"],
+            measured=infill_pat,
+            recommended="gyroid",
+        )
+
+    # 9. Zero / welded support Z gap (matches checks.setup_support_gap_zero).
+    has_support = bool(np.any(tp.kind == SUPPORT)) or _setting_str(settings, "enable_support", "support_material") in ("1", "true", "yes")
+    sup_gap = _setting_float(settings, "support_top_z_distance", "support_material_contact_distance", "support_z_distance")
+    if has_support and sup_gap is not None and sup_gap <= 0.05 and not profile.multi_material:
+        add_flag(
+            "support_gap_zero",
+            "problem",
+            "No vertical gap above supports",
+            "diagnose.gcode.support_gap_zero",
+            {"gap": round(sup_gap, 2)},
+            ["support_scarring"],
+            measured=round(sup_gap, 2),
+            recommended=0.2,
+        )
+
+    # 10. Very short layer times without cooling slowdown (layers above 1, excluding top cap).
+    lt = layer_times(tp)
+    if len(lt["seconds"]) >= 4:
+        mid_times = lt["seconds"][2:-1]
+        limit_s = min(float(mat["min_layer_time_s"]) * 0.65, 5.0)
+        fast_layers = mid_times[mid_times < limit_s]
+        if len(fast_layers) >= 2:
+            min_t = float(np.min(fast_layers))
+            add_flag(
+                "short_layer_time",
+                "warn",
+                "Very short layer times (not enough cooling)",
+                "diagnose.gcode.short_layer_time",
+                {"sec": round(min_t, 1), "material": mname, "limit": int(round(float(mat["min_layer_time_s"])))},
+                ["rough_overhang", "layer_shift"],
+                measured=round(min_t, 1),
+                recommended=int(round(float(mat["min_layer_time_s"]))),
+            )
+
+    # 11. Too few top solid layers (< 3 — Prusa KB pillowing / Simplify3D top gaps).
+    top_layers = _setting_float(settings, "top_shell_layers", "top_solid_layers", "top_layers")
+    if top_layers is not None and 0 < top_layers < 3:
+        add_flag(
+            "too_few_top_layers",
+            "warn",
+            "Too few top solid layers",
+            "diagnose.gcode.too_few_top_layers",
+            {"layers": int(round(top_layers))},
+            ["top_gaps_pillowing"],
+            measured=int(round(top_layers)),
+            recommended=4,
+        )
+
+    # 12. Layer height > 0.75 × nozzle (matches checks.setup_layer_too_thick).
+    lh_med = _setting_float(settings, "layer_height")
+    if lh_med is None and part_mask.any():
+        lh_med = float(np.median(tp.layer_height[part_mask]))
+    nozzle_mm = float(profile.nozzle)
+    if lh_med is not None and lh_med > 0.75 * nozzle_mm + 0.01:
+        add_flag(
+            "layer_too_thick",
+            "warn",
+            "Layer height too thick for nozzle",
+            "diagnose.gcode.layer_too_thick",
+            {"lh": round(lh_med, 2), "nozzle": profile.nozzle},
+            ["layer_split", "under_extrusion", "missing_detail", "broke_in_use"],
+            measured=round(lh_med, 2),
+            recommended=round(0.5 * nozzle_mm, 2),
+        )
+
+    # 13. Excessive acceleration (M204 / outer_wall_acceleration).
+    accel_limit = 5000.0 if profile.printer.get("moving_bed") else 9000.0
+    accel_vals = []
+    if len(tp.motion["key"]):
+        accel_key = MOTION_KEYS.index("accel")
+        m_acc = tp.motion["value"][tp.motion["key"] == accel_key]
+        if len(m_acc):
+            accel_vals.append(float(np.max(m_acc)))
+    ow_acc = _setting_float(settings, "outer_wall_acceleration", "external_perimeter_acceleration", "acceleration_wall_0")
+    if ow_acc is not None:
+        accel_vals.append(ow_acc)
+    if accel_vals and max(accel_vals) > accel_limit:
+        add_flag(
+            "high_outer_wall_accel",
+            "warn",
+            "High acceleration can cause ringing or layer shifts",
+            "diagnose.gcode.high_outer_wall_accel",
+            {"accel": int(round(max(accel_vals)))},
+            ["ghosting_ringing", "layer_shift"],
+            measured=int(round(max(accel_vals))),
+            recommended=3500,
+        )
+
+    # 14. No brim on warp-prone material.
+    brim_type = _setting_str(settings, "brim_type", "adhesion_type")
+    brim_w = _setting_float(settings, "brim_width")
+    if mat.get("warp_risk") in ("medium", "high") and (
+        brim_type in ("no_brim", "none", "skirt") or (brim_w is not None and brim_w <= 0)
+    ):
+        add_flag(
+            "no_brim",
+            "info",
+            "No brim on warp-prone material",
+            "diagnose.gcode.no_brim",
+            {"material": mname},
+            ["warped_corner", "came_loose"],
+            measured=0,
+            recommended=8,
+        )
+
+    flags.sort(key=lambda fl: _SEV_RANK.get(fl["severity"], 3))
+    return {
+        "slicer": tp.slicer,
+        "firmware": tp.firmware,
+        "layers": int(len(tp.layer_z)),
+        "height_mm": round(float(tp.layer_z[-1]), 2) if len(tp.layer_z) else 0.0,
+        "print_time_min": round(float(tp.total_s) / 60.0, 1),
+        "nozzle_temp_c": round(noz_mid, 1) if noz_mid is not None else None,
+        "bed_temp_c": round(bed_mid, 1) if bed_mid is not None else None,
+        "first_layer_speed_mm_s": round(first_speed, 1) if first_speed is not None else None,
+        "peak_flow_mm3s": round(peak_flow, 1) if peak_flow is not None else None,
+        "retract_mm": round(retract_med, 2) if retract_med is not None else None,
+        "flags": flags,
+        "at_z": _gcode_at_z(tp, z_mm) if z_mm is not None else None,
+    }
