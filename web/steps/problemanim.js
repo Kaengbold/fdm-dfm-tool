@@ -188,6 +188,7 @@ export const TOOL_ICONS = {
   pressfit: ["M12 12m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0", "M12 5v2", "M12 17v2", "M5 12h2", "M17 12h2"],
   alignpeg: ["M5 16h14v4H5z", "M8 16V9l1-2h2l1 2v7", "M15 11a2 2 0 1 0 4 0a2 2 0 1 0-4 0", "M5 6h5a2 2 0 0 1 0 4H5a2 2 0 0 1 0-4z"],
   dovetail: ["M4 18h16", "M7 18l2-6H5l-1 6", "M17 18l-2-6h4l1 6", "M9 12l-3-6h12l-3 6z"],
+  thread: ["M8 4h8v16H8z", "M6 7l12 2", "M6 11l12 2", "M6 15l12 2"],
   clip: ["M4 18h16", "M6 18V8h10l3 3-3 2H9v5"],
   hinge: ["M3 18h18", "M3 18V9h7v6h4V9h7v9"],
   piphinge: ["M4 8h16v8H4z", "M9 8l3 4-3 4", "M15 8l-3 4 3 4"],
@@ -439,6 +440,11 @@ function drawToolScene(id) {
         s("rect", { x: 38, y: 18, width: 144, height: 46, rx: 3, class: "pa-part" }),
         s("path", { d: "M90 18 L96 24 L96 28 L86 38 L86 52 L134 52 L134 38 L124 28 L124 24 L130 18 Z", class: "pa-fix-cut" }),
         s("circle", { cx: 110, cy: 40, r: 10, class: "tp-drop-piece" }));
+    case "thread":
+      return svg(base,
+        s("line", { x1: 16, y1: 64, x2: 204, y2: 64, class: "pa-bed" }),
+        s("rect", { x: 36, y: 48, width: 148, height: 16, rx: 2, class: "pa-part" }),
+        s("path", { d: "M82 48 L82 42 L76 38 L82 34 L76 30 L82 26 L76 22 L82 18 L88 12 L132 12 L138 18 L144 22 L138 26 L144 30 L138 34 L144 38 L138 42 L138 48 Z", class: "pa-fix-add" }));
     default:
       return null;
   }
@@ -701,6 +707,15 @@ export function ghostLabels(toolId, edit, translate = t) {
       }
       if (edit.profile_kind === "snap" && edit.mouth_mm != null) {
         push(translate("hand.label.snapMouth", { mm: fmt1(edit.mouth_mm) }), "info");
+      }
+      wallLeft();
+      break;
+    case "thread":
+      if (edit.diameter_mm != null && edit.pitch_mm != null) {
+        push(translate("hand.label.threadSize", { d: fmt1(edit.diameter_mm), p: fmt2(edit.pitch_mm) }), "main");
+      }
+      if (edit.clearance_mm != null) {
+        push(translate("hand.label.clearance", { mm: fmt2(edit.clearance_mm) }), "info");
       }
       wallLeft();
       break;

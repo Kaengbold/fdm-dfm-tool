@@ -5425,3 +5425,251 @@ def cable_channel_edit(
         side_roof=side_roof_added, warnings=warnings,
     )
     return edit
+
+
+# ---------------------------------------------------------------- T-715 modelled coarse 45°-flank threads
+
+THREAD_KINDS = ("external", "internal")
+THREAD_MIN_DIAMETER_MM = 8.0  # below M8, heat-set inserts / captive nuts beat printed threads (TASKS.md T-715)
+THREAD_DIAMETER_RANGE = (8.0, 80.0)
+THREAD_PITCH_RANGE = (1.25, 5.0)
+THREAD_LENGTH_RANGE = (4.0, 60.0)
+THREAD_CLEARANCE_RANGE = (0.15, 0.6)
+THREAD_PRESETS = {
+    "M8": (8.0, 1.5),
+    "M10": (10.0, 2.0),
+    "M12": (12.0, 2.0),
+    "M16": (16.0, 2.5),
+    "Cap 24": (24.0, 3.0),
+}
+THREAD_SEGS_PER_TURN = 36
+
+
+def _helix_mesh(f: dict, r_in: float, r_crest: float, pitch: float, z_start: float, z_end: float,
+                crest_flat: float, base_half: float, segs_per_turn: int = THREAD_SEGS_PER_TURN) -> np.ndarray:
+    """Watertight, outward-wound helical 45°-flank trapezoidal thread coil mesh around ``f['axis']``."""
+    from .features import _frame
+
+    c, u, s_vec, axis = _frame(f)
+    turns = (z_end - z_start) / pitch
+    n_steps = max(12, int(np.ceil(turns * segs_per_turn)))
+    thetas = np.linspace(0.0, 2.0 * np.pi * turns, n_steps + 1)
+    zs = z_start + (z_end - z_start) * (np.arange(n_steps + 1) / n_steps)
+    rad = np.cos(thetas)[:, None] * u + np.sin(thetas)[:, None] * s_vec  # (N+1, 3)
+
+    # 4-vertex cross-section ring at each angular step: (r_in, z-bh), (r_crest, z-cf/2), (r_crest, z+cf/2), (r_in, z+bh)
+    cf2 = crest_flat / 2.0
+    v0 = c + rad * r_in + (zs - base_half)[:, None] * axis
+    v1 = c + rad * r_crest + (zs - cf2)[:, None] * axis
+    v2 = c + rad * r_crest + (zs + cf2)[:, None] * axis
+    v3 = c + rad * r_in + (zs + base_half)[:, None] * axis
+    rings = np.stack([v0, v1, v2, v3], axis=1)  # (N+1, 4, 3)
+
+    tris = []
+    for k in range(n_steps):
+        a, b = rings[k], rings[k + 1]
+        for j in range(4):
+            jn = (j + 1) % 4
+            tris.append([a[j], b[j], b[jn]])
+            tris.append([a[j], b[jn], a[jn]])
+    # End caps: match opposite edge orientation of tube sides (a0: j->jn, a1: jn->j) so mesh is strictly manifold.
+    a0, a1 = rings[0], rings[-1]
+    tris += [[a0[0], a0[1], a0[2]], [a0[0], a0[2], a0[3]]]
+    tris += [[a1[0], a1[2], a1[1]], [a1[0], a1[3], a1[2]]]
+    t = np.asarray(tris, float)
+    return t if Mesh(t).volume() > 0 else t[:, ::-1]
+
+
+def _helix_shape(f: dict, r_in: float, r_core: float, r_crest: float, pitch: float, z_start: float, z_end: float,
+                 crest_flat: float, base_half: float, add: bool) -> dict:
+    """Exact CAD helical thread coil (``BRepOffsetAPI_MakePipeShell`` in web/brep.js)."""
+    from .features import _r
+
+    return {
+        "kind": "helix",
+        "center": _r(f["center"]),
+        "axis": _r(f["axis"]),
+        "r_in": _r(r_in),
+        "r_core": _r(r_core),
+        "r_crest": _r(r_crest),
+        "pitch": _r(pitch),
+        "z_start": _r(z_start),
+        "z_end": _r(z_end),
+        "crest_flat": _r(crest_flat),
+        "base_half": _r(base_half),
+        "add": bool(add),
+    }
+
+
+def thread_edit(
+    mesh: Mesh,
+    point,
+    up,
+    kind: str = "external",
+    diameter: float = 10.0,
+    pitch: float | None = None,
+    length: float = 10.0,
+    clearance: float | None = None,
+    profile=None,
+    edit_id: str = "hand-thread",
+) -> dict:
+    """Modelled coarse 45°-flank FDM thread on a flat face (T-715): external threaded stud/neck (``kind="external"``)
+    or internal threaded hole (``kind="internal"``) from M8 (Ø8 mm) upwards for large fasteners, knobs and caps.
+    Refuses below 8 mm and recommends the Screw hole / heat-set insert tool instead. Uses 45° flanks (90° included)
+    with blunted crests so upright threads print without support, and sweeps an exact helical B-rep solid in STEP
+    (``kind: "helix"`` in web/brep.js)."""
+    from .features import _axis_prism, _edit, _intent, _ring_shape
+    from .profile import Profile, load_data
+
+    if kind not in THREAD_KINDS:
+        raise ValueError(f"kind must be one of {THREAD_KINDS}")
+    raw_d = float(diameter)
+    if raw_d < THREAD_MIN_DIAMETER_MM - 1e-6:
+        raise ValueError(
+            f"Modelled threads smaller than M8 (8 mm) print rough and bind on FDM printers: "
+            f"for Ø{raw_d:g} mm, use the Screw hole, insert or nut tool (heat-set inserts or captive nuts hold far better)"
+        )
+    D = round(float(np.clip(raw_d, *THREAD_DIAMETER_RANGE)), 2)
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+    lh = float(prof.layer_height)
+    T = load_data("thresholds")
+    th_cfg = T["threads"]
+
+    if pitch in (None, ""):
+        # Default coarse printable pitch (≥ 5 layers, matching standard coarse FDM cap/stud pitches).
+        auto_p = round(max(1.5, min(3.5, D * 0.16)), 2)
+        P = float(np.clip(max(auto_p, 5.0 * lh), *THREAD_PITCH_RANGE))
+    else:
+        P = float(np.clip(float(pitch), *THREAD_PITCH_RANGE))
+    P = round(P, 2)
+
+    if clearance in (None, ""):
+        # thresholds.yaml threads.clearance_mm (0.3 mm, Prusa KB), or user's calibrated sliding fit gap when set.
+        user_gaps = prof.material.get("fit_gap_mm") or {}
+        clr = float(user_gaps.get("sliding", th_cfg["clearance_mm"]))
+    else:
+        clr = float(clearance)
+    clr = round(float(np.clip(clr, *THREAD_CLEARANCE_RANGE)), 2)
+
+    L = round(float(np.clip(length, *THREAD_LENGTH_RANGE)), 2)
+    if L < 1.8 * P - 1e-6:
+        raise ValueError(f"Make the thread at least {1.8 * P:.1f} mm long so at least one full turn fits at {P:g} mm pitch")
+
+    # 45°-flank trapezoidal tooth profile with blunted crest and non-overlapping root gap so every coil is support-free.
+    crest_flat = round(max(0.25, 0.18 * P), 3)
+    root_gap = round(max(0.18, 0.14 * P), 3)
+    tooth_h = round(0.5 * (P - root_gap - crest_flat), 3)
+    base_half = round(crest_flat / 2.0 + tooth_h, 3)
+
+    p, n = clicked_face(mesh, point, "threaded stud" if kind == "external" else "threaded hole")
+    up_v = np.asarray(up, float)
+    up_v = up_v / max(float(np.linalg.norm(up_v)), 1e-12)
+    warnings: list[str] = []
+
+    if P / max(lh, 0.05) < float(th_cfg["min_layers_per_pitch"]) + 1.0 - 1e-6:
+        warnings.append(f"At {lh:g} mm layers, a {P:g} mm pitch has only {P / lh:.1f} layers per turn: use thinner layers or a coarser pitch for crisp threads")
+
+    if kind == "external":
+        t_back = thickness_at(mesh, p, -n)
+        if t_back < 0.6:
+            raise ValueError("The face is too thin here to anchor a threaded stud")
+        axis = n
+        r_crest = round(D / 2.0 - clr / 4.0, 3)  # half diametral clearance on stud -> mating pair gets full clr
+        r_core = round(r_crest - tooth_h, 3)
+        if r_core < 2.0:
+            raise ValueError("Pitch is too coarse for this diameter — choose a larger diameter or finer pitch")
+        f = {"center": p, "axis": axis, "radius": r_crest}
+        z_start = round(P * 0.5, 3)
+        z_end = round(L - P * 0.5, 3)
+        tip_c = round(min(tooth_h, 0.6, L * 0.15), 3)
+        cyl_top = round(L - tip_c, 3) if tip_c >= 0.2 else L
+
+        pieces: list[np.ndarray] = [_axis_prism(f, Point(0, 0).buffer(r_core, HOLE_SIDES // 4), -OUT_MM, cyl_top)]
+        shapes: list[dict] = [_ring_shape(f, 0.0, r_core, -OUT_MM, cyl_top, True)]
+        if tip_c >= 0.2:
+            pieces.append(_cone_mesh(f, r_core, max(r_core - tip_c, 0.5), cyl_top - 0.02, L))
+            shapes.append(_cone_shape(f, r_core, max(r_core - tip_c, 0.5), cyl_top - 0.02, L, True))
+
+        r_in = round(max(0.5, r_core - 0.15), 3)
+        pieces.append(_helix_mesh(f, r_in, r_crest, P, z_start, z_end, crest_flat, base_half))
+        shapes.append(_helix_shape(f, r_in, r_core, r_crest, P, z_start, z_end, crest_flat, base_half, True))
+
+        if abs(float(axis @ up_v)) < 0.94:  # tilted > ~20° from upright
+            warnings.append("This threaded stud is not upright: sideways or tilted threads print with stair-stepped flanks and bind — print the thread axis vertical")
+        if float(axis @ up_v) < -0.7:
+            warnings.append("This stud points downward into mid-air and needs support — put it on an upward face")
+
+        turns = round((z_end - z_start) / P, 1)
+        title = f"External thread (Ø{D:g} × {P:g} mm, {L:g} mm)"
+        desc = (f"Adds a Ø{D:g} mm coarse 45°-flank threaded stud ({P:g} mm pitch, ~{turns:g} turns, {L:g} mm long, "
+                f"major Ø{2 * r_crest:.2f} mm, {clr:g} mm mating clearance) that prints upright without support.")
+        edit = _edit(
+            edit_id, "hand_thread", title, desc, pieces, op="add", param=None,
+            intent=_intent("thread", {
+                "kind": "external", "diameter_mm": D, "pitch_mm": P, "length_mm": L,
+                "clearance_mm": clr, "major_mm": round(2 * r_crest, 2), "minor_mm": round(2 * r_core, 2),
+                "turns": turns,
+            }, shapes),
+        )
+        edit.update(kind="external", diameter_mm=D, pitch_mm=P, length_mm=L, clearance_mm=clr,
+                    major_mm=round(2 * r_crest, 2), minor_mm=round(2 * r_core, 2), turns=turns, warnings=warnings)
+        return edit
+
+    # Internal threaded hole (op="cut")
+    axis = -n
+    t_back = thickness_at(mesh, p, axis)
+    if t_back < 1.8 * P + 0.4:
+        raise ValueError(f"The wall is only {t_back:.1f} mm thick here: a {P:g} mm pitch internal thread needs at least {1.8 * P + 0.4:.1f} mm")
+    through = t_back <= L + HOLE_FLOOR_MM + 1e-6
+    cut_d = t_back + OUT_MM if through else L
+    actual_d = round(t_back if through else L, 2)
+    if actual_d < 1.8 * P - 1e-6:
+        raise ValueError(f"Only {actual_d:.1f} mm of thread depth fits here: need at least {1.8 * P:.1f} mm for a {P:g} mm pitch")
+
+    r_crest = round(D / 2.0 + clr / 4.0, 3)  # half diametral clearance on hole -> total mating clearance = clr
+    r_core = round(r_crest - tooth_h, 3)
+    if r_core < 2.0:
+        raise ValueError("Pitch is too coarse for this diameter — choose a larger diameter or finer pitch")
+    f = {"center": p, "axis": axis, "radius": r_crest}
+    z_start = round(P * 0.5, 3)
+    z_end = round(actual_d - P * 0.5, 3)
+    cham = round(min(tooth_h + 0.2, actual_d * 0.2), 3)
+
+    pieces = [_axis_prism(f, Point(0, 0).buffer(r_core, HOLE_SIDES // 4), -OUT_MM, cut_d)]
+    shapes = [_ring_shape(f, 0.0, r_core, -OUT_MM, cut_d, False)]
+    if cham >= 0.2:
+        pieces.append(_cone_mesh(f, r_core + cham + OUT_MM, r_core, -OUT_MM, cham))
+        shapes.append(_cone_shape(f, r_core + cham + OUT_MM, r_core, -OUT_MM, cham, False))
+
+    r_in = round(max(0.5, r_core - 0.15), 3)
+    pieces.append(_helix_mesh(f, r_in, r_crest, P, z_start, z_end, crest_flat, base_half))
+    shapes.append(_helix_shape(f, r_in, r_core, r_crest, P, z_start, z_end, crest_flat, base_half, False))
+
+    wall = _wall_round(mesh, f, actual_d / 2.0, r_crest)
+    if wall is not None and wall <= 0.05:
+        warnings.append("The threaded hole breaks out of the side here: move it further inward")
+    elif wall is not None and wall < max(2.0, 4.0 * lw) - 1e-6:
+        warnings.append(f"Only {max(wall, 0.0):.1f} mm of wall left outside the thread root: at least {max(2.0, 4.0 * lw):.1f} mm keeps it from splitting")
+    if abs(float(axis @ up_v)) < 0.94:
+        warnings.append("This threaded hole is not upright: sideways or tilted threads print with stair-stepped flanks and bind — print the thread axis vertical")
+
+    turns = round((z_end - z_start) / P, 1)
+    depth_word = "through" if through else f"{actual_d:g} mm deep"
+    title = f"Internal thread (Ø{D:g} × {P:g} mm, {depth_word})"
+    desc = (f"Cuts a Ø{D:g} mm coarse 45°-flank internal thread ({P:g} mm pitch, ~{turns:g} turns, {depth_word}, "
+            f"root Ø{2 * r_crest:.2f} mm, {clr:g} mm mating clearance) with a mouth lead-in chamfer.")
+    edit = _edit(
+        edit_id, "hand_thread", title, desc, pieces, op="cut", param=None,
+        intent=_intent("thread", {
+            "kind": "internal", "diameter_mm": D, "pitch_mm": P, "length_mm": actual_d,
+            "clearance_mm": clr, "major_mm": round(2 * r_crest, 2), "minor_mm": round(2 * r_core, 2),
+            "turns": turns,
+        }, shapes),
+    )
+    edit.update(kind="internal", diameter_mm=D, pitch_mm=P, length_mm=actual_d, depth_mm=actual_d,
+                clearance_mm=clr, major_mm=round(2 * r_crest, 2), minor_mm=round(2 * r_core, 2),
+                turns=turns, through=through, warnings=warnings)
+    if wall is not None:
+        edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
+    return edit

@@ -401,3 +401,68 @@ def test_cable_channel_step_exact_and_mcp(tmp_path):
     assert res["edits"]["cc-open"]["exact"]["notes"][0]["how"] == "exact"
     assert res["edits"]["cc-open"]["exact"]["valid"] and res["edits"]["cc-open"]["exact"]["dV"] < -450.0
     assert res["written"]["valid"]
+
+
+# ---------------------------------------------------------------- T-715 modelled coarse 45°-flank threads
+
+
+def test_thread_external_internal_m8_refusal_and_warnings():
+    from fdmcore.booleans import apply_edits
+
+    m = _box(50.0, 40.0, 20.0)
+    # Refuses below M8 and points to heat-set inserts / captive nuts
+    with pytest.raises(ValueError, match="M8"):
+        handshapes.thread_edit(m, [0.0, 0.0, 20.0], [0, 0, 1], kind="external", diameter=6.0)
+
+    # External M10 × 2.0 mm coarse 45°-flank stud (10 mm long)
+    ext = handshapes.thread_edit(m, [-10.0, 0.0, 20.0], [0, 0, 1], kind="external", diameter=10.0, pitch=2.0, length=10.0)
+    assert ext["op"] == "add"
+    assert ext["diameter_mm"] == 10.0 and ext["pitch_mm"] == 2.0 and ext["clearance_mm"] == 0.3
+    assert ext["major_mm"] == pytest.approx(9.85, abs=0.02)
+    assert not ext["warnings"]
+    assert any(s["kind"] == "helix" and s["add"] is True for s in ext["intent"]["shapes"])
+    ext["placed_by_user"] = True
+    refused = []
+    out_e = apply_edits(m, [ext], refused)
+    assert not refused
+    assert 550.0 < out_e.volume() - m.volume() < 750.0
+
+    # Internal M10 × 2.0 mm threaded hole (10 mm deep, clearance 0.3 mm -> root Ø10.15 mm)
+    hole = handshapes.thread_edit(m, [10.0, 0.0, 20.0], [0, 0, 1], kind="internal", diameter=10.0, pitch=2.0, length=10.0)
+    assert hole["op"] == "cut"
+    assert hole["major_mm"] == pytest.approx(10.15, abs=0.02)
+    assert hole["major_mm"] - ext["major_mm"] == pytest.approx(0.3, abs=0.02)
+    assert hole["wall_left_mm"] > 8.0
+    assert not hole["warnings"]
+    assert any(s["kind"] == "helix" and s["add"] is False for s in hole["intent"]["shapes"])
+    hole["placed_by_user"] = True
+    refused = []
+    out_h = apply_edits(m, [hole], refused)
+    assert not refused
+    assert 600.0 < m.volume() - out_h.volume() < 800.0
+
+    # Sideways thread warns strongly to print upright
+    side = handshapes.thread_edit(m, [25.0, 0.0, 10.0], [0, 0, 1], kind="external", diameter=10.0, pitch=2.0, length=8.0)
+    assert any("upright" in w.lower() for w in side["warnings"])
+
+
+def test_thread_step_exact_and_mcp(tmp_path):
+    pytest.importorskip("mcp")
+    pytest.importorskip("manifold3d")
+    from fdmcore import mcp_server as mcp
+
+    mcp.load_part(str(SAMPLES / "l_bracket.stl"))
+    out_stl = tmp_path / "threaded.stl"
+    r = mcp.add_thread([5.0, 0.0, 5.0], str(out_stl), [0, 0, 1], kind="external", diameter=10.0, pitch=2.0, length=10.0)
+    assert "External thread" in r["made"] and r["turns"] >= 3.0 and "left_out" not in r
+    assert load_stl(out_stl.read_bytes()).face_count > 0
+
+    solid_box = _box(40.0, 30.0, 20.0)
+    ext = handshapes.thread_edit(solid_box, [-8.0, 0.0, 20.0], [0, 0, 1], kind="external", diameter=10.0, pitch=2.0, length=10.0, edit_id="th-ext")
+    hole = handshapes.thread_edit(solid_box, [8.0, 0.0, 20.0], [0, 0, 1], kind="internal", diameter=10.0, pitch=2.0, length=10.0, edit_id="th-int")
+    res = _run_brep_step(FIXTURES / "solid_block.step", [ext, hole], tmp_path)
+    assert res["edits"]["th-ext"]["exact"]["notes"][0]["how"] == "exact"
+    assert res["edits"]["th-ext"]["exact"]["valid"] and 550.0 < res["edits"]["th-ext"]["exact"]["dV"] < 750.0
+    assert res["edits"]["th-int"]["exact"]["notes"][0]["how"] == "exact"
+    assert res["edits"]["th-int"]["exact"]["valid"] and -800.0 < res["edits"]["th-int"]["exact"]["dV"] < -600.0
+    assert res["written"]["valid"]
