@@ -12,6 +12,7 @@ from fdmcore.profile import DATA, load_data
 ROOT = Path(__file__).resolve().parents[2]
 SVG_DIR = ROOT / "web" / "img" / "symptoms"
 SAMPLES = ROOT / "web" / "samples"
+CORPUS = Path(__file__).resolve().parent / "corpus"
 
 
 def test_symptoms_schema_svgs_rules_and_calibrations():
@@ -179,3 +180,60 @@ def test_ai_brief_and_message_keys():
 def test_unknown_symptom_raises():
     with pytest.raises(ValueError):
         api.diagnose("not_a_real_symptom")
+
+
+def test_inspect_spot_overhang_on_corpus_pegboard_hook():
+    en = load_messages("en")
+    api.load((CORPUS / "pegboard_hook.stl").read_bytes(), "pegboard_hook.stl")
+    chk = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla"})
+    oh = next(f for f in chk["findings"] if f["rule"] in ("support_marks", "bridge_sag"))
+    z_mid = (oh["bbox"][0][2] + oh["bbox"][1][2]) / 2.0
+    spot = api.inspect_spot([0, 0, 1], z_mm=z_mid, profile={"printer": "bambu_p1s", "material": "pla"}, findings=chk["findings"])
+    sig_ids = {s["id"] for s in spot["signals"]}
+    assert sig_ids & {"steep_overhang", "bridge"}
+    assert spot["layer_index"] >= 2
+    assert spot["summary_message"]["key"] in en
+    for s in spot["signals"]:
+        assert s["message"]["key"] in en
+
+    diag = api.diagnose("rough_overhang", [0, 0, 1], {"printer": "bambu_p1s", "material": "pla"}, findings=[], spot=spot)
+    assert diag["ranked_causes"][0]["id"] == "overhang_too_steep"
+    assert diag["ranked_causes"][0]["confidence"] == "flagged_on_print"
+
+
+def test_inspect_spot_base_corner_and_area_jump_on_corpus_parts():
+    # Base corner on corpus tray.stl
+    api.load((CORPUS / "tray.stl").read_bytes(), "tray.stl")
+    info = api.check([0, 0, 1], {"printer": "prusa_mk4s", "material": "abs"})
+    # tray.stl sits from x=-60..60, y=-40..40, z=0..20 in part coords -> (-59.5, -39.5, 0.2) is a sharp 90 deg bed corner
+    spot_corner = api.inspect_spot(
+        [0, 0, 1],
+        point=[-59.5, -39.5, 0.2],
+        profile={"printer": "prusa_mk4s", "material": "abs"},
+        findings=info["findings"],
+    )
+    sig_ids = {s["id"] for s in spot_corner["signals"]}
+    assert "on_bed" in sig_ids
+    assert "base_corner" in sig_ids
+    assert spot_corner["layer_index"] <= 2
+
+    # Floor-to-wall sudden area jump on corpus ribbed_housing.stl
+    api.load((CORPUS / "ribbed_housing.stl").read_bytes(), "ribbed_housing.stl")
+    rh = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla"})
+    fsl = next(f for f in rh["findings"] if f["rule"] == "floor_shrink_line")
+    z_jump = (fsl["bbox"][0][2] + fsl["bbox"][1][2]) / 2.0
+    spot_jump = api.inspect_spot([0, 0, 1], z_mm=z_jump, profile={"printer": "bambu_p1s", "material": "pla"}, findings=rh["findings"])
+    assert "area_jump" in {s["id"] for s in spot_jump["signals"]}
+
+
+def test_inspect_spot_sideways_hole_on_l_bracket():
+    api.load((SAMPLES / "l_bracket.stl").read_bytes(), "l_bracket.stl")
+    chk = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla"})
+    hole = next(f for f in chk["findings"] if f["rule"] == "sideways_hole_oval")
+    z_hole = (hole["bbox"][0][2] + hole["bbox"][1][2]) / 2.0
+    spot = api.inspect_spot([0, 0, 1], z_mm=z_hole, profile={"printer": "bambu_p1s", "material": "pla"}, findings=chk["findings"])
+    assert "sideways_hole" in {s["id"] for s in spot["signals"]}
+
+    diag = api.diagnose("sagging_hole", [0, 0, 1], {"printer": "bambu_p1s", "material": "pla"}, findings=[], spot=spot)
+    assert diag["ranked_causes"][0]["id"] == "sideways_hole_roof"
+    assert diag["ranked_causes"][0]["confidence"] == "flagged_on_print"

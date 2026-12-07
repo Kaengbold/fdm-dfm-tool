@@ -3215,9 +3215,36 @@ def check_new_ui_fix(browser, site: str) -> str:
         assert "l_bracket.stl" in bar_text, bar_text
         page.locator(".fix-symptom-card[data-symptom='warped_corner']").click()
         page.wait_for_selector("[data-fix-screen='questions']")
+        # T-696: click a spot on the 3D part & adjust the height ring, verify live clues update
+        page.wait_for_selector("[data-role='fix-stage'] canvas", timeout=30_000)
+        page.locator("[data-role='fix-stage']").scroll_into_view_if_needed()
+        page.wait_for_function("() => Boolean(fdmUI.services.picker.data)", timeout=30_000)
+        # Project a solid flat face centroid onto the canvas and click it
+        pt = page.evaluate("""() => {
+          fdmUI.services.stage.resize();
+          const d = fdmUI.services.picker.data;
+          const flats = d.regions.filter((x) => x.kind === 'flat').sort((a, b) => b.area_mm2 - a.area_mm2);
+          for (const r of flats) {
+            const p = fdmUI.services.picker.toClient(r.centroid);
+            if (!p.behind && fdmUI.services.picker.triangleAt(p.x, p.y) >= 0) return p;
+          }
+          return fdmUI.services.picker.toClient(d.regions[0].centroid);
+        }""")
+        page.mouse.move(pt["x"], pt["y"])
+        page.wait_for_timeout(150)
+        page.mouse.click(pt["x"], pt["y"])
+        page.wait_for_function("() => /Layer \\d+/i.test(document.querySelector('[data-role=\"fix-spot-clues\"]')?.textContent ?? '')", timeout=30_000)
+        clicked_clue = page.locator("[data-role='fix-spot-clues']").inner_text()
+        assert "Layer" in clicked_clue, clicked_clue
+        # Move height slider to bed (0.2 mm) -> clues update to layer 1/2 on the bed
+        page.locator("input[data-role='fix-height-slider']").fill("0.2")
+        page.wait_for_function("() => /Right on the bed/i.test(document.querySelector('[data-role=\"fix-spot-clues\"]')?.textContent ?? '')", timeout=30_000)
+        bed_clue = page.locator("[data-role='fix-spot-clues']").inner_text()
+        assert bed_clue != clicked_clue, (clicked_clue, bed_clue)
         page.locator("[data-role='fix-show-causes']").click()
         page.wait_for_selector("[data-fix-screen='results']")
         assert page.locator("[data-role='fix-part-evidence']").is_visible(), "part findings not carried into Fix"
+        assert page.locator("[data-role='fix-spot-evidence']").is_visible(), "spot clues not shown on results"
         first_cause = page.locator(".fix-cause").first
         assert first_cause.get_attribute("data-cause") == "shrinkage_no_enclosure"
         assert first_cause.get_attribute("data-confidence") == "flagged_on_print"
