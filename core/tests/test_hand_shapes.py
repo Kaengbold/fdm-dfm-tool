@@ -966,3 +966,58 @@ def test_keyhole_slot_all_orientations_volume_intent_and_refusals():
         api.hand_keyhole([0, 0, 4.0], UP, size="M4")
     with pytest.raises(ValueError, match="size must be"):
         api.hand_keyhole([0, 0, 4.0], UP, size="M9")
+
+
+# ---------------------------------------------------------------- T-706 zip-tie slot & anchor bridge
+
+
+def test_ziptie_through_slot_and_anchor_bridge_volume_intent_and_refusals():
+    """Zip-tie pass-through slot (with 45° peaked roof on vertical faces when wide) and flush anchor bridge
+    (two short slots joined under a 2.5 mm strap with 45° bend ramps): exact prism intents, plausible volumes,
+    solid strap verified by cross-section, and thin-wall refusal for the anchor bridge."""
+    from shapely.geometry import Point
+    from fdmcore.slicer import section
+
+    part = _boxes(((-20, -15, 0), (20, 15, 10)))
+
+    # 1. Through-wall slot on top face: standard 3.6 mm tie -> 4.2 × 1.9 mm × 10 mm = 79.8 mm³.
+    thru = api.hand_ziptie([0, 0, 10], UP, kind="through", size="standard")
+    assert thru["title"] == "Zip-tie slot (3.6 mm tie, through)" and thru["op"] == "cut" and thru["warnings"] == []
+    assert [s["kind"] for s in thru["intent"]["shapes"]] == ["prism"] and not thru["intent"]["shapes"][0]["add"]
+    out_thru = _applied(part, thru)
+    assert part.volume() - out_thru.volume() == pytest.approx(4.2 * 1.9 * 10.0, rel=0.02)
+    assert not section(out_thru.triangles, 5.0).covers(Point(0.0, 0.0))
+
+    # 2. Through-wall slot on a vertical side face: standard 4.2 mm > sag_from_mm (4.0) gets a 45° peaked roof.
+    side = api.hand_ziptie([20, 0, 5], UP, kind="through", size="standard")
+    assert side["peaked_roof"] is True and [s["kind"] for s in side["intent"]["shapes"]] == ["prism"]
+    out_side = _applied(part, side)
+    # 40 mm through-wall: rect (4.2 × 1.9 = 7.98) + 45° roof trapezoid ((4.2 + 0.5)/2 × 1.85 ≈ 4.35) -> ~493 mm³.
+    assert part.volume() - out_side.volume() == pytest.approx((4.2 * 1.9 + 0.5 * (4.2 + 0.5) * 1.85) * 40.0, rel=0.03)
+
+    # 3. Flush anchor bridge on top face: solid 5 × 2.5 mm strap at z ∈ [7.5, 10], open tunnel below at z ∈ [5.6, 7.5],
+    # two open entry slots at y = ±(2.5 + 1.4) = ±3.9.
+    br = api.hand_ziptie([0, 0, 10], UP, kind="bridge", size="standard", bridge=5.0)
+    assert br["title"] == "Zip-tie anchor bridge (3.6 mm tie, 5 mm strap)" and br["op"] == "cut" and br["warnings"] == []
+    assert [s["kind"] for s in br["intent"]["shapes"]] == ["prism"]
+    out_br = _applied(part, br)
+    rem_br = part.volume() - out_br.volume()
+    # Two entry slots (2 × 2.8 × 2.5 = 14) + bottom tunnel (10.6 × 1.9 - 1.68² ≈ 17.3) = 31.3 mm² × 4.2 ≈ 131.5 mm³.
+    assert 120 < rem_br < 148, rem_br
+    # At z = 9.0 (strap level): centre y = 0 is SOLID (the strap!), entry slots at y = ±3.8 are OPEN.
+    s_strap = section(out_br.triangles, 9.0)
+    assert s_strap.covers(Point(0.0, 0.0))
+    assert not s_strap.covers(Point(0.0, 3.8))
+    assert not s_strap.covers(Point(0.0, -3.8))
+    # At z = 6.5 (tunnel under strap): centre y = 0 is OPEN; below tunnel at z = 4.0 is SOLID.
+    assert not section(out_br.triangles, 6.5).covers(Point(0.0, 0.0))
+    assert section(out_br.triangles, 4.0).covers(Point(0.0, 0.0))
+
+    # Thin wall refuses anchor bridge cleanly; invalid kind/size refuse cleanly.
+    _boxes(((-20, -15, 0), (20, 15, 3.0)))
+    with pytest.raises(ValueError, match="only 3.0 mm thick"):
+        api.hand_ziptie([0, 0, 3.0], UP, kind="bridge", size="standard")
+    with pytest.raises(ValueError, match="kind must be"):
+        api.hand_ziptie([0, 0, 3.0], UP, kind="bad")
+    with pytest.raises(ValueError, match="size must be"):
+        api.hand_ziptie([0, 0, 3.0], UP, size="huge")

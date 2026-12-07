@@ -2271,6 +2271,22 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"{title_kh} −{removed_kh:.0f} mm³, exact in the STEP")
+        # T-706: Zip-tie flush anchor bridge on solid_block.step's top face (offset from keyhole), exact in the STEP.
+        page.locator("[data-tool=ziptie]").click()
+        page.wait_for_selector("[data-role=hand-ziptie]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.get_by_role("radio", name="Anchor bridge").click()
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [13, 0, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_zt = page.locator("[data-role=hand-preview] b").inner_text()
+        assert title_zt == "Zip-tie anchor bridge (3.6 mm tie, 5 mm strap)", title_zt
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        removed_zt = -_tools_apply(page)
+        assert 115 < removed_zt < 155, removed_zt
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"{title_zt} −{removed_zt:.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

@@ -1346,6 +1346,26 @@ def add_keyhole_slot(point: list[float], output_path: str, up: list[float], size
 
 
 @server.tool()
+def add_ziptie_slot(point: list[float], output_path: str, up: list[float], kind: str = "through",
+                    size: str = "standard", bridge: float = 5.0, angle: float = 0.0,
+                    printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Zip-tie slot / anchor bridge: cuts a pass-through slot (``kind="through"``, with a 45°
+    peaked top on upright faces when wide) or a flush anchor bridge (``kind="bridge"``, two short slots joined under
+    a solid strap with 45° bend ramps) at the flat face ``point`` (part coordinates) for ``size`` ("small" 2.5 mm,
+    "standard" 3.6 mm, or "heavy" 4.8 mm cable tie). ``warnings`` in plain words. Saved as STL at ``output_path``
+    and loaded as the part."""
+    edit = api.hand_ziptie(point, up, kind, size, bridge, angle, _profile(printer, material, nozzle))
+    out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+           "slot_width_mm": edit["slot_width_mm"], "slot_height_mm": edit["slot_height_mm"],
+           "depth_mm": edit["depth_mm"],
+           **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    for k in ("bridge_length_mm", "strap_thickness_mm", "peaked_roof"):
+        if k in edit:
+            out[k] = edit[k]
+    return out
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1448,6 +1468,7 @@ API_TOOLS = {
     "hand_boss": "add_mounting_boss",
     "hand_foot_recess": "add_foot_recess",
     "hand_keyhole": "add_keyhole_slot",
+    "hand_ziptie": "add_ziptie_slot",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }
