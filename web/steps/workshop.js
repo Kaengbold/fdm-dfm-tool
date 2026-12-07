@@ -24,6 +24,7 @@ import { HAND_TOOLS } from "./handtools.js";
 import { MORE_TOOLS } from "./handmore.js";
 import { splitTool } from "./tools/split.js";
 import { stepNoteLines } from "./done.js";
+import { ghostLabels, toolIcon, toolPicture } from "./problemanim.js";
 
 const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
 
@@ -220,13 +221,20 @@ function showGhosts(store, services, hoverFix = null) {
   const s = store.get();
   const hoverIds = hoverFix?.editIds ?? [];
   const preview = active ? TOOLS[active].preview() : null;
-  const key = JSON.stringify([designItems(s).map((p) => p.id), hoverIds, store.deps("model"), preview?.id ?? null]);
+  const key = JSON.stringify([active, designItems(s).map((p) => p.id), hoverIds, store.deps("model"), preview?.id ?? null]);
   if (key === ghostKey) return;
   ghostKey = key;
   const pending = designItems(s).flatMap(editsOf);
   const hover = hoverIds.map((id) => res?.design?.edits.find((e) => e.id === id)).filter((e) => e && !pending.includes(e));
   const shown = preview ? [{ ...preview, mesh: preview.mesh instanceof Float32Array ? preview.mesh : f32(preview.mesh) }] : [];
   services.stage.showGhosts(editPieces([...pending, ...hover, ...shown]));
+  if (active && preview && shown[0]?.mesh?.length) {
+    const labels = ghostLabels(active, preview, t);
+    const anchor = meshTopCenter(shown[0].mesh) ?? lastPick?.point ?? null;
+    services.stage.showGhostLabels(anchor, labels);
+  } else {
+    services.stage.clearGhostLabels();
+  }
 }
 
 function frameFinding(f, services) {
@@ -274,6 +282,19 @@ function meshCenter(mesh) {
   return [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2];
 }
 
+/** Top-centre anchor of a ghost mesh in part coordinates so pinned size labels sit cleanly above the feature (T-683). */
+function meshTopCenter(mesh) {
+  if (!mesh?.length) return null;
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < mesh.length; i += 3) {
+    const x = mesh[i], y = mesh[i + 1], z = mesh[i + 2];
+    if (x < x0) x0 = x; if (x > x1) x1 = x;
+    if (y < y0) y0 = y; if (y > y1) y1 = y;
+    if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  return [(x0 + x1) / 2, (y0 + y1) / 2, z1];
+}
+
 /** Keep the Cut plane centred on the open tool's current feature and square to the clicked face (T-682). */
 function syncCutAnchor(services) {
   const preview = active ? TOOLS[active].preview() : null;
@@ -302,6 +323,7 @@ function closeHand(services) {
   active = null;
   lastPick = null;
   cutAnchorKey = null;
+  services.stage.clearGhostLabels();
   setStageView(services, "solid");
   services.rerender();
 }
@@ -356,7 +378,8 @@ function viewBar(services) {
 
 function toolCards(go, store, services) {
   const card = (c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id }, onclick: () => (c.hand ? openHand(c.hand, store, services) : c.open(go)) },
-    h("b", {}, t(`workshop.tool.${c.id}`)), h("span", {}, t(`workshop.tool.${c.id}.line`)));
+    h("span", { class: "shop-tool__head" }, toolIcon(c.id), h("b", {}, t(`workshop.tool.${c.id}`))),
+    h("span", { class: "shop-tool__line" }, t(`workshop.tool.${c.id}.line`)));
   return h("div", { class: "shop-groups", dataset: { role: "shop-tools" } }, GROUPS.map((g) => h("div", { class: "shop-group" },
     h("h4", {}, t(`workshop.group.${g}`)), h("div", { class: "shop-tools" }, TOOL_CARDS.filter((c) => c.group === g).map(card)))));
 }
@@ -495,7 +518,8 @@ registerStep("workshop", {
       workLine();
       const sec = h("section", { class: "shop-sec shop-hand", dataset: { role: `hand-${active}` } },
         h("div", { class: "shop-hand__head" }, h("h3", {}, t(`workshop.tool.${active}`)),
-          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => closeHand(services) })));
+          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => closeHand(services) })),
+        toolPicture(active));
       TOOLS[active].render({ body: sec, store, services });
       body.append(sec);
       const batch = batchBox(store, services);
@@ -530,6 +554,7 @@ registerStep("workshop", {
     services.stage.onViewChange = null;
     setStageView(services, "solid");
     services.stage.clearGhosts();
+    services.stage.clearGhostLabels();
     services.stage.clearMarker();
     services.stage.hideField();
     ghostKey = null;

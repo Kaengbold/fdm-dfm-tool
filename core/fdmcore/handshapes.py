@@ -434,6 +434,8 @@ def hole_edit(mesh: Mesh, point, up, size: str = "M3", kind: str = "insert", dep
                  intent=_intent("hole", {"diameter_mm": hole_d, "depth_mm": hole_depth}, shapes))
     if "add" in ops:
         edit["piece_ops"] = ops
+    if wall is not None:
+        edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
     edit["warnings"] = warnings
     return edit
 
@@ -1280,6 +1282,8 @@ def magnet_edit(mesh: Mesh, point, up, diameter: float = 6.0, height: float = 2.
         desc = (f"Cuts an open Ø{pocket_d:.1f} × {pocket_h:.1f} mm pocket into this face "
                 f"(+{MAGNET_CLEARANCE_D_MM:g} mm diameter, +{MAGNET_CLEARANCE_H_MM:g} mm height press-fit clearance) "
                 "so the magnet presses in flush after printing.")
+        if wall is not None:
+            extra["wall_left_mm"] = round(max(0.0, float(wall)), 2)
     elif kind == "closed":
         need = skin + pocket_h + MAGNET_FLOOR_MM
         if t < need - 1e-6:
@@ -1308,7 +1312,9 @@ def magnet_edit(mesh: Mesh, point, up, diameter: float = 6.0, height: float = 2.
         desc = (f"Cuts a hidden Ø{pocket_d:.1f} × {pocket_h:.1f} mm pocket {skin:.1f} mm ({roof_layers} layers) below this face "
                 f"(+{MAGNET_CLEARANCE_D_MM:g} mm diameter, +{MAGNET_CLEARANCE_H_MM:g} mm height clearance). "
                 f"Pause the print before layer {pause_layer} (at {pause_z:.2f} mm) to drop the magnet in, then carry on.")
-        extra = {"pause_layer": int(pause_layer), "pause_z_mm": round(float(pause_z), 2), "top_z_mm": round(float(top_z), 3)}
+        extra = {"pause_layer": int(pause_layer), "pause_z_mm": round(float(pause_z), 2),
+                 "top_z_mm": round(float(top_z), 3), "roof_mm": round(float(skin), 2),
+                 "wall_left_mm": round(max(0.0, float(wall)), 2)}
     else:  # side slot
         need = skin + pocket_h + MAGNET_FLOOR_MM
         if t < need - 1e-6:
@@ -1353,7 +1359,8 @@ def magnet_edit(mesh: Mesh, point, up, diameter: float = 6.0, height: float = 2.
         title = f"Side magnet slot (Ø{d:g} × {h:g} mm)"
         desc = (f"Cuts a {pocket_d:.1f} × {pocket_h:.1f} mm slot {skin:.1f} mm below this face, entering from the nearest side "
                 f"({length:.1f} mm away), with two {lip:g} mm bumps near the mouth that the magnet clicks past — no pause or glue needed.")
-        extra = {"slot_length_mm": round(float(length), 2), "bump_lip_mm": round(float(lip), 2)}
+        extra = {"slot_length_mm": round(float(length), 2), "bump_lip_mm": round(float(lip), 2),
+                 "roof_mm": round(float(skin), 2)}
 
     edit = _edit(edit_id, "hand_magnet", title, desc, pieces, op="cut", param=None,
                  intent=_intent("hole" if kind != "closed" else "void",
@@ -2099,6 +2106,8 @@ def foot_recess_edit(mesh: Mesh, point, up, diameter: float = 10.0, depth: float
                  intent=_intent("hole", {"diameter_mm": round(pocket_d, 2), "depth_mm": dep, "chamfer_mm": chamfer}, shapes))
     edit["warnings"] = warnings
     edit.update({"pocket_diameter_mm": round(pocket_d, 2), "depth_mm": dep, "chamfer_mm": chamfer})
+    if wall is not None:
+        edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
     return edit
 
 
@@ -2696,6 +2705,8 @@ def press_fit_edit(mesh: Mesh, point, up, kind: str = "hole", diameter: float = 
         op = "cut"
         extra = {"kind": "hole", "partner_mm": D, "bore_diameter_mm": bore_d, "tip_diameter_mm": tip_d,
                  "depth_mm": round(float(actual_d), 2), "through": through, "ribs": n_ribs, "chamfer_mm": chamfer}
+        if wall is not None:
+            extra["wall_left_mm"] = round(max(0.0, float(wall)), 2)
     else:
         t = thickness_at(mesh, p, -n)
         if t < 0.4:
