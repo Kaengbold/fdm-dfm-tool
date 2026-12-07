@@ -640,4 +640,35 @@ export const supportWallsTool = makeTool("supportwalls", supportWallsState,
 supportWallsTool.fresh = () => ({ point: null });
 supportWallsTool.onPick = pickAt(supportWallsTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };
+// ---------- Snap-off bed anchor (T-690) ----------
+
+const bedAnchorState = { where: "edge", diameter: 14, padLayers: 2, gap: 1.2, tabWidth: 1.2, count: 3, point: null, edit: null, error: null, busy: false };
+const bedAnchorReady = () => bedAnchorState.where === "around" || bedAnchorState.point;
+export const bedAnchorTool = makeTool("bedanchor", bedAnchorState,
+  (s, services) => call(services, "hand_bed_anchor", { point: bedAnchorState.point ?? [0, 0, 0], up: TOOLS_UP,
+    diameter: bedAnchorState.diameter, pad_layers: bedAnchorState.padLayers, gap: bedAnchorState.gap,
+    tab_width: bedAnchorState.tabWidth, around: bedAnchorState.where === "around", count: bedAnchorState.count,
+    profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const ask = () => { if (bedAnchorReady()) tool.ask(store, services); };
+    const num = (key, label, opts) => NumberField({ label, value: st[key], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) { st[key] = v; ask(); } } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.bedanchor.how")),
+      SegmentedControl({ label: t("hand.bedanchor.where"), size: "small", value: st.where,
+        options: ["edge", "around"].map((v) => ({ value: v, label: t(`hand.bedanchor.${v}`) })),
+        onChange: (v) => { st.where = v; st.edit = null; ask(); services.rerender(); } }),
+      st.where === "around" ? NumberField({ label: t("hand.bedanchor.count"), value: st.count, min: 2, max: 6,
+        onChange: (v) => { if (v != null && v !== st.count) { st.count = v; ask(); } } }) : null,
+      h("div", { class: "shop-fields" },
+        num("diameter", t("hand.bedanchor.diameter"), { min: 8, max: 25, units: [{ value: "mm", label: "mm" }] }),
+        num("padLayers", t("hand.bedanchor.padLayers"), { min: 1, max: 3 })),
+      h("div", { class: "shop-fields" },
+        num("gap", t("hand.bedanchor.gap"), { min: 0.8, max: 2.5, units: [{ value: "mm", label: "mm" }] }),
+        num("tabWidth", t("hand.bedanchor.tabWidth"), { min: 0.8, max: 2.5, units: [{ value: "mm", label: "mm" }] })));
+    status(tool, body, store, services, bedAnchorReady() ? null : t("hand.bedanchor.pick"));
+  });
+bedAnchorTool.fresh = () => ({ point: null, where: "edge" });
+bedAnchorTool.onPick = (hit, store, services) => { bedAnchorState.where = "edge"; bedAnchorState.point = hit.point; bedAnchorTool.ask(store, services); };
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };

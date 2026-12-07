@@ -172,6 +172,7 @@ export const TOOL_ICONS = {
   bridge: ["M4 6h16v13H4z", "M8 19v-6h8v6", "M10 13V6h4v7", "M8 13h8"],
   sidebrace: ["M6 19V5h4v14z", "M12 19V7l7 12z", "M10 10h2", "M10 14h2", "M4 19h16"],
   supportwalls: ["M4 5h16v4H4z", "M6 19v-8", "M10 19v-8", "M14 19v-8", "M18 19v-8", "M5 19h14"],
+  bedanchor: ["M4 18h16", "M7 18V8h6v10", "M13 17h3", "M16 18a3 3 0 1 1 5 0"],
   vent: ["M4 6l16 0", "M5 10l4-2 4 2v4l-4 2-4-2z", "M13 10l4-2 2 1v6l-2 1-4-2z"],
   tolerances: ["M8 5v14", "M16 5v14", "M8 12h8", "M10 9l-2 3 2 3", "M14 9l2 3-2 3"],
   hole: ["M4 5h16v14H4z", "M9 5v9h6V5", "M9 14l3 2 3-2"],
@@ -283,6 +284,14 @@ function drawToolScene(id) {
         s("rect", { x: 138, y: 31, width: 6, height: 30, class: "pa-fix-add" }),
         s("rect", { x: 168, y: 31, width: 6, height: 30, class: "pa-fix-add" }),
         s("rect", { x: 76, y: 60, width: 100, height: 4, class: "pa-fix-add" }));
+    case "bedanchor":
+      return svg(base,
+        s("line", { x1: 16, y1: 60, x2: 204, y2: 60, class: "pa-bed" }),
+        s("rect", { x: 84, y: 18, width: 52, height: 42, rx: 14, class: "pa-part" }),
+        s("rect", { x: 64, y: 57, width: 22, height: 3, class: "pa-fix-add" }),
+        s("ellipse", { cx: 48, cy: 58, rx: 18, ry: 4, class: "pa-fix-add" }),
+        s("rect", { x: 134, y: 57, width: 22, height: 3, class: "pa-fix-add" }),
+        s("ellipse", { cx: 172, cy: 58, rx: 18, ry: 4, class: "pa-fix-add" }));
     case "vent":
       return svg(base,
         s("rect", { x: 34, y: 12, width: 152, height: 52, rx: 4, class: "pa-part" }),
@@ -574,6 +583,14 @@ export function ghostLabels(toolId, edit, translate = t) {
       }
       if (edit.z_gap_mm != null && edit.gap_layers != null) {
         push(translate("hand.label.zGapLayers", { mm: fmt2(edit.z_gap_mm), count: edit.gap_layers }), "info");
+      }
+      break;
+    case "bedanchor":
+      if (edit.diameter_mm != null && edit.pad_height_mm != null) {
+        push(translate("hand.label.diamDepth", { d: fmt1(edit.diameter_mm), h: fmt2(edit.pad_height_mm) }), "main");
+      }
+      if (edit.tab_height_mm != null && edit.count != null) {
+        push(translate("hand.label.anchorTabs", { count: edit.count, mm: fmt2(edit.tab_height_mm) }), "info");
       }
       break;
     default:

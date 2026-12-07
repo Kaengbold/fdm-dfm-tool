@@ -2493,6 +2493,15 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"support walls not exact in STEP: {notes}"
         done.append(f"{title} +{added_walls:.0f} mm³ (overhang supported), exact in the STEP")
+        # Snap-off bed anchor (T-690) on round dumbbell.step (where mouse ears refuse): bed contact grows, exact in STEP.
+        _tools_open(page, site, "Dumbbell", "dumbbell.step")
+        title = _tools_place(page, "bedanchor", [15, 0, 0.5])
+        assert "bed anchor" in title.lower(), title
+        added_anc = _tools_apply(page)
+        assert 55 < added_anc < 70, added_anc  # Ø14 x 0.4 mm pad (~61.6 mm³) + 1-layer tab
+        notes = _tools_step(page)
+        assert not notes, f"bed anchor not exact in STEP: {notes}"
+        done.append(f"{title} +{added_anc:.1f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

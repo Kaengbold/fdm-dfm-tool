@@ -415,3 +415,90 @@ def test_support_walls_exact_in_step(tmp_path):
     assert out["written"]["valid"] and out["written"]["solids"] == 2
 
 
+# ---------------------------------------------------------------- T-690 snap-off bed anchor
+
+
+def test_bed_anchor_grows_bed_contact_on_round_base(tmp_path):
+    """Snap-off bed anchor works on round dumbbell.stl (where mouse ears refuse), grows bed contact,
+    clears small_bed_contact on a tiny round cylinder, and stays 1 exact solid."""
+    from pathlib import Path
+    from shapely.geometry import Point
+    from fdmcore import mcp_server
+    from fdmcore.slicer import section
+
+    dumb = Path(__file__).resolve().parents[2] / "web" / "samples" / "dumbbell.stl"
+    api.load(dumb.read_bytes(), name="dumbbell.stl")
+    area_before = section(api._require().mesh.triangles, 0.1).area
+    edit = api.hand_bed_anchor([15.0, 0.0, 0.5], [0, 0, 1],
+                               profile={"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    assert edit["role"] == "designed_support"
+    assert edit["support"]["kind"] == "bed_anchor"
+    assert edit["tab_height_mm"] == pytest.approx(0.20, abs=1e-3)
+    assert edit["pad_height_mm"] == pytest.approx(0.40, abs=1e-3)
+    assert [s["kind"] for s in edit["intent"]["shapes"]] == ["ring", "prism"]
+
+    refused: list[dict] = []
+    combined = apply_edits(api._require().mesh, [edit], refused=refused)
+    assert not refused
+    info = inspect_mesh(combined)
+    assert info["closed"] and info["pieces"] == 1
+    area_after = section(combined.triangles, 0.1).area
+    assert area_after - area_before > 140.0  # Ø14 mm pad ≈ 154 mm² + tab
+
+    # Round cylinder Ø8 x 30 mm: mouse ears refuse ("round"), small_bed_contact & tipping_risk fire -> 3 anchors clear both.
+    cyl = Mesh(extrude(Point(0.0, 0.0).buffer(4.0, 32), 0.0, 30.0))
+    api.load(to_binary_stl(cyl), name="tiny_cyl.stl")
+    with pytest.raises(ValueError, match="round"):
+        api.hand_ears([4.0, 0.0, 0.5], [0, 0, 1])
+    before_cyl = api.check([0, 0, 1])
+    assert any(f["rule"] == "small_bed_contact" for f in before_cyl["findings"])
+    around_edit = api.hand_bed_anchor([4.0, 0.0, 0.5], [0, 0, 1], around=True, count=3)
+    assert around_edit["count"] == 3
+    comb_cyl = apply_edits(cyl, [around_edit])
+    assert inspect_mesh(comb_cyl)["pieces"] == 1
+    api.load(to_binary_stl(comb_cyl), name="tiny_cyl_anc.stl", keep_together=True,
+             designed_supports=[around_edit["support"]])
+    after_cyl = api.check([0, 0, 1])
+    rules_cyl = {f["rule"] for f in after_cyl["findings"]}
+    assert "small_bed_contact" not in rules_cyl
+    assert "tipping_risk" not in rules_cyl
+    assert "first_layer_detail" not in rules_cyl
+
+    # TPU warning and MCP add_bed_anchor.
+    api.load(to_binary_stl(cyl), name="tiny_cyl.stl")
+    tpu = api.hand_bed_anchor([4.0, 0.0, 0.5], [0, 0, 1],
+                              profile={"printer": "bambu_p1s", "material": "tpu_95a", "nozzle": "0.4"})
+    assert any("flush cutters" in w.lower() for w in tpu["warnings"])
+
+    api.load(dumb.read_bytes(), name="dumbbell.stl")
+    mcp_res = mcp_server.add_bed_anchor([15.0, 0.0, 0.5], str(tmp_path / "dumb_anc.stl"), [0, 0, 1])
+    assert mcp_res["count"] == 1 and mcp_res["tab_height_mm"] == pytest.approx(0.20, abs=1e-3)
+
+
+def test_bed_anchor_exact_in_step(tmp_path):
+    """Bed anchor on round dumbbell.step applies with exact ring + prism faces and stays 1 valid solid."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    node = shutil.which("node")
+    if not node or not (root / "tools" / "node_modules" / "replicad-opencascadejs").exists():
+        pytest.skip("needs node and replicad-opencascadejs")
+    api.load((root / "web" / "samples" / "dumbbell.stl").read_bytes(), name="dumbbell.stl")
+    edit = api.hand_bed_anchor([15.0, 0.0, 0.5], [0, 0, 1])
+    plain = {k: (np.frombuffer(v, "<f4").tolist() if k == "mesh" else v) for k, v in edit.items() if not k.startswith("_")}
+    epath = tmp_path / "anchor.json"
+    epath.write_text(json.dumps([plain]))
+    proc = subprocess.run([node, str(root / "tools" / "check_brep_edits.mjs"),
+                           str(root / "web" / "samples" / "dumbbell.step"), str(epath)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    r = out["edits"][edit["id"]]["exact"]
+    assert r["valid"] and r["solids"] == 1 and [n["how"] for n in r["notes"]] == ["exact"]
+    assert out["written"]["valid"] and out["written"]["solids"] == 1
+
+
+
