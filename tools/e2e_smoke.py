@@ -1803,6 +1803,10 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         _tools_open(page, site, "Mushroom", "mushroom.step")
         groups = page.locator("[data-role=shop-tools] .shop-group h4").all_inner_texts()
         assert len(groups) == 4, groups
+        # T-683: every tool card has its inline SVG icon.
+        card_count = page.locator("[data-role=shop-tools] [data-tool]").count()
+        icon_count = page.locator("[data-role=shop-tools] [data-tool] svg[data-icon]").count()
+        assert card_count >= 20 and icon_count == card_count, (card_count, icon_count)
         title = _tools_place(page, "ledge", [12, 12, 20])
         assert title == "45° fill under this ledge", title
         added = _tools_apply(page)
@@ -1814,6 +1818,7 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.locator("[data-tool=hole]").click()
         page.wait_for_selector("[data-role=hand-hole]")
         assert page.locator(".stage").get_attribute("data-view") == "xray"
+        assert page.locator("[data-role=tool-pic][data-tool=hole] svg").count() == 1
         page.get_by_role("radio", name="Nut").click()
         page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-5, -5, 26])
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
@@ -1860,6 +1865,14 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         )
         title = page.locator("[data-role=hand-preview] b").inner_text()
         assert title == "M3 bolt hole with nut pocket", title
+        # T-683: size & wall-left labels pinned to the ghost follow the camera when it turns.
+        hole_labels = page.locator("[data-role=ghost-labels] [data-role=ghost-label]").all_inner_texts()
+        assert any("Ø" in s for s in hole_labels) and any("Wall left" in s for s in hole_labels), hole_labels
+        pos_iso = page.evaluate("() => { const e = document.querySelector('[data-role=ghost-labels]'); return [Number(e?.dataset.x), Number(e?.dataset.y)]; }")
+        page.evaluate("() => fdmUI.services.stage.view('top')")
+        pos_top = page.evaluate("() => { const e = document.querySelector('[data-role=ghost-labels]'); return [Number(e?.dataset.x), Number(e?.dataset.y)]; }")
+        page.evaluate("() => fdmUI.services.stage.view('iso')")
+        assert abs(pos_iso[0] - pos_top[0]) + abs(pos_iso[1] - pos_top[1]) > 5, (pos_iso, pos_top)
         shot_h = OUT / "workshop_hole_1280x720.png"
         page.screenshot(path=str(shot_h))
         assert _stage_ghost_pixels(shot_h, page.locator(".stage-canvas").bounding_box(), "red") > 0
@@ -1873,6 +1886,7 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
         page.get_by_role("button", name="All tools").click()
         assert page.locator(".stage").get_attribute("data-view") == "solid"
+        assert page.locator("[data-role=ghost-labels]").count() == 0
         assert page.evaluate("() => !fdmUI.services.stage.renderer.localClippingEnabled && !fdmUI.services.stage._cutPart")
         # Check the queued edit's exact CAD centre landed at (-10, -10, 26) (10 mm from both edges).
         hole_center = page.evaluate("() => fdmUI.store.get().pending.at(-1)?.edits?.[0]?.intent?.shapes?.[0]?.center")
@@ -1949,6 +1963,9 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         }""")
         assert cut_info["clip"] and cut_info["cap"], cut_info
         assert cut_info["dist"] < 0.05 and cut_info["dotFace"] < 1e-4, cut_info
+        assert page.locator("[data-role=tool-pic][data-tool=magnet] svg").count() == 1
+        mag_labels = page.locator("[data-role=ghost-labels] [data-role=ghost-label]").all_inner_texts()
+        assert any("Ø" in s for s in mag_labels) and any("pause at layer 23" in s for s in mag_labels) and any("Wall left" in s for s in mag_labels), mag_labels
         shot_mcut = OUT / "workshop_magnet_cut_1280x720.png"
         page.screenshot(path=str(shot_mcut))
         assert _stage_ghost_pixels(shot_mcut, page.locator(".stage-canvas").bounding_box(), "red") > 0, "closed magnet cut ghost not visible"

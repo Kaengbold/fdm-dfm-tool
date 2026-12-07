@@ -9,7 +9,9 @@
 .shop-tool { display: grid; gap: var(--s-1); align-content: start; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r);
   background: var(--surface-raised); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .shop-tool:hover { border-color: var(--accent); background: var(--accent-soft); }
-.shop-tool span { font-size: var(--fs-sm); color: var(--text-2); }
+.shop-tool__head { display: flex; align-items: flex-start; gap: var(--s-2); }
+.shop-tool__icon { width: 20px; height: 20px; flex: none; fill: none; stroke: var(--accent-text); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.shop-tool__line { font-size: var(--fs-sm); color: var(--text-2); }
 .shop-batch { display: grid; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--accent); border-radius: var(--r); background: var(--surface-raised); }
 .shop-batch p { margin: 0; }
 .shop-downloads { flex-wrap: wrap; }
@@ -49,3 +51,32 @@
 .place-pill--u { border-color: var(--accent); color: var(--accent-text); }
 .place-pill--v { border-color: var(--ov-load); color: var(--ov-load); }
 .place-pill--snap { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
+
+/* "How it prints" picture strip at the top of each open tool (T-683). */
+.tool-pic { display: grid; gap: var(--s-1); margin: 0; padding: var(--s-2); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-sunken); }
+.tool-pic__svg { width: 100%; height: auto; max-height: 76px; }
+.tool-pic__cap { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.35; }
+.tp-infill { stroke: var(--line-strong); stroke-width: 1.2; stroke-dasharray: 2 2; }
+.tp-wall-ring { fill: none; stroke: var(--accent); stroke-width: 2.2; }
+.tp-accent-arrow { stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+.tp-pause-line { stroke: var(--warn); stroke-width: 1.6; stroke-dasharray: 4 2.5; }
+.tp-drop-piece { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; animation: tp-drop 2.4s ease-in-out infinite; }
+.tp-pin { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+.tp-layer-line { stroke: var(--good); stroke-width: 1.4; stroke-dasharray: 4 2; }
+@keyframes tp-drop { 0%, 15% { transform: translateY(-10px); opacity: 0.4; } 55%, 85% { transform: translateY(0); opacity: 1; } 100% { transform: translateY(-10px); opacity: 0.4; } }
+@media (prefers-reduced-motion: reduce) {
+  .tool-pic__svg * { animation: none !important; }
+}
+
+/* Size labels pinned to the active tool's 3D ghost (T-683): follow the ghost on camera orbit/view change. */
+.ghost-labels { position: absolute; transform: translate(-50%, -100%); pointer-events: none; z-index: 5;
+  display: flex; flex-direction: column; align-items: center; gap: var(--s-1); padding-bottom: var(--s-2); }
+.ghost-labels[hidden] { display: none; }
+.ghost-labels__stack { display: flex; flex-direction: column; align-items: center; gap: var(--s-1); }
+.ghost-label { padding: var(--s-1) var(--s-2); border-radius: var(--r-pill); font: 700 var(--fs-xs)/1.15 var(--font-mono);
+  white-space: nowrap; box-shadow: var(--shadow-pop); background: var(--surface-raised); color: var(--text);
+  border: 1px solid var(--line-strong); }
+.ghost-label.is-main { border-color: var(--accent); color: var(--accent-text); }
+.ghost-label.is-warn { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
+.ghost-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); border: 1.5px solid var(--surface-raised);
+  box-shadow: var(--shadow-pop); }
