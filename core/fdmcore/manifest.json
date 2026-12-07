@@ -24,6 +24,7 @@
  "data/symptoms.yaml",
  "data/thermal.yaml",
  "data/thresholds.yaml",
+ "diagnose.py",
  "export3mf.py",
  "faceframe.py",
  "fea.py",
