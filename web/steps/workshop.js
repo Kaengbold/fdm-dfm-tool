@@ -62,6 +62,7 @@ export const TOOL_CARDS = [
   { id: "piphinge", group: "fit", hand: "piphinge", inside: true },
   { id: "split", group: "fit", hand: "split" },
   { id: "text", group: "label", hand: "text" },
+  { id: "labelplate", group: "label", hand: "labelplate" },
 ];
 const GROUPS = ["strong", "print", "fit", "label"];
 const isInsideTool = (id) => Boolean(TOOL_CARDS.find((c) => c.hand === id)?.inside);

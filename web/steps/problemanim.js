@@ -190,6 +190,7 @@ export const TOOL_ICONS = {
   piphinge: ["M4 8h16v8H4z", "M9 8l3 4-3 4", "M15 8l-3 4 3 4"],
   split: ["M4 6h6v12H4z", "M14 6h6v12h-6z", "M12 3v18"],
   text: ["M5 6h14", "M12 6v13", "M9 19h6"],
+  labelplate: ["M4 6l2-2h12l2 2v12l-2 2H6l-2-2z", "M8 10h8", "M8 14h6"],
 };
 
 /** Small inline SVG icon for a tool card in TOOL_CARDS. */
@@ -403,6 +404,16 @@ function drawToolScene(id) {
         s("rect", { x: 90, y: 26, width: 12, height: 12, class: "pa-fix-cut" }),
         s("rect", { x: 124, y: 14, width: 12, height: 12, class: "pa-fix-add" }),
         s("rect", { x: 148, y: 14, width: 12, height: 12, class: "pa-fix-add" }));
+    case "labelplate":
+      return svg(base,
+        s("line", { x1: 16, y1: 64, x2: 204, y2: 64, class: "pa-bed" }),
+        s("rect", { x: 36, y: 34, width: 148, height: 30, rx: 3, class: "pa-part" }),
+        s("rect", { x: 52, y: 22, width: 116, height: 12, rx: 2, class: "pa-fix-add" }),
+        s("line", { x1: 42, y1: 21, x2: 178, y2: 21, class: "tp-pause-line" }),
+        s("rect", { x: 56, y: 12, width: 8, height: 10, class: "tp-drop-piece" }),
+        s("rect", { x: 76, y: 12, width: 22, height: 10, class: "tp-drop-piece" }),
+        s("rect", { x: 110, y: 12, width: 32, height: 10, class: "tp-drop-piece" }),
+        s("rect", { x: 156, y: 12, width: 8, height: 10, class: "tp-drop-piece" }));
     default:
       return null;
   }
@@ -623,6 +634,16 @@ export function ghostLabels(toolId, edit, translate = t) {
       }
       if (edit.z_gap_mm != null && edit.pull_tab_mm != null) {
         push(translate("hand.label.plugGapTab", { gap: fmt2(edit.z_gap_mm), tab: fmt1(edit.pull_tab_mm) }), "info");
+      }
+      break;
+    case "labelplate":
+      if (edit.size_mm?.length === 2) {
+        push(translate("hand.label.wh", { w: fmt1(edit.size_mm[0]), h: fmt1(edit.size_mm[1]) }), "main");
+      }
+      if (edit.swap_layer != null) {
+        push(translate("hand.label.swapLayer", { layer: edit.swap_layer }), "info");
+      } else if (p.depth_mm != null) {
+        push(translate(p.style === "recessed" ? "hand.label.depth" : "hand.label.raise", { mm: fmt1(p.depth_mm) }), "info");
       }
       break;
     default:
