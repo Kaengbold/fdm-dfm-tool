@@ -1710,6 +1710,21 @@ def add_thread(point: list[float], output_path: str, up: list[float], kind: str 
 
 
 @server.tool()
+def add_knurling(point: list[float], output_path: str, up: list[float], pattern: str = "diamond", pitch: float = 2.5,
+                 depth: float = 0.7, margin: float | None = None, printer: str = "bambu_p1s", material: str = "pla",
+                 nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Diamond knurling (T-716): cuts support-free 45° diamond knurling (``pattern="diamond"``,
+    mesh-only for STL/3MF) or vertical grip flutes (``pattern="flutes"``, exact in STEP) around the upright
+    cylindrical knob face clicked at ``point`` (part coordinates) for build direction ``up``. Refuses sideways
+    cylinders with why. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_knurl(point, up, pattern, pitch, depth, margin, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "pattern": edit["pattern"], "diameter_mm": edit["diameter_mm"], "teeth": edit["teeth"],
+            "pitch_mm": edit["pitch_mm"], "depth_mm": edit["depth_mm"], "mesh_only": edit["mesh_only"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1833,6 +1848,7 @@ API_TOOLS = {
     "hand_dovetail": "add_dovetail",
     "hand_cable_channel": "add_cable_channel",
     "hand_thread": "add_thread",
+    "hand_knurl": "add_knurling",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }

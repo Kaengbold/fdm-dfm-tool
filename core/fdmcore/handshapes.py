@@ -5673,3 +5673,303 @@ def thread_edit(
     if wall is not None:
         edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
     return edit
+
+
+# ---------------------------------------------------------------- T-716 diamond knurling & vertical grip flutes
+
+KNURL_PATTERNS = ("diamond", "flutes")
+KNURL_PITCH_RANGE = (1.5, 8.0)  # circumferential tooth pitch (mm; research/tools_round3.md §C.18, unverified)
+KNURL_DEPTH_RANGE = (0.3, 1.8)  # groove depth (mm; ≥ 0.6 mm recommended for crisp FDM grip, research/tools_round3.md §C.18)
+KNURL_MARGIN_RANGE = (0.0, 5.0)
+KNURL_MIN_DIAMETER_MM = 6.0
+
+
+def _pick_outer_cylinder(mesh: Mesh, features: list[dict], point, up_v: np.ndarray) -> dict | None:
+    """Find the outer cylindrical face clicked at ``point``: first from detected ``boss`` features, then via
+    horizontal cross-section circle fitting (so coarse faceted STLs whose strips split across regions still work)."""
+    from .slicer import section
+
+    p = np.asarray(point, float)
+    best = None
+    best_dist = 1.5
+    for f in features or ():
+        if f.get("type") != "boss" or float(f.get("coverage", 1.0)) < 0.6:
+            continue
+        c = np.asarray(f["center"], float)
+        ax = np.asarray(f["axis"], float)
+        ax /= max(float(np.linalg.norm(ax)), 1e-12)
+        rel = p - c
+        s = float(rel @ ax)
+        half_l = float(f["length"]) / 2.0
+        if abs(s) > half_l + 1.5:
+            continue
+        r_perp = float(np.linalg.norm(rel - s * ax))
+        d_rad = abs(r_perp - float(f["radius"]))
+        if d_rad < best_dist:
+            best_dist = d_rad
+            best = {
+                "center": c, "axis": ax, "radius": float(f["radius"]),
+                "diameter": float(f["diameter"]), "length": float(f["length"]),
+                "region": f.get("region"),
+            }
+    if best is not None:
+        return best
+
+    # Fallback: slice in print frame around the click and test whether the clicked outer loop is circular.
+    fr = PrintFrame(mesh, up_v)
+    pp = fr.to_print(p)
+    geom = section(fr.mesh.triangles, float(pp[2]))
+    pt2 = Point(float(pp[0]), float(pp[1]))
+    poly = None
+    for g in getattr(geom, "geoms", [geom]):
+        if isinstance(g, Polygon) and not g.is_empty and g.exterior.distance(pt2) <= 1.2:
+            poly = g
+            break
+    if poly is None or poly.length <= 1e-6:
+        return None
+    circ = float(4.0 * np.pi * poly.area / (poly.length ** 2))
+    if circ < 0.85:
+        return None
+    coords = np.asarray(poly.exterior.coords)[:-1, :2]
+    A = np.column_stack([coords, np.ones(len(coords))])
+    sol, *_ = np.linalg.lstsq(A, -(coords ** 2).sum(axis=1), rcond=None)
+    cx, cy = float(-sol[0] / 2.0), float(-sol[1] / 2.0)
+    R = float(np.sqrt(max(cx * cx + cy * cy - float(sol[2]), 0.0)))
+    if R < 2.0:
+        return None
+    resid = np.abs(np.linalg.norm(coords - [cx, cy], axis=1) - R)
+    if float(resid.max()) > 0.08 * R + 0.15:
+        return None
+
+    # Scan up & down in print-Z to find the full constant-radius cylindrical band.
+    zs = fr.mesh.triangles[:, :, 2]
+    z_min, z_max = float(zs.min()), float(zs.max())
+    z0 = float(pp[2])
+
+    def _matches(z_q: float) -> bool:
+        if z_q <= z_min + 0.05 or z_q >= z_max - 0.05:
+            return False
+        gq = section(fr.mesh.triangles, z_q)
+        c_pt = Point(cx, cy)
+        for gp in getattr(gq, "geoms", [gq]):
+            if isinstance(gp, Polygon) and not gp.is_empty and gp.contains(c_pt):
+                pts_q = np.asarray(gp.exterior.coords)[:-1, :2]
+                rs = np.linalg.norm(pts_q - [cx, cy], axis=1)
+                return abs(float(rs.mean()) - R) < 0.25 and float(np.abs(rs - R).max()) < 0.1 * R + 0.2
+        return False
+
+    step = 0.5
+    z_lo = z0
+    while z_lo - step > z_min and _matches(z_lo - step):
+        z_lo -= step
+    if z_lo - z_min <= step + 0.15 and _matches(z_min + 0.1):
+        z_lo = z_min
+    z_hi = z0
+    while z_hi + step < z_max and _matches(z_hi + step):
+        z_hi += step
+    if z_max - z_hi <= step + 0.15 and _matches(z_max - 0.1):
+        z_hi = z_max
+
+    length = z_hi - z_lo
+    if length < 2.0:
+        return None
+    center_part = fr.to_part(np.array([cx, cy, 0.5 * (z_lo + z_hi)]))
+    axis_part = fr.dir_to_part(np.array([0.0, 0.0, 1.0]))
+    axis_part /= max(float(np.linalg.norm(axis_part)), 1e-12)
+    return {
+        "center": center_part, "axis": axis_part, "radius": R,
+        "diameter": 2.0 * R, "length": float(length), "region": None,
+    }
+
+
+def _diamond_knurl_collar_mesh(f: dict, R: float, depth: float, n_teeth: int, s_lo: float, s_hi: float) -> np.ndarray:
+    """Strictly watertight hollow cutting collar whose inner wall carries a 45° crossed diamond-knurl lattice
+    fading smoothly into ``R + 0.02`` at ``s_lo`` and ``s_hi`` (so every diamond pyramid and lead-in/lead-out slope
+    stays ≤ 45° and prints without support)."""
+    from .features import _frame
+
+    c, u, s_vec, axis = _frame(f)
+    n_t = 2 * n_teeth
+    pitch_eff = 2.0 * np.pi * R / n_teeth
+    band_h = s_hi - s_lo
+    n_z = max(2, int(round(band_h / (pitch_eff / 2.0))))
+    zs = np.linspace(s_lo, s_hi, n_z + 1)
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_t, endpoint=False)
+    rad = np.cos(thetas)[:, None] * u + np.sin(thetas)[:, None] * s_vec  # (n_t, 3)
+
+    r_peak = R + 0.02
+    r_valley = R - depth
+    r_out = R + OUT_MM
+
+    # Inner modulated rings: (n_z + 1, n_t, 3)
+    in_rings = np.empty((n_z + 1, n_t, 3), float)
+    for j in range(n_z + 1):
+        if j == 0 or j == n_z:
+            radii = np.full(n_t, r_peak)
+        else:
+            idx = np.arange(n_t)
+            radii = np.where((idx + j) % 2 == 0, r_valley, r_peak)
+        in_rings[j] = c + axis * zs[j] + rad * radii[:, None]
+
+    out_bot = c + axis * s_lo + rad * r_out
+    out_top = c + axis * s_hi + rad * r_out
+
+    tris = []
+    # 1. Inner modulated wall (normal pointing inward toward axis = outward from cutting collar)
+    for j in range(n_z):
+        row0, row1 = in_rings[j], in_rings[j + 1]
+        for i in range(n_t):
+            inext = (i + 1) % n_t
+            p00, p10 = row0[i], row0[inext]
+            p01, p11 = row1[i], row1[inext]
+            # Split along the valley-to-valley diagonal so +45°/-45° grooves stay sharp continuous V-trenches.
+            if (i + j) % 2 == 0:
+                tris.append([p00, p01, p11])
+                tris.append([p00, p11, p10])
+            else:
+                tris.append([p00, p01, p10])
+                tris.append([p10, p01, p11])
+
+    # 2. Outer smooth cylinder wall + bottom & top annular caps
+    for i in range(n_t):
+        inext = (i + 1) % n_t
+        ob0, ob1 = out_bot[i], out_bot[inext]
+        ot0, ot1 = out_top[i], out_top[inext]
+        ib0, ib1 = in_rings[0, i], in_rings[0, inext]
+        it0, it1 = in_rings[n_z, i], in_rings[n_z, inext]
+        # Outer wall (+r)
+        tris.append([ob0, ob1, ot1])
+        tris.append([ob0, ot1, ot0])
+        # Bottom cap (-axis)
+        tris.append([ib0, ib1, ob1])
+        tris.append([ib0, ob1, ob0])
+        # Top cap (+axis)
+        tris.append([ot0, ot1, it1])
+        tris.append([ot0, it1, it0])
+
+    t = np.asarray(tris, float)
+    return t if Mesh(t).volume() > 0 else t[:, ::-1]
+
+
+def knurl_edit(
+    mesh: Mesh,
+    features: list[dict],
+    point,
+    up,
+    pattern: str = "diamond",
+    pitch: float = 2.5,
+    depth: float = 0.7,
+    margin: float | None = None,
+    profile=None,
+    edit_id: str = "hand-knurl",
+) -> dict:
+    """Grip texture around a clicked upright cylindrical face (T-716: knobs, caps, handles):
+    - ``pattern="diamond"``: 45° crossed V-groove diamond knurling that prints completely without support on upright
+      cylinders (caps depth at ≤ 45° overhang automatically). Mesh-only (exports cleanly as STL/3MF; too many small
+      diamond facets for exact STEP — clearly stated to the user).
+    - ``pattern="flutes"``: vertical V-groove grip flutes along the cylinder axis, printable without support AND
+      exact in STEP (single hollow star-polygon prism)."""
+    from shapely.geometry.polygon import orient as poly_orient
+
+    from .features import _edit, _frame, _intent, _polygon_prism
+    from .handedits import letter_pieces
+    from .profile import Profile
+
+    if pattern not in KNURL_PATTERNS:
+        raise ValueError(f"pattern must be one of {KNURL_PATTERNS}")
+    pitch = round(float(np.clip(pitch, *KNURL_PITCH_RANGE)), 2)
+    req_depth = round(float(np.clip(depth, *KNURL_DEPTH_RANGE)), 2)
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+    up_v = np.asarray(up, float)
+    up_v = up_v / max(float(np.linalg.norm(up_v)), 1e-12)
+
+    cyl = _pick_outer_cylinder(mesh, features, point, up_v)
+    if cyl is None:
+        raise ValueError("Click on the curved outer side of an upright round knob or cylinder")
+
+    ax = np.asarray(cyl["axis"], float)
+    ax /= max(float(np.linalg.norm(ax)), 1e-12)
+    if float(ax @ up_v) < 0.0:
+        ax = -ax
+    if abs(float(ax @ up_v)) < 0.94:
+        raise ValueError(
+            "Knurling only prints cleanly on an upright cylinder: on a sideways cylinder the grooves overhang and smear "
+            "together. Turn the knob upright first."
+        )
+    D = round(float(cyl["diameter"]), 2)
+    R = float(cyl["radius"])
+    L = float(cyl["length"])
+    if D < KNURL_MIN_DIAMETER_MM - 1e-6:
+        raise ValueError(f"This cylinder is only Ø{D:g} mm: knurling needs at least Ø{KNURL_MIN_DIAMETER_MM:g} mm to stay crisp")
+    if L < 3.0 - 1e-6:
+        raise ValueError(f"This cylindrical face is only {L:.1f} mm tall: need at least 3 mm height for a grip band")
+
+    n_teeth = max(8, min(64, int(round(2.0 * np.pi * R / pitch))))
+    pitch_eff = round(2.0 * np.pi * R / n_teeth, 2)
+
+    warnings: list[str] = []
+    eff_depth = req_depth
+    if pattern == "diamond":
+        max_45_depth = round(0.48 * pitch_eff, 2)
+        if eff_depth > max_45_depth:
+            eff_depth = max(0.3, max_45_depth)
+            warnings.append(f"Capped diamond depth to {eff_depth:g} mm so every diamond face stays within 45° and prints without support")
+    if eff_depth < 1.5 * lw - 1e-6:
+        warnings.append(f"Groove depth {eff_depth:.2f} mm is shallower than 1.5 nozzle lines ({1.5 * lw:.2f} mm): it may feel faint")
+    if eff_depth > R * 0.25:
+        eff_depth = round(R * 0.25, 2)
+
+    default_margin = 0.8 if pattern == "diamond" else 0.0
+    m_val = default_margin if margin in (None, "") else float(np.clip(margin, *KNURL_MARGIN_RANGE))
+    m_eff = min(m_val, max(0.0, (L - 2.0) / 2.0))
+    s_lo = -L / 2.0 + m_eff
+    s_hi = L / 2.0 - m_eff
+    if pattern == "flutes" and m_eff <= 0.05:
+        s_lo -= OUT_MM
+        s_hi += OUT_MM
+    band_h = round(min(L, s_hi - s_lo), 2)
+    f = {"center": np.asarray(cyl["center"], float), "axis": ax, "radius": R}
+
+    if pattern == "diamond":
+        collar = _diamond_knurl_collar_mesh(f, R, eff_depth, n_teeth, s_lo, s_hi)
+        pieces = [collar]
+        warnings.append("Diamond knurling is mesh-only (exports cleanly as STL/3MF, skipped in exact STEP because of the many small facets — pick Vertical flutes for exact STEP)")
+        title = f"Diamond knurling (Ø{D:g} mm, {n_teeth} teeth)"
+        desc = (f"Cuts a support-free 45° diamond knurl around the Ø{D:g} mm cylinder ({n_teeth} teeth, "
+                f"{pitch_eff:g} mm pitch, {eff_depth:g} mm deep over {band_h:g} mm height). Exports cleanly as STL/3MF (mesh-only).")
+        edit = _edit(edit_id, "hand_knurl", title, desc, pieces, op="cut", param=None, intent=None)
+        edit.update(
+            pattern="diamond", diameter_mm=D, teeth=n_teeth, pitch_mm=pitch_eff, depth_mm=eff_depth,
+            band_mm=band_h, mesh_only=True, warnings=warnings,
+        )
+        return edit
+
+    # Vertical flutes (op="cut", single hollow star-polygon prism -> 100% exact in STEP!)
+    c, u, s_vec, axis = _frame(f)
+    to_part = lambda pts: c + pts[..., :1] * u + pts[..., 1:2] * s_vec + pts[..., 2:3] * axis
+    n_t = 2 * n_teeth
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_t, endpoint=False)
+    r_out = R + OUT_MM
+    r_inner = np.where(np.arange(n_t) % 2 == 0, R - eff_depth, R + 0.02)
+    outer_ring = np.column_stack([r_out * np.cos(thetas), r_out * np.sin(thetas)])
+    inner_ring = np.column_stack([r_inner * np.cos(thetas), r_inner * np.sin(thetas)])
+    collar_poly = poly_orient(Polygon(outer_ring, [inner_ring]), 1.0)
+    pieces = [to_part(q.reshape(-1, 3)).reshape(-1, 3, 3) for q in letter_pieces(collar_poly, s_lo, s_hi)]
+    shapes = [_polygon_prism(collar_poly, to_part, s_lo, s_hi, add=False)]
+
+    title = f"Vertical grip flutes (Ø{D:g} mm, {n_teeth} ribs)"
+    desc = (f"Cuts {n_teeth} vertical V-flutes around the Ø{D:g} mm cylinder ({pitch_eff:g} mm pitch, "
+            f"{eff_depth:g} mm deep over {band_h:g} mm height), support-free and exact in STEP.")
+    edit = _edit(
+        edit_id, "hand_knurl", title, desc, pieces, op="cut", param=None,
+        intent=_intent("knurl", {
+            "pattern": "flutes", "diameter_mm": D, "teeth": n_teeth,
+            "pitch_mm": pitch_eff, "depth_mm": eff_depth, "band_mm": band_h,
+        }, shapes, regions=[cyl["region"]] if cyl.get("region") is not None else None),
+    )
+    edit.update(
+        pattern="flutes", diameter_mm=D, teeth=n_teeth, pitch_mm=pitch_eff, depth_mm=eff_depth,
+        band_mm=band_h, mesh_only=False, warnings=warnings,
+    )
+    return edit

@@ -466,3 +466,90 @@ def test_thread_step_exact_and_mcp(tmp_path):
     assert res["edits"]["th-int"]["exact"]["notes"][0]["how"] == "exact"
     assert res["edits"]["th-int"]["exact"]["valid"] and -800.0 < res["edits"]["th-int"]["exact"]["dV"] < -600.0
     assert res["written"]["valid"]
+
+
+# ---------------------------------------------------------------- T-716 diamond knurling & vertical flutes
+
+
+def _cylinder(radius: float = 12.0, height: float = 14.0, sides: int = 48) -> Mesh:
+    ang = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False)
+    bot = np.column_stack([radius * np.cos(ang), radius * np.sin(ang), np.zeros(sides)])
+    top = np.column_stack([radius * np.cos(ang), radius * np.sin(ang), np.full(sides, height)])
+    c0, c1 = np.array([0.0, 0.0, 0.0]), np.array([0.0, 0.0, height])
+    tris = []
+    for i in range(sides):
+        j = (i + 1) % sides
+        tris.append([c0, bot[j], bot[i]])
+        tris.append([c1, top[i], top[j]])
+        tris.append([bot[i], bot[j], top[j]])
+        tris.append([bot[i], top[j], top[i]])
+    return Mesh(np.asarray(tris, float))
+
+
+def test_knurl_diamond_flutes_overhang_cap_and_sideways_refusal():
+    from fdmcore.booleans import apply_edits
+    from fdmcore.features import detect_features
+    from fdmcore.regions import find_regions
+
+    knob = _cylinder(12.0, 14.0, sides=48)
+    feats = detect_features(knob, find_regions(knob))
+
+    # 1. 45° diamond knurling on upright Ø24 × 14 mm knob (mesh-only, watertight cut, support-free)
+    dia = handshapes.knurl_edit(knob, feats, [12.0, 0.0, 7.0], [0, 0, 1], pattern="diamond", pitch=2.5, depth=0.7)
+    assert dia["op"] == "cut"
+    assert dia["pattern"] == "diamond" and dia["mesh_only"] is True
+    assert dia.get("intent") is None
+    assert dia["teeth"] >= 24 and dia["depth_mm"] == pytest.approx(0.7, abs=0.02)
+    assert any("mesh-only" in w.lower() for w in dia["warnings"])
+    dia["placed_by_user"] = True
+    refused = []
+    out_d = apply_edits(knob, [dia], refused)
+    assert not refused
+    # Cuts ~200–450 mm³ of 45° V-grooves out of the Ø24 × 12.4 mm band
+    assert 150.0 < knob.volume() - out_d.volume() < 550.0
+
+    # Deep request caps at 45° overhang limit so diamond faces print without support
+    capped = handshapes.knurl_edit(knob, feats, [12.0, 0.0, 7.0], [0, 0, 1], pattern="diamond", pitch=2.0, depth=1.6)
+    assert capped["depth_mm"] <= 0.5 * capped["pitch_mm"] + 0.02
+    assert any("45°" in w for w in capped["warnings"])
+
+    # 2. Vertical flutes (support-free AND exact in STEP)
+    fl = handshapes.knurl_edit(knob, feats, [12.0, 0.0, 7.0], [0, 0, 1], pattern="flutes", pitch=2.5, depth=0.7)
+    assert fl["op"] == "cut" and fl["mesh_only"] is False and fl["intent"] is not None
+    fl["placed_by_user"] = True
+    refused = []
+    out_f = apply_edits(knob, [fl], refused)
+    assert not refused
+    assert 200.0 < knob.volume() - out_f.volume() < 600.0
+
+    # 3. Sideways cylinder is refused with plain reason
+    with pytest.raises(ValueError, match="upright"):
+        handshapes.knurl_edit(knob, feats, [12.0, 0.0, 7.0], [1, 0, 0], pattern="diamond")
+
+    # 4. Flat box refuses with plain reason
+    with pytest.raises(ValueError, match="cylinder|knob"):
+        handshapes.knurl_edit(_box(30.0, 30.0, 15.0), [], [15.0, 0.0, 7.0], [0, 0, 1], pattern="diamond")
+
+
+def test_knurl_step_exact_flutes_and_mcp(tmp_path):
+    pytest.importorskip("mcp")
+    pytest.importorskip("manifold3d")
+    from fdmcore import mcp_server as mcp
+    from fdmcore.features import detect_features
+    from fdmcore.regions import find_regions
+
+    # MCP diamond knurling round-trip on slot_plate_peg.stl (upright Ø8.2 × 20 mm cylinder centred at [12, 15, 5])
+    mcp.load_part(str(FIXTURES / "slot_plate_peg.stl"))
+    out_stl = tmp_path / "knurled.stl"
+    r = mcp.add_knurling([16.1, 15.0, 5.0], str(out_stl), [0, 0, 1], pattern="diamond", pitch=2.0, depth=0.5)
+    assert r["pattern"] == "diamond" and r["mesh_only"] is True and "left_out" not in r
+    assert load_stl(out_stl.read_bytes()).face_count > 0
+
+    # OpenCascade STEP check on tools/fixtures/knob.step: vertical flutes are exact in STEP!
+    knob = _cylinder(12.0, 14.0, sides=48)
+    feats = detect_features(knob, find_regions(knob))
+    fl = handshapes.knurl_edit(knob, feats, [12.0, 0.0, 7.0], [0, 0, 1], pattern="flutes", pitch=3.0, depth=0.7, edit_id="kn-flutes")
+    res = _run_brep_step(FIXTURES / "knob.step", [fl], tmp_path)
+    assert res["edits"]["kn-flutes"]["exact"]["notes"][0]["how"] == "exact"
+    assert res["edits"]["kn-flutes"]["exact"]["valid"] and res["edits"]["kn-flutes"]["exact"]["dV"] < -200.0
+    assert res["written"]["valid"]

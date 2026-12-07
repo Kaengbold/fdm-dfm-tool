@@ -2645,6 +2645,31 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"helical threads not exact in STEP: {notes}"
         done.append(f"coarse M10 threads (ext + int) {net_th:+.0f} mm³, exact helix in the STEP")
+        # T-716: 45° diamond knurling (mesh-only STL with plain STEP note) + vertical flutes (exact STEP) on knob.step.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "knob.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'knob.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        before_kd = page.evaluate("() => fdmUI.store.get().design.length")
+        title_kd = _tools_place(page, "knurl", [12, 0, 7])
+        assert "Diamond knurling (Ø24" in title_kd, title_kd
+        removed_kd = -_tools_apply(page)
+        assert 150 < removed_kd < 550, removed_kd
+        # Diamond knurling is mesh-only: STEP download finishes quickly with a plain skipped note.
+        notes_kd = _tools_step(page)
+        assert notes_kd and any("diamond knurling" in s.lower() for s in notes_kd), notes_kd
+        # Undo back to smooth knob, then test Vertical flutes (exact STEP).
+        page.get_by_role("button", name="Undo last change").click()
+        page.wait_for_function(f"() => fdmUI.store.get().design.length === {before_kd}", timeout=120_000)
+        title_kf = _tools_place(page, "knurl", [12, 0, 7], lambda: page.get_by_role("radio", name="Vertical flutes (STEP)").click())
+        assert "Vertical grip flutes (Ø24" in title_kf, title_kf
+        removed_kf = -_tools_apply(page)
+        assert 200 < removed_kf < 600, removed_kf
+        notes = _tools_step(page)
+        assert not notes, f"vertical flutes not exact in STEP: {notes}"
+        done.append(f"knurl: diamond −{removed_kd:.0f} mm³ (mesh-only) + flutes −{removed_kf:.0f} mm³ exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:
