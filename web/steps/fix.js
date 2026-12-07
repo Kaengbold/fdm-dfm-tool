@@ -12,6 +12,7 @@ import { Disclosure } from "../ui/disclosure.js";
 import { openModal, showToast } from "../ui/overlay.js";
 import { registerScreen } from "../shell.js";
 import { t } from "../i18n.js";
+import { trianglesOf } from "./part.js";
 
 const fixState = {
   screen: "pick", // pick | questions | results
@@ -26,12 +27,19 @@ const fixState = {
   presets: null, // {printers, materials, nozzles}
   partContext: null, // {name, up, findings, settings, fromDone}
   gcodeAudit: null, // {name, bytes, slicer, layers, nozzle_temp_c, bed_temp_c, flags, ...}
+  spot: null, // result of api.inspect_spot
+  spotHeight: null, // desired slider height while inspect_spot runs
+  spotBusy: false,
   diagnosis: null,
   busy: null,
   error: null,
 };
 
 let loadToken = 0;
+let spotToken = 0;
+let unsubPick = null;
+let stageHostEl = null;
+let regionsLoadedFor = null;
 
 function currentProfile() {
   return {
@@ -61,6 +69,9 @@ export function openFix({ store, openRoute, services, from = "start", partContex
   fixState.answers = {};
   fixState.diagnosis = null;
   fixState.gcodeAudit = null;
+  fixState.spot = null;
+  fixState.spotHeight = null;
+  fixState.spotBusy = false;
   fixState.error = null;
   fixState.printer = partContext?.profile?.printer || defs.printer;
   fixState.material = partContext?.profile?.material || defs.material;
@@ -184,7 +195,12 @@ async function loadOptionalFile(file, services) {
       faceIds = Array.from(bodies[0].faceIds);
       stepMod.disposeStepReader?.();
     }
-    await services.engine.call("load", { name: file.name, face_ids: faceIds }, data);
+    const info = await services.engine.call("load", { name: file.name, face_ids: faceIds }, data);
+    if (info?.triangles && services.stage) {
+      services.stage.showPart(trianglesOf(info));
+      services.picker?.clearData?.();
+      regionsLoadedFor = null;
+    }
     const check = await services.engine.call("check", { up: [0, 0, 1], profile: currentProfile() });
     fixState.partContext = {
       name: file.name,
@@ -193,6 +209,7 @@ async function loadOptionalFile(file, services) {
       settings: {},
       fromDone: false,
     };
+    fixState.spot = null;
     await refreshCatalog(services);
   } catch (err) {
     fixState.error = err?.message || String(err);
@@ -214,6 +231,7 @@ async function runDiagnosis(services) {
       answers: fixState.answers,
       findings: fixState.partContext?.findings ?? [],
       gcode_flags: fixState.gcodeAudit?.flags ?? [],
+      spot: fixState.spot || null,
     };
     if (fixState.partContext && fixState.partContext.findings == null) {
       delete args.findings;
@@ -268,8 +286,88 @@ async function copyBrief(text) {
   }
 }
 
+function cleanupFixStage(services) {
+  if (unsubPick) {
+    unsubPick();
+    unsubPick = null;
+  }
+  services?.picker?.enable?.(false);
+  services?.stage?.clearMarker?.();
+}
+
+function partHeightMm(services) {
+  const bb = services?.stage?.part?.geo?.boundingBox;
+  if (!bb) return 40;
+  return Math.max(1, Math.round((bb.max.z - bb.min.z) * 5) / 5);
+}
+
+function showSpotVisual(services, spot) {
+  const stage = services?.stage;
+  if (!stage?.part || !spot) {
+    stage?.clearMarker?.();
+    return;
+  }
+  if (spot.point_part) {
+    const [x, y, z] = spot.point_part;
+    stage.showMarker([[x - 2, y - 2, z - 2], [x + 2, y + 2, z + 2]], "bad");
+    return;
+  }
+  const bb = stage.part.geo.boundingBox;
+  const off = stage.part.offset;
+  if (bb && off) {
+    const zPart = spot.z_mm - off.z;
+    stage.showMarker([
+      [bb.min.x - off.x, bb.min.y - off.y, zPart - 0.2],
+      [bb.max.x - off.x, bb.max.y - off.y, zPart + 0.2],
+    ], "info");
+  }
+}
+
+async function ensureFixRegions(services) {
+  const partRef = services?.stage?.part;
+  if (!partRef || !services?.picker) return;
+  if (services.picker.data && regionsLoadedFor === partRef) return;
+  regionsLoadedFor = partRef;
+  try {
+    const data = await services.engine.call("regions", {});
+    if (services.stage.part !== partRef) return;
+    services.picker.setData(data);
+  } catch { /* ignore if part has no regions */ }
+}
+
+async function inspectFailureSpot({ point = null, z_mm = null }, services) {
+  const ctx = fixState.partContext;
+  if (!ctx || !services?.engine) return;
+  const tok = ++spotToken;
+  if (z_mm != null) fixState.spotHeight = Number(z_mm);
+  fixState.spotBusy = true;
+  fixState.error = null;
+  services.rerender();
+  try {
+    const res = await services.engine.call("inspect_spot", {
+      up: ctx.up || [0, 0, 1],
+      point,
+      z_mm,
+      profile: currentProfile(),
+      findings: ctx.findings ?? null,
+    });
+    if (tok !== spotToken) return;
+    fixState.spot = res;
+    fixState.spotHeight = res.z_mm;
+    showSpotVisual(services, res);
+  } catch (err) {
+    if (tok === spotToken) fixState.error = err?.message || String(err);
+  } finally {
+    if (tok === spotToken) {
+      fixState.spotBusy = false;
+      services.rerender();
+    }
+  }
+}
+
 function topBar({ go, openRoute, services }) {
   const leave = () => {
+    cleanupFixStage(services);
     if (fixState.from === "done") go("done");
     else openRoute("start");
   };
@@ -491,6 +589,57 @@ function renderPick(services) {
   ];
 }
 
+function renderSpotPanel(services) {
+  if (!fixState.partContext || !services?.stage?.part) return null;
+  if (!stageHostEl) stageHostEl = h("div", { class: "fix-stage-host", dataset: { role: "fix-stage" } });
+  const maxZ = partHeightMm(services);
+  const curZ = fixState.spotHeight ?? fixState.spot?.z_mm ?? Math.round((maxZ / 2) * 5) / 5;
+  const valLabel = h("span", { class: "fix-height-val" }, t("fix.spotHeightValue", { z: curZ.toFixed(1) }));
+  const slider = h("input", {
+    type: "range",
+    min: "0",
+    max: String(maxZ),
+    step: "0.2",
+    value: String(Math.min(maxZ, Math.max(0, curZ))),
+    dataset: { role: "fix-height-slider", focusKey: "fix-height-slider" },
+    "aria-label": t("fix.spotHeight"),
+    oninput: (e) => {
+      valLabel.textContent = t("fix.spotHeightValue", { z: Number(e.target.value).toFixed(1) });
+    },
+    onchange: (e) => {
+      inspectFailureSpot({ z_mm: Number(e.target.value) }, services);
+    },
+  });
+
+  const sp = fixState.spot;
+  const cluesBox = (sp || fixState.spotBusy) && h("div", { class: "fix-spot-clues", dataset: { role: "fix-spot-clues" } },
+    h("div", { class: "fix-spot-clues__head" },
+      h("b", {}, fixState.spotBusy ? t("fix.spotChecking") : sp.summary),
+      sp && Button({
+        label: t("fix.spotClear"),
+        variant: "ghost",
+        size: "small",
+        onClick: () => {
+          fixState.spot = null;
+          services.stage?.clearMarker?.();
+          services.rerender();
+        },
+      })),
+    sp && (sp.signals?.length
+      ? h("ul", {}, sp.signals.map((s) => h("li", {}, s.detail)))
+      : h("span", {}, t("fix.spotNone"))));
+
+  return h("section", { class: "fix-spot-card", dataset: { role: "fix-spot-card" } },
+    h("h2", {}, t("fix.spotTitle")),
+    h("p", {}, t("fix.spotHint")),
+    stageHostEl,
+    h("div", { class: "fix-height-row" },
+      h("label", {}, t("fix.spotHeight")),
+      slider,
+      valLabel),
+    cluesBox);
+}
+
 function renderQuestions(services) {
   const sym = (fixState.catalog?.symptoms || []).find((s) => s.id === fixState.symptom);
   if (!sym) {
@@ -547,6 +696,7 @@ function renderQuestions(services) {
       h("h1", {}, t("fix.questionsTitle")),
       h("p", {}, t("fix.questionsHint"))),
     banner,
+    renderSpotPanel(services),
     qList,
     actions,
   ];
@@ -603,6 +753,12 @@ function renderResults(services) {
     h("b", {}, t("fix.gcodeEvidenceTitle", { name: fixState.gcodeAudit?.name || "your G-code" })),
     h("ul", {}, d.gcode_clues.map((fl) => h("li", {}, h("b", {}, fl.title || fl.id), fl.detail ? ` — ${fl.detail}` : ""))));
 
+  const spotEvidence = d.spot_summary && h("section", { class: "fix-evidence", dataset: { role: "fix-spot-evidence" } },
+    h("b", {}, t("fix.spotEvidenceTitle")),
+    h("ul", {},
+      h("li", {}, d.spot_summary.summary),
+      ...(d.spot_summary.signals || []).map((s) => h("li", {}, s.detail))));
+
   const allCauses = d.ranked_causes || [];
   const topCauses = allCauses.slice(0, 3);
   const extraCauses = allCauses.slice(3);
@@ -648,6 +804,7 @@ function renderResults(services) {
     banner,
     evidence,
     gcodeEvidence,
+    spotEvidence,
     causesEl,
     calCard,
     aiCard,
@@ -673,4 +830,20 @@ registerScreen("fix", ({ root, store, go, openRoute, services }) => {
     ...(Array.isArray(content) ? content : [content]));
 
   root.append(page);
+
+  if (fixState.screen === "questions" && fixState.partContext && services?.stage?.part && stageHostEl?.isConnected) {
+    services.stage.attach(stageHostEl);
+    services.stage.resize?.();
+    services.stage.orient(null);
+    ensureFixRegions(services);
+    services.picker?.enable?.(true, stageHostEl);
+    if (!unsubPick && services.picker) {
+      unsubPick = services.picker.on("pick", (hit) => {
+        if (hit?.point) inspectFailureSpot({ point: hit.point }, services);
+      });
+    }
+    if (fixState.spot) showSpotVisual(services, fixState.spot);
+  } else {
+    cleanupFixStage(services);
+  }
 });

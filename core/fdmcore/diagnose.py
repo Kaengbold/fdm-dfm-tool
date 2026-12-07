@@ -928,3 +928,263 @@ def audit_gcode(
         "flags": flags,
         "at_z": _gcode_at_z(tp, z_mm) if z_mm is not None else None,
     }
+
+
+def _box_distance(bbox: list, pt: Any | None, z_val: float) -> float:
+    """Distance from ``pt`` (3D print coords) or horizontal slice ``z_val`` to an axis-aligned ``bbox``."""
+    import numpy as np
+
+    lo = np.asarray(bbox[0], float)
+    hi = np.asarray(bbox[1], float)
+    if pt is not None:
+        p = np.asarray(pt, float)
+        d = np.maximum(0.0, np.maximum(lo - p, p - hi))
+        return float(np.linalg.norm(d))
+    if lo[2] <= z_val <= hi[2]:
+        return 0.0
+    return float(min(abs(z_val - lo[2]), abs(z_val - hi[2])))
+
+
+def inspect_spot(
+    mesh,
+    up,
+    profile: Profile,
+    *,
+    point: list[float] | None = None,
+    z_mm: float | None = None,
+    findings: list[dict[str, Any]] | None = None,
+    warp: dict[str, Any] | None = None,
+    heat: dict[str, Any] | None = None,
+    gcode_tp=None,
+) -> dict[str, Any]:
+    """Inspect a clicked 3D spot (``point``, part coords) or height (``z_mm``, print coords) on ``mesh`` (T-696).
+
+    Returns layer index, height, percentage up the part, local overhang angle, area-jump ratio,
+    nearby check findings, cached warp/heat/G-code clues, and structured ``signals`` that feed
+    directly into ``rank_causes``.
+    """
+    import numpy as np
+
+    from .checks import orient
+    from .holes import horizontal_holes
+    from .placement import print_rotation
+    from .slicer import _Z_JITTER, parts, section
+
+    if point is None and z_mm is None:
+        raise ValueError("Provide either point [x, y, z] or z_mm")
+
+    rotation, _ = print_rotation(mesh, up, profile.printer["bed"], bool(profile.printer.get("moving_bed")))
+    turned = mesh.triangles @ rotation.T
+    lo_all = turned.reshape(-1, 3).min(axis=0)
+    hi_all = turned.reshape(-1, 3).max(axis=0)
+    base_shift = np.array([(lo_all[0] + hi_all[0]) / 2.0, (lo_all[1] + hi_all[1]) / 2.0, lo_all[2]], dtype=float)
+    oriented = orient(mesh, rotation)
+    tris = oriented.triangles
+    height_mm = float(np.ptp(tris[..., 2])) if len(tris) else 0.0
+
+    pt_print: np.ndarray | None = None
+    if point is not None:
+        pt_part = np.asarray(point, dtype=float)
+        pt_print = (pt_part @ rotation.T) - base_shift
+        z_val = float(np.clip(pt_print[2], 0.0, max(height_mm, 0.0)))
+    else:
+        pt_part = None
+        z_val = float(np.clip(float(z_mm), 0.0, max(height_mm, 0.0)))
+
+    lh = profile.layer_height
+    layer_total = max(1, int(round(height_mm / lh))) if height_mm > 0 else 1
+    layer_index = max(1, min(layer_total, int(np.floor(z_val / lh)) + 1))
+    pct_height = int(round(100.0 * z_val / max(height_mm, 1e-6)))
+
+    signals: list[dict[str, Any]] = []
+    seen_sig: set[str] = set()
+
+    def add_signal(sid: str, msg_key: str, **params: Any) -> None:
+        if sid in seen_sig:
+            return
+        seen_sig.add(sid)
+        m = _msg(msg_key, **params)
+        signals.append({"id": sid, "detail": format_message(m), "message": m})
+
+    # 1. Bed contact & sharp base corners
+    if z_val <= max(1.2, 4.0 * lh):
+        add_signal("on_bed", "diagnose.spot.on_bed")
+        if pt_print is not None:
+            bed_slice = section(tris[(tris[..., 2].min(axis=1) < lh / 2 + _Z_JITTER) & (tris[..., 2].max(axis=1) > lh / 2 + _Z_JITTER)], lh / 2 + _Z_JITTER)
+            for poly in parts(bed_slice):
+                coords = np.asarray(poly.exterior.coords)[:-1]
+                if len(coords) < 3:
+                    continue
+                for i in range(len(coords)):
+                    p_prev = coords[i - 1]
+                    p_cur = coords[i]
+                    p_next = coords[(i + 1) % len(coords)]
+                    if float(np.hypot(pt_print[0] - p_cur[0], pt_print[1] - p_cur[1])) > 6.5:
+                        continue
+                    v1 = p_prev - p_cur
+                    v2 = p_next - p_cur
+                    n1, n2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
+                    if n1 < 1.5 or n2 < 1.5:
+                        continue
+                    cos_a = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
+                    ang = float(np.degrees(np.arccos(cos_a)))
+                    if ang <= 115.0:
+                        add_signal("base_corner", "diagnose.spot.base_corner")
+                        break
+
+    # 2. High up on a tall part
+    if height_mm >= 25.0 and z_val >= 0.65 * height_mm:
+        add_signal("tall_height", "diagnose.spot.tall_height", z=round(z_val, 1))
+
+    # 3. Local overhangs and flat ceilings / bridges
+    normals, areas = oriented.normals_and_areas()
+    centroids = tris.mean(axis=1)
+    if pt_print is not None:
+        near_tris = np.linalg.norm(centroids - pt_print, axis=1) <= 7.0
+    else:
+        near_tris = np.abs(centroids[:, 2] - z_val) <= 1.8
+
+    down_mask = near_tris & (normals[:, 2] < -0.15) & (centroids[:, 2] > max(0.6, 2.0 * lh))
+    max_oh_deg = 0.0
+    if down_mask.any():
+        oh_angles = np.degrees(np.arcsin(np.clip(-normals[down_mask, 2], 0.0, 1.0)))
+        oh_areas = areas[down_mask]
+        max_oh_deg = float(np.max(oh_angles))
+        flat_area = float(oh_areas[oh_angles >= 82.0].sum())
+        if flat_area >= 3.0:
+            add_signal("bridge", "diagnose.spot.bridge")
+        mat_limit = float(profile.material["max_overhang_deg"])
+        if max_oh_deg > mat_limit:
+            add_signal(
+                "steep_overhang",
+                "diagnose.spot.steep_overhang",
+                deg=int(round(max_oh_deg)),
+                material=profile.material.get("name", profile.material_id),
+                limit=int(round(mat_limit)),
+            )
+
+    # 4. Sideways holes near this spot / height
+    for h in horizontal_holes(oriented):
+        h_bbox = h.get("bbox")
+        h_ctr = np.asarray(h["center"], float)
+        rad = float(h["diameter"]) / 2.0
+        if pt_print is not None:
+            near_h = float(np.linalg.norm(pt_print - h_ctr)) <= rad + 6.5 or (h_bbox is not None and _box_distance(h_bbox, pt_print, z_val) <= 5.0)
+        else:
+            near_h = abs(z_val - float(h_ctr[2])) <= rad + 1.5
+        if near_h:
+            add_signal("sideways_hole", "diagnose.spot.sideways_hole", d=round(float(h["diameter"]), 1))
+            break
+
+    # 5. Cross-section area jump & thin walls (safe 2D section area/perimeter, zero GEOS buffer calls)
+    zmin_t = tris[..., 2].min(axis=1)
+    zmax_t = tris[..., 2].max(axis=1)
+
+    def _slice_geom(zh: float):
+        zh_j = float(np.clip(zh, lh / 2, max(lh / 2, height_mm - lh / 2))) + _Z_JITTER
+        return section(tris[(zmin_t < zh_j) & (zmax_t > zh_j)], zh_j)
+
+    g_here = _slice_geom(z_val)
+    area_jump_ratio = 1.0
+    if height_mm >= 4.0 and 1.2 <= z_val <= height_mm - 1.2:
+        a_below = float(_slice_geom(z_val - 1.5).area)
+        a_above = float(_slice_geom(z_val + 1.5).area)
+        if a_below >= 10.0 and a_above >= 4.0:
+            area_jump_ratio = max(a_below, a_above) / min(a_below, a_above)
+            if area_jump_ratio >= 2.2:
+                add_signal("area_jump", "diagnose.spot.area_jump", ratio=round(area_jump_ratio, 1))
+
+    # Approximate local wall thickness from polygon 2*area/perimeter when thin (<= 2.2 * line_width)
+    thin_limit = max(2.2 * profile.line_width, 1.1)
+    for poly in parts(g_here):
+        if poly.area <= 0 or poly.length <= 0:
+            continue
+        if pt_print is not None:
+            from shapely.geometry import Point as _SPoint
+
+            if poly.distance(_SPoint(float(pt_print[0]), float(pt_print[1]))) > 5.0:
+                continue
+        approx_w = 2.0 * float(poly.area) / float(poly.length)
+        if approx_w <= thin_limit:
+            add_signal("thin_wall", "diagnose.spot.thin_wall", mm=round(approx_w, 2))
+            break
+
+    # 6. Nearby check findings (filtered by bbox distance <= 8 mm or Z overlap)
+    rules_table = load_data("rules")["rules"]
+    nearby_findings: list[dict[str, Any]] = []
+    rule_to_spot = {
+        "warping": ("warp_corner", "diagnose.spot.warp_corner"),
+        "bed_adhesion": ("warp_corner", "diagnose.spot.warp_corner"),
+        "small_layers_cooling": ("heat_hot", "diagnose.spot.heat_hot"),
+        "heat_too_hot": ("heat_hot", "diagnose.spot.heat_hot"),
+        "heat_weak_bond": ("heat_cold", "diagnose.spot.heat_cold"),
+        "sideways_hole_oval": ("sideways_hole", "diagnose.spot.sideways_hole"),
+        "too_thin_to_print": ("thin_wall", "diagnose.spot.thin_wall"),
+        "single_line_wall": ("thin_wall", "diagnose.spot.thin_wall"),
+        "thin_neck": ("thin_wall", "diagnose.spot.thin_wall"),
+        "floor_shrink_line": ("area_jump", "diagnose.spot.area_jump"),
+        "bridge_sag": ("bridge", "diagnose.spot.bridge"),
+        "long_bridge": ("bridge", "diagnose.spot.bridge"),
+    }
+    for f in findings or []:
+        bbox = f.get("bbox")
+        if not bbox or len(bbox) != 2:
+            continue
+        if _box_distance(bbox, pt_print, z_val) <= 8.0:
+            rule = f["rule"]
+            nearby_findings.append({
+                "rule": rule,
+                "title": f.get("title") or rules_table.get(rule, {}).get("title") or rule,
+                "detail": f.get("detail", ""),
+                "severity": f.get("severity", "info"),
+            })
+            if rule in rule_to_spot and rule_to_spot[rule][0] not in seen_sig:
+                sid, mkey = rule_to_spot[rule]
+                if sid == "sideways_hole":
+                    add_signal(sid, mkey, d=round(float((f.get("metrics") or {}).get("diameter", 0.0)), 1))
+                elif sid == "thin_wall":
+                    add_signal(sid, mkey, mm=round(float((f.get("metrics") or {}).get("thickness_mm", profile.line_width)), 2))
+                elif sid == "area_jump":
+                    add_signal(sid, mkey, ratio=2.5)
+                else:
+                    add_signal(sid, mkey)
+
+    # 7. Cached warping / heat simulation clues near this spot
+    if warp and warp.get("peel_point") is not None and warp.get("verdict") != "fine":
+        peel = np.asarray(warp["peel_point"], float)
+        if (pt_print is not None and float(np.linalg.norm(pt_print - peel)) <= 16.0) or z_val <= 2.0:
+            add_signal("warp_corner", "diagnose.spot.warp_corner")
+    if heat:
+        for hs in heat.get("hot_spots") or []:
+            hz = hs.get("z") if isinstance(hs, dict) else None
+            if hz is not None and abs(float(hz) - z_val) <= 2.5:
+                add_signal("heat_hot", "diagnose.spot.heat_hot")
+                break
+        for cs in heat.get("cold_spots") or []:
+            cz = cs.get("z") if isinstance(cs, dict) else None
+            if cz is not None and abs(float(cz) - z_val) <= 2.5:
+                add_signal("heat_cold", "diagnose.spot.heat_cold")
+                break
+
+    gcode_at_z = _gcode_at_z(gcode_tp, z_val) if gcode_tp is not None else None
+
+    head_msg = _msg("diagnose.spot.summary", layer=layer_index, total=layer_total, z=round(z_val, 1), pct=pct_height)
+    head_txt = format_message(head_msg)
+    summary = head_txt + (" — " + "; ".join(s["detail"] for s in signals[:3]) if signals else "")
+
+    return {
+        "z_mm": round(z_val, 2),
+        "height_mm": round(height_mm, 2),
+        "layer_index": layer_index,
+        "layer_total": layer_total,
+        "pct_height": pct_height,
+        "point_part": [round(float(v), 3) for v in pt_part] if pt_part is not None else None,
+        "point_print": [round(float(v), 3) for v in pt_print] if pt_print is not None else None,
+        "overhang_deg": round(max_oh_deg, 1),
+        "area_jump_ratio": round(area_jump_ratio, 2),
+        "signals": signals,
+        "nearby_findings": nearby_findings,
+        "gcode_at_z": gcode_at_z,
+        "summary": summary,
+        "summary_message": head_msg,
+    }
