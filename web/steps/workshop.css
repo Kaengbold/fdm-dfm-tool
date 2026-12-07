@@ -80,3 +80,31 @@
 .ghost-label.is-warn { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
 .ghost-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); border: 1.5px solid var(--surface-raised);
   box-shadow: var(--shadow-pop); }
+
+/* 2D layer-by-layer preview for print tricks (T-684): fits 390 px width. */
+.layer-view { display: grid; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r);
+  background: var(--surface-sunken); }
+.lv-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-2); flex-wrap: wrap; }
+.lv-head b { font-size: var(--fs-sm); }
+.lv-meta { font-size: var(--fs-xs); color: var(--text-2); }
+.lv-pause { padding: var(--s-1) var(--s-2); border-radius: var(--r); border: 1px solid var(--warn);
+  background: var(--warn-soft); color: var(--warn); font-size: var(--fs-xs); font-weight: 700; }
+.lv-svg { width: 100%; max-width: 220px; height: auto; justify-self: center; display: block;
+  border: 1px solid var(--line); border-radius: var(--r); }
+.lv-bg { fill: var(--surface-raised); }
+.lv-solid { fill: var(--line); stroke: var(--text-2); stroke-width: 1.2; }
+.lv-walls { fill: none; stroke: var(--accent); stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; opacity: 0.9; }
+.lv-edit-add { fill: var(--good); fill-opacity: 0.45; stroke: var(--good); stroke-width: 1.4; }
+.lv-edit-cut { fill: var(--bad); fill-opacity: 0.14; stroke: var(--bad); stroke-width: 1.2; stroke-dasharray: 3 2; }
+.lv-ghost { fill: var(--warn); fill-opacity: 0.18; stroke: var(--warn); stroke-width: 1.4; stroke-dasharray: 4 2.5; }
+.lv-scale-line { stroke: var(--text-2); stroke-width: 1.5; stroke-linecap: round; }
+.lv-scale-text { fill: var(--text-2); font: 600 9px/1 var(--font-mono); }
+.lv-slider { width: 100%; accent-color: var(--accent); margin: 0; }
+.lv-ticks { display: flex; flex-wrap: wrap; gap: var(--s-1); }
+.lv-tick { padding: var(--s-1) var(--s-2); border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface-raised);
+  color: var(--text-2); font: 600 var(--fs-xs)/1.1 var(--font-mono); cursor: pointer; }
+.lv-tick:hover { border-color: var(--accent); color: var(--text); }
+.lv-tick.is-on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.lv-tick.is-pause { border-color: var(--warn); color: var(--warn); }
+.lv-tick.is-pause.is-on { background: var(--warn-soft); }
+.lv-cap { margin: 0; font-size: var(--fs-xs); color: var(--text-2); line-height: 1.35; }
