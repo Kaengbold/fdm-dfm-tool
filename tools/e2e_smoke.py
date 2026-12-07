@@ -182,8 +182,8 @@ def check_new_ui(browser, site: str) -> str:
         assert "github.com/Kaengbold/fdm-dfm-tool/issues" in (help_dlg.locator("a").get_attribute("href") or "")
         help_dlg.locator(".ui-modal__foot").get_by_role("button", name="Close", exact=True).click()
         help_dlg.wait_for(state="detached")
-        assert page.locator(".big-card.is-soon").get_attribute("aria-disabled") == "true"
-        assert page.locator(".big-card.is-soon").evaluate("e => e.tabIndex") < 0, "Coming soon card is a tab stop"
+        fix_btn = page.locator("button[data-role='start-fix']")
+        assert fix_btn.is_visible() and fix_btn.is_enabled(), "Fix your broken prints Start card not active"
         page.get_by_role("button", name="Optimize your print").click()
         assert page.locator("#step-title").inner_text() == "Part"
         assert page.locator("h1").count() == 1 and page.locator("h1#step-title").count() == 1
@@ -3166,8 +3166,70 @@ def check_journey(browser, site: str, viewport=(1280, 720)) -> str:
         page.close()
 
 
+def check_new_ui_fix(browser, site: str) -> str:
+    """Fix your broken prints (T-694): reachable in one click from Start (without a part) and from Done (carrying the
+    part, orientation, settings and findings); three screens with ranked causes, test print and AI-chat brief."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        # 1. One click from Start — works with NO part loaded.
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]", timeout=90_000)
+        page.locator("button[data-role='start-fix']").click()
+        page.wait_for_selector(".fix-symptom-card", timeout=180_000)
+        total_cards = page.locator(".fix-symptom-card").count()
+        assert total_cards >= 18, f"expected >=18 symptom cards, got {total_cards}"
+        page.locator(".fix-group-chip[data-group='walls']").click()
+        walls_cards = page.locator(".fix-symptom-card").count()
+        assert 0 < walls_cards < total_cards, (walls_cards, total_cards)
+        page.locator(".fix-group-chip[data-group='all']").click()
+        page.locator(".fix-symptom-card[data-symptom='stringing']").click()
+        page.wait_for_selector("[data-fix-screen='questions']")
+        page.locator(".fix-choice[data-question='spool_age'][data-option='wet_or_old']").click()
+        page.locator("[data-role='fix-show-causes']").click()
+        page.wait_for_selector("[data-fix-screen='results']")
+        top_start = page.locator(".fix-cause").first.get_attribute("data-cause")
+        assert top_start == "wet_filament", f"expected wet_filament first, got {top_start}"
+        assert page.locator("[data-role='fix-copy-brief']").is_visible()
+        assert page.locator("[data-role='fix-calibration'] button").count() >= 1
+
+        # 2. One click from Done — carries the part, orientation, settings and findings.
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="Optimize your print").click()
+        page.get_by_role("button", name="Sample parts").click()
+        page.locator(".sample-card", has_text="L-bracket").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=180_000)
+        page.evaluate("""() => {
+          fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'prusa_mk4s', material: 'abs' }, goal: 'balanced', optimized: 1, noLoads: true,
+            option: { up: [0, 0, 1], orientation: 'Flat', material: 'abs', material_name: 'ABS', nozzle: '0.4', layer_height: 0.2,
+              walls: 3, top: 4, bottom: 3, infill: 0.15, minutes: 35, part_g: 18, total_g: 18, support_g: 0,
+              settings: { wall_loops: '3', top_shell_layers: '4', bottom_shell_layers: '3', sparse_infill_density: '15%', layer_height: '0.20' } } });
+          fdmUI.go('done'); }""")
+        page.wait_for_selector("[data-role='done-fix']", timeout=60_000)
+        page.wait_for_selector(".done-rows .ui-disc__head", timeout=120_000)
+        page.locator("[data-role='done-fix']").click()
+        page.wait_for_selector("[data-role='fix-part-bar'].has-part", timeout=60_000)
+        bar_text = page.locator("[data-role='fix-part-bar']").inner_text()
+        assert "l_bracket.stl" in bar_text, bar_text
+        page.locator(".fix-symptom-card[data-symptom='warped_corner']").click()
+        page.wait_for_selector("[data-fix-screen='questions']")
+        page.locator("[data-role='fix-show-causes']").click()
+        page.wait_for_selector("[data-fix-screen='results']")
+        assert page.locator("[data-role='fix-part-evidence']").is_visible(), "part findings not carried into Fix"
+        first_cause = page.locator(".fix-cause").first
+        assert first_cause.get_attribute("data-cause") == "shrinkage_no_enclosure"
+        assert first_cause.get_attribute("data-confidence") == "flagged_on_print"
+        assert not errors, errors
+        return f"Start ({total_cards} symptoms, {top_start} #1) + Done (l_bracket.stl warping flagged)"
+    finally:
+        page.close()
+
+
 CHECKS = [
     ("sample and STEP land on Setup", "check_new_ui"),
+    ("fix failed prints", "check_new_ui_fix"),
     ("old projects and shared reports open", "check_old_project"),
     ("holds", "check_new_ui_holds"),
     ("direction gizmo", "check_new_ui_gizmo"),

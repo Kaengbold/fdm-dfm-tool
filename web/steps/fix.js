@@ -1,0 +1,601 @@
+// "Fix your broken prints" workflow (T-694): three screens —
+// 1. What went wrong (picture grid, printer/material/nozzle, optional file)
+// 2. Tell us a little more (1–3 narrowing questions)
+// 3. Why it likely happened and what to do (ranked causes, plain confidence, slicer settings,
+//    test prints, and "Copy summary for your AI chat").
+// Reachable from Start (works with no file) and from Done (carries part, orientation, settings and findings).
+
+import { h, download } from "../ui/dom.js";
+import { Button } from "../ui/button.js";
+import { Select } from "../ui/select.js";
+import { Disclosure } from "../ui/disclosure.js";
+import { openModal, showToast } from "../ui/overlay.js";
+import { registerScreen } from "../shell.js";
+import { t } from "../i18n.js";
+
+const fixState = {
+  screen: "pick", // pick | questions | results
+  from: "start", // start | done
+  printer: "bambu_p1s",
+  material: "pla",
+  nozzle: "0.4",
+  group: "all",
+  symptom: null,
+  answers: {},
+  catalog: null, // {symptoms, groups} from api.diagnose()
+  presets: null, // {printers, materials, nozzles}
+  partContext: null, // {name, up, findings, settings, fromDone}
+  diagnosis: null,
+  busy: null,
+  error: null,
+};
+
+let loadToken = 0;
+
+function currentProfile() {
+  return {
+    printer: fixState.printer || "bambu_p1s",
+    material: fixState.material || "pla",
+    nozzle: String(fixState.nozzle || "0.4"),
+  };
+}
+
+function defaultFromStore(store) {
+  const s = store.get();
+  const cat = s.catalog;
+  const firstOwned = cat?.owned?.printers?.[0];
+  const printer = s.option?.printer || s.profile?.printer || firstOwned || "bambu_p1s";
+  const material = s.option?.material || s.profile?.material || "pla";
+  const nozzle = String(s.option?.nozzle || s.profile?.nozzle || "0.4");
+  return { printer, material, nozzle };
+}
+
+/** Open the Fix screen from Start or Done, carrying optional part context. */
+export function openFix({ store, openRoute, services, from = "start", partContext = null }) {
+  const defs = defaultFromStore(store);
+  fixState.from = from;
+  fixState.screen = "pick";
+  fixState.group = "all";
+  fixState.symptom = null;
+  fixState.answers = {};
+  fixState.diagnosis = null;
+  fixState.error = null;
+  fixState.printer = partContext?.profile?.printer || defs.printer;
+  fixState.material = partContext?.profile?.material || defs.material;
+  fixState.nozzle = String(partContext?.profile?.nozzle || defs.nozzle);
+  fixState.partContext = partContext
+    ? {
+        name: partContext.name,
+        up: partContext.up ?? [0, 0, 1],
+        findings: partContext.findings ?? null,
+        settings: partContext.settings ?? {},
+        fromDone: from === "done",
+      }
+    : null;
+  openRoute("fix");
+  if (fixState.partContext && fixState.partContext.findings == null && services?.engine) {
+    loadFindingsForPart(services);
+  }
+}
+
+async function ensureLoaded(store, services) {
+  const tok = ++loadToken;
+  const needsPresets = !fixState.presets;
+  const needsCatalog = !fixState.catalog;
+  if (!needsPresets && !needsCatalog) return;
+  fixState.busy = t("fix.loading");
+  fixState.error = null;
+  services.rerender();
+  try {
+    const storeCat = store.get().catalog;
+    if (needsPresets) {
+      fixState.presets = storeCat?.printers && storeCat?.materials
+        ? storeCat
+        : await services.engine.call("presets", {});
+    }
+    if (fixState.presets?.printers && !fixState.presets.printers[fixState.printer]) {
+      fixState.printer = Object.keys(fixState.presets.printers)[0] || "bambu_p1s";
+    }
+    if (fixState.presets?.materials && !fixState.presets.materials[fixState.material]) {
+      fixState.material = Object.keys(fixState.presets.materials)[0] || "pla";
+    }
+    if (fixState.presets?.nozzles && !fixState.presets.nozzles[fixState.nozzle]) {
+      fixState.nozzle = "0.4";
+    }
+    const diagArgs = { profile: currentProfile() };
+    if (fixState.partContext?.findings) diagArgs.findings = fixState.partContext.findings;
+    fixState.catalog = await services.engine.call("diagnose", diagArgs);
+  } catch (err) {
+    if (tok === loadToken) fixState.error = err?.message || String(err);
+  } finally {
+    if (tok === loadToken) {
+      fixState.busy = null;
+      services.rerender();
+    }
+  }
+}
+
+async function refreshCatalog(services) {
+  try {
+    const diagArgs = { profile: currentProfile() };
+    if (fixState.partContext?.findings) diagArgs.findings = fixState.partContext.findings;
+    fixState.catalog = await services.engine.call("diagnose", diagArgs);
+    services.rerender();
+  } catch { /* ignore background refresh errors */ }
+}
+
+async function loadFindingsForPart(services) {
+  const ctx = fixState.partContext;
+  if (!ctx) return;
+  fixState.busy = t("fix.loadingPart");
+  services.rerender();
+  try {
+    const res = await services.engine.call("check", { up: ctx.up || [0, 0, 1], profile: currentProfile() });
+    if (fixState.partContext === ctx) {
+      ctx.findings = res.findings || [];
+      await refreshCatalog(services);
+    }
+  } catch (err) {
+    fixState.error = err?.message || String(err);
+  } finally {
+    fixState.busy = null;
+    services.rerender();
+  }
+}
+
+async function loadOptionalFile(file, services) {
+  if (!file) return;
+  fixState.busy = t("fix.loadingPart");
+  fixState.error = null;
+  services.rerender();
+  try {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let data = buf;
+    let faceIds;
+    if (/\.(step|stp)$/i.test(file.name)) {
+      const stepMod = await import("../step.js");
+      const { stlBytes } = await import("../geometry.js");
+      const bodies = await stepMod.readStep(buf);
+      if (!bodies.length) throw new Error(t("part.noSolid"));
+      data = stlBytes(bodies[0].soup);
+      faceIds = Array.from(bodies[0].faceIds);
+      stepMod.disposeStepReader?.();
+    }
+    await services.engine.call("load", { name: file.name, face_ids: faceIds }, data);
+    const check = await services.engine.call("check", { up: [0, 0, 1], profile: currentProfile() });
+    fixState.partContext = {
+      name: file.name,
+      up: [0, 0, 1],
+      findings: check.findings || [],
+      settings: {},
+      fromDone: false,
+    };
+    await refreshCatalog(services);
+  } catch (err) {
+    fixState.error = err?.message || String(err);
+  } finally {
+    fixState.busy = null;
+    services.rerender();
+  }
+}
+
+async function runDiagnosis(services) {
+  if (!fixState.symptom) return;
+  fixState.busy = t("fix.checking");
+  fixState.error = null;
+  services.rerender();
+  try {
+    const args = {
+      symptom: fixState.symptom,
+      profile: currentProfile(),
+      answers: fixState.answers,
+      findings: fixState.partContext?.findings ?? [],
+    };
+    if (fixState.partContext && fixState.partContext.findings == null) {
+      delete args.findings;
+      args.up = fixState.partContext.up || [0, 0, 1];
+    }
+    fixState.diagnosis = await services.engine.call("diagnose", args);
+    fixState.screen = "results";
+  } catch (err) {
+    fixState.error = err?.message || String(err);
+  } finally {
+    fixState.busy = null;
+    services.rerender();
+  }
+}
+
+async function downloadCalibration(kind, services) {
+  fixState.busy = t("fix.downloading");
+  fixState.error = null;
+  services.rerender();
+  try {
+    const res = await services.engine.call("calibration_part", { kind, profile: currentProfile() });
+    if (res["3mf"]) {
+      download(res["3mf"], res.name_3mf || `${kind}_test.3mf`, "model/3mf");
+    } else {
+      download(res.stl, res.name || `${kind}_test.stl`, "model/stl");
+    }
+    showToast({ message: res.how || t("fix.downloadTest", { name: calLabel(kind) }) });
+  } catch (err) {
+    fixState.error = err?.message || String(err);
+  } finally {
+    fixState.busy = null;
+    services.rerender();
+  }
+}
+
+function calLabel(kind) {
+  const key = `fix.cal.${kind}`;
+  const out = t(key);
+  return out === key ? kind.replace(/_/g, " ") : out;
+}
+
+async function copyBrief(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast({ message: t("fix.copiedBrief") });
+  } catch {
+    openModal({
+      title: t("fix.aiTitle"),
+      body: h("pre", { class: "fix-brief" }, text),
+      actions: [{ label: t("ui.close"), variant: "primary" }],
+    });
+  }
+}
+
+function topBar({ go, openRoute, services }) {
+  const leave = () => {
+    if (fixState.from === "done") go("done");
+    else openRoute("start");
+  };
+  const backAction = () => {
+    if (fixState.screen === "results") {
+      fixState.screen = "questions";
+      services.rerender();
+    } else if (fixState.screen === "questions") {
+      fixState.screen = "pick";
+      services.rerender();
+    } else {
+      leave();
+    }
+  };
+  const backLabel = fixState.screen === "pick"
+    ? t(fixState.from === "done" ? "fix.backDone" : "fix.backStart")
+    : t("fix.back");
+
+  const stepPill = (id, labelKey, enabled) => h("button", {
+    type: "button",
+    class: "fix-step-pill",
+    "aria-current": fixState.screen === id ? "step" : null,
+    disabled: !enabled,
+    onclick: () => {
+      if (!enabled) return;
+      fixState.screen = id;
+      services.rerender();
+    },
+  }, t(labelKey));
+
+  return h("div", { class: "fix-topbar" },
+    Button({ label: backLabel, variant: "ghost", size: "small", onClick: backAction }),
+    h("nav", { class: "fix-steps", "aria-label": t("fix.title") },
+      stepPill("pick", "fix.step.pick", true),
+      stepPill("questions", "fix.step.questions", Boolean(fixState.symptom)),
+      stepPill("results", "fix.step.results", Boolean(fixState.diagnosis))));
+}
+
+function setupBar(services) {
+  const presets = fixState.presets || { printers: {}, materials: {}, nozzles: {} };
+  const printerOpts = Object.entries(presets.printers || {}).map(([value, p]) => ({ value, label: p.name || value }));
+  const matOpts = Object.entries(presets.materials || {}).map(([value, m]) => ({ value, label: m.name || value }));
+  const nozzleOpts = Object.keys(presets.nozzles || { "0.4": {} })
+    .sort((a, b) => Number(a) - Number(b))
+    .map((value) => ({ value, label: `${value} mm` }));
+
+  const onProfileChange = () => {
+    if (fixState.partContext && !fixState.partContext.fromDone) {
+      loadFindingsForPart(services);
+    } else {
+      refreshCatalog(services);
+    }
+    services.rerender();
+  };
+
+  const fileInput = h("input", {
+    type: "file",
+    class: "fix-file-input",
+    accept: ".stl,.3mf,.step,.stp",
+    onchange: (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (f) loadOptionalFile(f, services);
+    },
+  });
+
+  const ctx = fixState.partContext;
+  const partBar = h("div", { class: ["fix-part-bar", ctx && "has-part"], dataset: { role: "fix-part-bar" } },
+    h("div", { class: "fix-part-info" },
+      ctx
+        ? [
+            h("b", {}, t("fix.partActive", { name: ctx.name })),
+            h("span", {}, ctx.findings?.length
+              ? t("fix.partFindings", { count: ctx.findings.length })
+              : t("fix.partNone")),
+          ]
+        : [
+            h("b", {}, t("fix.dropFile")),
+            h("span", {}, t("fix.dropHint")),
+          ]),
+    h("div", { class: "fix-part-actions" },
+      fileInput,
+      Button({ label: t("fix.dropFile"), variant: "secondary", size: "small", onClick: () => fileInput.click() }),
+      ctx && Button({
+        label: t("fix.clearPart"),
+        variant: "ghost",
+        size: "small",
+        onClick: () => {
+          fixState.partContext = null;
+          refreshCatalog(services);
+          services.rerender();
+        },
+      })));
+
+  return h("section", { class: "fix-context" },
+    h("div", { class: "fix-setup-row" },
+      h("div", { class: "fix-field" },
+        h("label", {}, t("fix.printer")),
+        Select({
+          label: t("fix.printer"),
+          options: printerOpts,
+          value: fixState.printer,
+          onChange: (v) => { fixState.printer = v; onProfileChange(); },
+        })),
+      h("div", { class: "fix-field" },
+        h("label", {}, t("fix.material")),
+        Select({
+          label: t("fix.material"),
+          options: matOpts,
+          value: fixState.material,
+          onChange: (v) => { fixState.material = v; onProfileChange(); },
+        })),
+      h("div", { class: "fix-field" },
+        h("label", {}, t("fix.nozzle")),
+        Select({
+          label: t("fix.nozzle"),
+          options: nozzleOpts,
+          value: fixState.nozzle,
+          searchable: false,
+          onChange: (v) => { fixState.nozzle = v; onProfileChange(); },
+        }))),
+    partBar);
+}
+
+function renderPick(services) {
+  const cat = fixState.catalog;
+  if (!cat) {
+    return h("div", { class: "fix-head" },
+      h("h1", {}, t("fix.pickTitle")),
+      h("p", {}, t("fix.loading")));
+  }
+  const groups = [{ id: "all", label: t("fix.group.all") }, ...(cat.groups || [])];
+  const groupBar = h("div", { class: "fix-groups", role: "group", "aria-label": t("fix.pickTitle") },
+    groups.map((g) => h("button", {
+      type: "button",
+      class: "fix-group-chip",
+      dataset: { group: g.id },
+      "aria-pressed": String(fixState.group === g.id),
+      onclick: () => { fixState.group = g.id; services.rerender(); },
+    }, g.label)));
+
+  const shown = (cat.symptoms || []).filter((s) => fixState.group === "all" || s.group === fixState.group);
+  const grid = h("div", { class: "fix-grid" }, shown.map((sym) => {
+    const matched = (sym.matched_findings || 0) > 0 || (sym.matched_gcode || 0) > 0;
+    return h("button", {
+      type: "button",
+      class: ["fix-symptom-card", matched && "is-match"],
+      dataset: { symptom: sym.id },
+      onclick: () => {
+        if (fixState.symptom !== sym.id) {
+          fixState.symptom = sym.id;
+          fixState.answers = {};
+          fixState.diagnosis = null;
+        }
+        fixState.screen = "questions";
+        services.rerender();
+      },
+    },
+    h("div", { class: "fix-symptom-thumb" },
+      h("img", { src: `img/symptoms/${sym.svg}`, alt: "" }),
+      matched && h("span", { class: "fix-match-badge" }, t("fix.matchesPart"))),
+    h("span", { class: "fix-symptom-title" }, sym.label),
+    h("span", { class: "fix-symptom-desc" }, sym.looks_like));
+  }));
+
+  return [
+    h("div", { class: "fix-head" },
+      h("h1", {}, t("fix.pickTitle")),
+      h("p", {}, t("fix.pickHint"))),
+    setupBar(services),
+    groupBar,
+    grid,
+  ];
+}
+
+function renderQuestions(services) {
+  const sym = (fixState.catalog?.symptoms || []).find((s) => s.id === fixState.symptom);
+  if (!sym) {
+    fixState.screen = "pick";
+    return renderPick(services);
+  }
+  const banner = h("div", { class: "fix-selected-banner" },
+    h("img", { src: `img/symptoms/${sym.svg}`, alt: "" }),
+    h("div", { class: "fix-selected-text" },
+      h("b", {}, sym.label),
+      h("span", {}, sym.looks_like)),
+    Button({
+      label: t("fix.changeSymptom"),
+      variant: "ghost",
+      size: "small",
+      onClick: () => { fixState.screen = "pick"; services.rerender(); },
+    }));
+
+  const qList = h("div", { class: "fix-questions" }, (sym.questions || []).map((q) =>
+    h("div", { class: "fix-question", dataset: { question: q.id } },
+      h("p", { class: "fix-question__prompt" }, q.prompt),
+      h("div", { class: "fix-choices" }, (q.options || []).map((opt) => {
+        const active = fixState.answers[q.id] === opt.id;
+        return h("button", {
+          type: "button",
+          class: "fix-choice",
+          dataset: { question: q.id, option: opt.id },
+          "aria-pressed": String(active),
+          onclick: () => {
+            if (active) delete fixState.answers[q.id];
+            else fixState.answers[q.id] = opt.id;
+            services.rerender();
+          },
+        }, opt.label);
+      })))));
+
+  const actions = h("div", { class: "fix-actions-row" },
+    Button({
+      label: t("fix.showCauses"),
+      variant: "primary",
+      disabled: Boolean(fixState.busy),
+      onClick: () => runDiagnosis(services),
+    }),
+    Button({
+      label: t("fix.skipQuestions"),
+      variant: "ghost",
+      disabled: Boolean(fixState.busy),
+      onClick: () => { fixState.answers = {}; runDiagnosis(services); },
+    }));
+  actions.firstElementChild.dataset.role = "fix-show-causes";
+
+  return [
+    h("div", { class: "fix-head" },
+      h("h1", {}, t("fix.questionsTitle")),
+      h("p", {}, t("fix.questionsHint"))),
+    banner,
+    qList,
+    actions,
+  ];
+}
+
+function causeCard(cause) {
+  const domainKey = (d) => `ui.tag.${d === "geometry" ? "design" : d}`;
+  const fixes = h("ul", { class: "fix-fixes" }, (cause.fixes || []).map((fx) => {
+    const entries = Object.entries(fx.settings || {});
+    return h("li", { class: "fix-fix-item" },
+      h("div", { class: "fix-fix-row" },
+        h("span", { class: "fix-domain-tag" }, t(domainKey(fx.domain))),
+        h("span", { class: "fix-fix-text" }, fx.text)),
+      entries.length > 0 && h("div", { class: "fix-setting-chips" },
+        h("span", {}, t("fix.slicerSettings")),
+        ...entries.map(([k, v]) => h("code", { class: "fix-setting-chip" }, `${k}: ${v}`))));
+  }));
+
+  return h("article", {
+    class: "fix-cause",
+    dataset: { cause: cause.id, confidence: cause.confidence },
+  },
+  h("div", { class: "fix-cause__head" },
+    h("h2", { class: "fix-cause__title" }, cause.title),
+    h("span", { class: `fix-conf fix-conf--${cause.confidence}` }, cause.confidence_label)),
+  h("p", { class: "fix-cause__why" }, cause.why),
+  cause.reasons?.length > 0 && h("ul", { class: "fix-reasons" }, cause.reasons.map((r) => h("li", {}, r))),
+  fixes);
+}
+
+function renderResults(services) {
+  const d = fixState.diagnosis;
+  if (!d) {
+    fixState.screen = "pick";
+    return renderPick(services);
+  }
+  const ps = d.profile_summary || {};
+  const setupLine = [ps.printer, ps.material, ps.nozzle && `${ps.nozzle} mm`, fixState.partContext?.name].filter(Boolean).join(" · ");
+
+  const banner = h("div", { class: "fix-selected-banner" },
+    h("img", { src: `img/symptoms/${d.svg}`, alt: "" }),
+    h("div", { class: "fix-selected-text" },
+      h("b", {}, d.label),
+      h("span", {}, setupLine)),
+    h("div", { class: "fix-part-actions" },
+      Button({ label: t("fix.changeAnswers"), variant: "ghost", size: "small", onClick: () => { fixState.screen = "questions"; services.rerender(); } }),
+      Button({ label: t("fix.pickAnother"), variant: "secondary", size: "small", onClick: () => { fixState.screen = "pick"; services.rerender(); } })));
+
+  const evidence = d.on_your_part?.length > 0 && h("section", { class: "fix-evidence", dataset: { role: "fix-part-evidence" } },
+    h("b", {}, t("fix.partEvidenceTitle", { name: fixState.partContext?.name || "your part" })),
+    h("ul", {}, d.on_your_part.map((f) => h("li", {}, h("b", {}, f.title), f.detail ? ` — ${f.detail}` : ""))));
+
+  const allCauses = d.ranked_causes || [];
+  const topCauses = allCauses.slice(0, 3);
+  const extraCauses = allCauses.slice(3);
+  const causesEl = h("section", { class: "fix-causes", dataset: { role: "fix-causes" } },
+    ...topCauses.map((c) => causeCard(c)),
+    extraCauses.length > 0 && Disclosure({
+      label: t("fix.otherCauses", { count: extraCauses.length }),
+      content: h("div", { class: "fix-causes" }, extraCauses.map((c) => causeCard(c))),
+    }));
+
+  const calCard = d.calibration?.length > 0 && h("section", { class: "fix-section-card", dataset: { role: "fix-calibration" } },
+    h("h2", {}, t("fix.testPrintsTitle")),
+    h("p", {}, t("fix.testPrintsHint")),
+    h("div", { class: "fix-cal-row" }, d.calibration.map((kind) =>
+      Button({
+        label: t("fix.downloadTest", { name: calLabel(kind) }),
+        variant: "secondary",
+        size: "small",
+        disabled: Boolean(fixState.busy),
+        onClick: () => downloadCalibration(kind, services),
+      }))));
+
+  const copyBtn = Button({
+    label: t("fix.copyBrief"),
+    variant: "primary",
+    onClick: () => copyBrief(d.ai_brief),
+  });
+  copyBtn.dataset.role = "fix-copy-brief";
+
+  const aiCard = h("section", { class: "fix-section-card", dataset: { role: "fix-ai-card" } },
+    h("h2", {}, t("fix.aiTitle")),
+    h("p", {}, t("fix.aiText")),
+    h("div", { class: "fix-actions-row" }, copyBtn),
+    Disclosure({
+      label: t("fix.showBrief"),
+      content: h("pre", { class: "fix-brief" }, d.ai_brief),
+    }));
+
+  return [
+    h("div", { class: "fix-head" },
+      h("h1", {}, t("fix.resultsTitle")),
+      h("p", {}, d.why)),
+    banner,
+    evidence,
+    causesEl,
+    calCard,
+    aiCard,
+  ];
+}
+
+registerScreen("fix", ({ root, store, go, openRoute, services }) => {
+  if (!fixState.catalog && !fixState.busy && !fixState.error) {
+    ensureLoaded(store, services);
+  }
+  const content = fixState.screen === "results"
+    ? renderResults(services)
+    : fixState.screen === "questions"
+      ? renderQuestions(services)
+      : renderPick(services);
+
+  const page = h("div", { class: "fix-screen", dataset: { fixScreen: fixState.screen } },
+    topBar({ go, openRoute, services }),
+    fixState.busy && h("div", { class: "sim-running", role: "status" },
+      h("span", { class: "spinner", "aria-hidden": "true" }),
+      h("span", {}, fixState.busy)),
+    fixState.error && h("p", { class: "drop-error", role: "alert" }, fixState.error),
+    ...(Array.isArray(content) ? content : [content]));
+
+  root.append(page);
+});
