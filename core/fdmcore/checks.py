@@ -235,7 +235,7 @@ def _braced_by_side_brace(box, designed_supports: list[dict]) -> bool:
 
 
 _DS_GAP_RULES = {"gap_fuses", "flat_gap_fuses"}
-_DS_THIN_RULES = {"too_thin_to_print", "fine_detail_rough", "single_line_wall", "weak_upright_pin", "tall_thin_feature"}
+_DS_THIN_RULES = {"too_thin_to_print", "fine_detail_rough", "single_line_wall", "weak_upright_pin", "tall_thin_feature", "support_marks"}
 
 
 def _filter_designed_support_findings(findings: list[dict], designed_supports: list[dict], profile: Profile, T: dict) -> list[dict]:

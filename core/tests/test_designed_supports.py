@@ -609,5 +609,106 @@ def test_support_pillar_exact_in_step(tmp_path):
     assert out["written"]["valid"] and out["written"]["solids"] == 2
 
 
+# ---------------------------------------------------------------- T-692 pull-out hole plug
+
+
+def test_hole_plug_answers_sideways_hole_and_refusals(tmp_path):
+    """Pull-out plug inside l_bracket.stl's Ø8 mm sideways hole keeps exact Z gap + protruding pull tab,
+    answers sideways_hole_oval on re-check with no false overhangs/gaps, and refuses upright / small / deep blind holes."""
+    from pathlib import Path
+    from shapely.geometry import Point
+    from fdmcore import mcp_server
+
+    lb = Path(__file__).resolve().parents[2] / "web" / "samples" / "l_bracket.stl"
+    api.load(lb.read_bytes(), name="l_bracket.stl")
+    before = api.check([0, 0, 1])
+    assert any(f["rule"] == "sideways_hole_oval" for f in before["findings"])
+
+    edit = api.hand_hole_plug([-27.5, 4.0, 28.0], [0, 0, 1])
+    assert edit["role"] == "designed_support"
+    assert edit["support"]["kind"] == "hole_plug"
+    assert edit["diameter_mm"] == pytest.approx(8.0, abs=0.2)
+    assert edit["z_gap_mm"] == pytest.approx(0.20, abs=1e-3)
+    assert edit["pull_tab_mm"] == pytest.approx(4.0, abs=1e-2)
+    assert len(edit["intent"]["shapes"]) == 1 and edit["intent"]["shapes"][0]["kind"] == "prism"
+    tris = np.frombuffer(edit["mesh"], "<f4").reshape(-1, 3, 3)
+    assert float(tris[..., 2].max()) == pytest.approx(32.0 - 0.20, abs=0.05)
+    assert float(tris[..., 2].min()) == pytest.approx(24.0 + 0.20, abs=0.05)
+    # Pull tab extends 4 mm past the open mouth (either x = -34 or x = -21).
+    assert float(tris[..., 0].min()) < -33.5 or float(tris[..., 0].max()) > -21.5
+
+    refused: list[dict] = []
+    combined = apply_edits(api._require().mesh, [edit], refused=refused)
+    assert not refused
+    info = inspect_mesh(combined)
+    assert info["closed"] and info["pieces"] == 2
+
+    api.load(to_binary_stl(combined), name="lb_plug.stl", keep_together=True, designed_supports=[edit["support"]])
+    after = api.check([0, 0, 1])
+    rules = {f["rule"] for f in after["findings"]}
+    assert "sideways_hole_oval" not in rules
+    assert "support_marks" not in rules
+    assert "flat_gap_fuses" not in rules
+    assert "fine_detail_rough" not in rules
+    assert "single_line_wall" not in rules
+
+    # Vertical hole on l_bracket refused.
+    api.load(lb.read_bytes(), name="l_bracket.stl")
+    with pytest.raises(ValueError, match="upright"):
+        api.hand_hole_plug([10.0, 3.0, 2.5], [0, 0, 1])
+
+    # Small sideways hole (Ø4 mm < 6 mm) refused.
+    blk = Mesh(_box_tris(-10.0, -10.0, 10.0, 10.0, 0.0, 20.0))
+    from fdmcore.features import _axis_prism
+    small_cyl = _axis_prism({"center": np.array([0.0, 0.0, 10.0]), "axis": np.array([1.0, 0.0, 0.0])},
+                            Point(0, 0).buffer(2.0, 16), -12.0, 12.0)
+    with_small = apply_edits(blk, [dict(_edit("sh", "design_change", "Small", "", [small_cyl], op="cut"), placed_by_user=True)])
+    api.load(to_binary_stl(with_small), name="small_hole.stl")
+    with pytest.raises(ValueError, match="smaller than"):
+        api.hand_hole_plug([0.0, 2.0, 10.0], [0, 0, 1])
+
+    # Deep blind sideways hole (Ø8 mm, 40 mm deep > 4 × 8 mm) refused.
+    long_blk = Mesh(_box_tris(0.0, -10.0, 50.0, 10.0, 0.0, 20.0))
+    blind_cyl = _axis_prism({"center": np.array([20.0, 0.0, 10.0]), "axis": np.array([1.0, 0.0, 0.0])},
+                            Point(0, 0).buffer(4.0, 20), -22.0, 20.0)  # opens at x=0, blind at x=40 (depth 40 mm)
+    with_blind = apply_edits(long_blk, [dict(_edit("bh", "design_change", "Blind", "", [blind_cyl], op="cut"), placed_by_user=True)])
+    api.load(to_binary_stl(with_blind), name="blind_hole.stl")
+    with pytest.raises(ValueError, match="blind hole"):
+        api.hand_hole_plug([10.0, 4.0, 10.0], [0, 0, 1])
+
+    # MCP add_hole_plug on hole_block.stl (Ø12 mm sideways hole) answers sideways_hole_oval for that bore.
+    hb = Path(__file__).resolve().parents[2] / "web" / "samples" / "hole_block.stl"
+    api.load(hb.read_bytes(), name="hole_block.stl")
+    res = mcp_server.add_hole_plug([10.0, 6.0, 15.0], str(tmp_path / "hb_plug.stl"), [0, 0, 1])
+    assert res["diameter_mm"] == pytest.approx(12.0, abs=0.2) and res["pull_tab_mm"] == pytest.approx(4.0, abs=0.1)
+
+
+def test_hole_plug_exact_in_step(tmp_path):
+    """Pull-out hole plug on l_bracket.step produces 2 valid exact solids in OpenCascade."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    node = shutil.which("node")
+    if not node or not (root / "tools" / "node_modules" / "replicad-opencascadejs").exists():
+        pytest.skip("needs node and replicad-opencascadejs")
+    api.load((root / "web" / "samples" / "l_bracket.stl").read_bytes(), name="l_bracket.stl")
+    edit = api.hand_hole_plug([-27.5, 4.0, 28.0], [0, 0, 1])
+    plain = {k: (np.frombuffer(v, "<f4").tolist() if k == "mesh" else v) for k, v in edit.items() if not k.startswith("_")}
+    epath = tmp_path / "plug.json"
+    epath.write_text(json.dumps([plain]))
+    proc = subprocess.run([node, str(root / "tools" / "check_brep_edits.mjs"),
+                           str(root / "tools" / "fixtures" / "l_bracket.step"), str(epath)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    r = out["edits"][edit["id"]]["exact"]
+    assert r["valid"] and r["solids"] == 2 and [n["how"] for n in r["notes"]] == ["exact"]
+    assert out["written"]["valid"] and out["written"]["solids"] == 2
+
+
+
 
 

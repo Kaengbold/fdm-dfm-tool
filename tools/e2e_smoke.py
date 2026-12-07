@@ -1671,7 +1671,8 @@ def _tools_open(page, site: str, sample: str, name: str) -> None:
 
 
 INSIDE_GHOST_COLOR = {"gaps": "red", "hole": "red", "roof": "red", "magnet": "red", "hinge": "red", "bridge": "green", "hollow": "red",
-                      "nutslot": "red", "footrecess": "red", "keyhole": "red", "ziptie": "red", "pressfit": "red", "vent": "red"}
+                      "nutslot": "red", "footrecess": "red", "keyhole": "red", "ziptie": "red", "pressfit": "red", "vent": "red",
+                      "holeplug": "green"}
 
 
 def _decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
@@ -2511,6 +2512,18 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"support pillar not exact in STEP: {notes}"
         done.append(f"{title} +{added_pil:.1f} mm³, exact in the STEP")
+        # Pull-out hole plug (T-692) on l_bracket.step's Ø8 mm sideways hole: answers sideways_hole_oval, exact in STEP.
+        _tools_open(page, site, "L-bracket", "l_bracket.step")
+        assert "oval" in page.locator("[data-role=shop-problems]").inner_text().lower() or "sideways" in page.locator("[data-role=shop-problems]").inner_text().lower()
+        title = _tools_place(page, "holeplug", [-27.5, 4.0, 28.0])
+        assert "pull-out plug" in title.lower(), title
+        added_plug = _tools_apply(page)
+        assert 40 < added_plug < 80, added_plug  # 1 mm blade inside Ø8 × 5 mm bore + 4 mm self-supporting tab
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        assert "prints oval" not in page.locator("[data-role=shop-problems]").inner_text().lower()
+        notes = _tools_step(page)
+        assert not notes, f"hole plug not exact in STEP: {notes}"
+        done.append(f"{title} +{added_plug:.1f} mm³ (sideways hole answered), exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:
