@@ -696,4 +696,29 @@ export const pillarTool = makeTool("pillar", pillarState,
 pillarTool.fresh = () => ({ point: null });
 pillarTool.onPick = pickAt(pillarTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };
+// ---------- Pull-out plug for sideways holes (T-692) ----------
+
+const holePlugState = { zGap: null, xyGap: null, thickness: null, pullTab: 4, point: null, edit: null, error: null, busy: false };
+export const holePlugTool = makeTool("holeplug", holePlugState,
+  (s, services) => call(services, "hand_hole_plug", { point: holePlugState.point, up: TOOLS_UP,
+    z_gap: holePlugState.zGap, xy_gap: holePlugState.xyGap, thickness: holePlugState.thickness,
+    pull_tab: holePlugState.pullTab, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const optNum = (key, label, opts) => NumberField({ label, value: st[key] ?? "", units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null)) set({ [key]: v }); } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.holeplug.how")),
+      h("div", { class: "shop-fields" },
+        optNum("zGap", t("hand.holeplug.zGap"), { min: 0.15, max: 0.6 }),
+        optNum("pullTab", t("hand.holeplug.pullTab"), { min: 0, max: 10 })),
+      h("div", { class: "shop-fields" },
+        optNum("thickness", t("hand.holeplug.thickness"), { min: 0.8, max: 2 }),
+        optNum("xyGap", t("hand.holeplug.xyGap"), { min: 0.3, max: 1 })),
+      h("p", { class: "ui-hint" }, t("hand.holeplug.autoHint")));
+    status(tool, body, store, services, st.point ? null : t("hand.holeplug.pick"));
+  });
+holePlugTool.fresh = () => ({ point: null });
+holePlugTool.onPick = pickAt(holePlugTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };

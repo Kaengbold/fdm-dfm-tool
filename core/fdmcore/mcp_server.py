@@ -1513,6 +1513,21 @@ def add_support_pillar(point: list[float], output_path: str, up: list[float], di
 
 
 @server.tool()
+def add_hole_plug(point: list[float], output_path: str, up: list[float], z_gap: float | None = None,
+                  xy_gap: float | None = None, thickness: float | None = None, pull_tab: float | None = None,
+                  printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Pull-out hole plug (T-692): adds a slim vertical breakaway blade inside the
+    sideways round hole clicked at ``point`` (Ø6 mm+, ideal for ≥ 8 mm holes that must stay round) for build
+    direction ``up``, with a snapped 1–2 layer Z gap under the crown and a self-supporting pull tab sticking
+    out for pliers. Saved as STL at ``output_path`` and loaded together as the part."""
+    edit = api.hand_hole_plug(point, up, z_gap, xy_gap, thickness, pull_tab, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "diameter_mm": edit["diameter_mm"], "thickness_mm": edit["thickness_mm"],
+            "z_gap_mm": edit["z_gap_mm"], "pull_tab_mm": edit["pull_tab_mm"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1628,6 +1643,7 @@ API_TOOLS = {
     "hand_support_walls": "add_support_walls",
     "hand_bed_anchor": "add_bed_anchor",
     "hand_support_pillar": "add_support_pillar",
+    "hand_hole_plug": "add_hole_plug",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }
