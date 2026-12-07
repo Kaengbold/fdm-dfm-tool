@@ -390,4 +390,32 @@ const footRecessPlace = createPlacement(footRecessTool);
 footRecessTool.fresh = () => ({ point: null });
 footRecessTool.onPick = (hit, store, services) => footRecessPlace.pick(hit, store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool };
+// ---------- Keyhole wall-mount slot (T-705) ----------
+
+const keyholeState = { size: "M4", length: 10, wall: 2, angle: 0, point: null, edit: null, error: null, busy: false };
+export const keyholeTool = makeTool("keyhole", keyholeState,
+  (s, services) => call(services, "hand_keyhole", { point: keyholeState.point, up: TOOLS_UP, size: keyholeState.size,
+    length: keyholeState.length, wall: keyholeState.wall, angle: keyholeState.angle, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const num = (key, label, opts) => NumberField({ label, value: st[key], units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) set({ [key]: v }); } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.keyhole.how")),
+      SegmentedControl({ label: t("hand.keyhole.size"), size: "small", value: st.size,
+        options: ["M3", "M4", "M5"].map((v) => ({ value: v, label: v })),
+        onChange: (v) => set({ size: v }) }),
+      h("div", { class: "shop-fields" },
+        num("length", t("hand.keyhole.length"), { min: 6, max: 30 }),
+        num("wall", t("hand.keyhole.wall"), { min: 1.2, max: 6 })),
+      SegmentedControl({ label: t("hand.keyhole.angle"), size: "small", value: String(st.angle),
+        options: ["0", "90", "180", "270"].map((v) => ({ value: v, label: `${v}°` })),
+        onChange: (v) => set({ angle: Number(v) }) }));
+    keyholePlace.render({ body, store, services });
+    status(tool, body, store, services, st.point ? null : t("hand.keyhole.pick"));
+  });
+const keyholePlace = createPlacement(keyholeTool);
+keyholeTool.fresh = () => ({ point: null });
+keyholeTool.onPick = (hit, store, services) => keyholePlace.pick(hit, store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool };

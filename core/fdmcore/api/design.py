@@ -378,6 +378,24 @@ def hand_foot_recess(point, up, diameter: float = 10.0, depth: float = 1.5, prof
     return _hand(edit)
 
 
+def hand_keyhole(point, up, size: str = "M4", length: float = 10.0, wall: float = 2.0, angle: float = 0.0,
+                 profile: dict | None = None) -> dict:
+    """The Tools mode's Keyhole slot (T-705): cuts a screw-hanger keyhole slot at ``point`` (part coordinates,
+    on a flat face) for ``size`` (M3 / M4 / M5 pan-head screw), with a rear undercut pocket behind a ``wall`` mm
+    front lip and an orientation-aware 45° roof relative to build direction ``up`` so it prints without support.
+    Exact cylinders, cones and prisms for STEP."""
+    from ..handshapes import keyhole_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    edit = keyhole_edit(s.mesh, point, up, str(size), float(length), float(wall), float(angle), p.line_width,
+                        float(p.material["max_bridge_mm"]),
+                        edit_id=_hand_id("keyhole", [round(v, 2) for v in point], str(size),
+                                         round(float(length), 2), round(float(wall), 2), round(float(angle), 1)))
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

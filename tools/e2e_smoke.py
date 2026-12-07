@@ -2250,6 +2250,27 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"{title_fr} −{removed_fr:.0f} mm³, exact in the STEP")
+        # T-705: Keyhole hanger slot on a fresh solid_block.step's top face (45° undercut roof), exact in the STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "solid_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'solid_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=keyhole]").click()
+        page.wait_for_selector("[data-role=hand-keyhole]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [0, 0, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_kh = page.locator("[data-role=hand-preview] b").inner_text()
+        assert title_kh == "M4 keyhole slot (Ø9 / 4.5 mm)", title_kh
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        removed_kh = -_tools_apply(page)
+        assert 850 < removed_kh < 1250, removed_kh
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"{title_kh} −{removed_kh:.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:
