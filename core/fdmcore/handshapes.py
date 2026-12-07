@@ -2566,3 +2566,222 @@ def ziptie_edit(mesh: Mesh, point, up, kind: str = "through", size: str = "stand
     edit["warnings"] = warnings
     edit.update(extra)
     return edit
+
+
+# ---------------------------------------------------------------- T-707 press-fit pin & crush-rib hole
+
+PRESS_FIT_KINDS = ("hole", "pin")
+PRESS_FIT_DIAMETER_RANGE = (3.0, 50.0)  # mm, nominal mating diameter (shaft, dowel, bearing, pin)
+PRESS_FIT_LENGTH_RANGE = (2.0, 60.0)  # mm, hole depth or pin length
+PRESS_FIT_RIB_COUNTS = (0, 3, 4, 6)
+# Crush-rib radial/diametral interference matches Rahix (-0.2 mm tip diameter on a rigid press fit) and
+# thresholds.yaml["grip_fins"]["interference_mm"] = 0.2 mm; bore relief comes from features.fit_size_messages.
+PRESS_FIT_CRUSH_MM = 0.20
+PRESS_FIT_MIN_RIB_H_MM = 0.25  # minimum radial rib height so crush ribs stay printable and distinct
+PRESS_FIT_CHAMFER_MM = 0.5  # 45° lead-in chamfer at hole mouth / pin tip (matches FOOT_RECESS_CHAMFER_MM)
+
+
+def _crush_hole_ring(r_bore: float, r_tip: float, n_ribs: int, line_width: float) -> np.ndarray:
+    """Counter-clockwise 2D cut outline for a crush-ribbed hole of relief radius ``r_bore`` with ``n_ribs``
+    inward-projecting triangular/trapezoidal crush ribs whose tips lie on the inscribed circle ``r_tip``."""
+    base_w = min(max(2.0 * line_width, 0.9), 2.0 * np.pi * r_bore / (3.0 * n_ribs))
+    a_base = base_w / (2.0 * r_bore)
+    tip_w = min(0.30, base_w * 0.35)
+    a_tip = min(tip_w / (2.0 * r_tip), a_base * 0.65)
+    arc_segs = max(8, 48 // n_ribs)
+    pts: list[list[float]] = []
+    for k in range(n_ribs):
+        phi = 2.0 * np.pi * k / n_ribs
+        nxt = 2.0 * np.pi * (k + 1) / n_ribs
+        pts.append([r_bore * np.cos(phi - a_base), r_bore * np.sin(phi - a_base)])
+        pts.append([r_tip * np.cos(phi - a_tip), r_tip * np.sin(phi - a_tip)])
+        pts.append([r_tip * np.cos(phi + a_tip), r_tip * np.sin(phi + a_tip)])
+        pts.append([r_bore * np.cos(phi + a_base), r_bore * np.sin(phi + a_base)])
+        for a in np.linspace(phi + a_base, nxt - a_base, arc_segs + 1)[1:-1]:
+            pts.append([r_bore * np.cos(a), r_bore * np.sin(a)])
+    return np.asarray(pts, float)
+
+
+def press_fit_edit(mesh: Mesh, point, up, kind: str = "hole", diameter: float = 6.0, length: float = 8.0,
+                   ribs: int | None = None, profile=None, edit_id: str = "hand-press-fit") -> dict:
+    """Press-fit pin or matching crush-ribbed hole on the clicked flat face ``point`` (part coordinates, T-707).
+    Sizes are driven by ``features.fit_size_messages`` and ``thresholds.yaml["fits"]`` (so sideways orientation and
+    the user's calibrated ``fit_gap_mm`` adjust both bore relief and crush-rib tip diameter automatically):
+    - ``kind="hole"``: oversized relief bore (``loose`` fit) lined with ``ribs`` (default from
+      ``grip_fins.count_by_diameter``: 3 / 4 / 6) inward crush ribs reaching ``press - 0.2 mm`` so the narrow rib
+      crests deform cleanly when a pin, dowel or bearing is pressed in, plus a 0.5 mm 45° mouth lead-in chamfer.
+    - ``kind="pin"``: press-fit pin rising along the face normal with a 45° tip lead-in chamfer and 45° foot collar
+      (``fillets.foot_radius_mm``); ``ribs=0`` (default) makes a plain chamfered pin to mate with a crush-rib hole,
+      while ``ribs=3/4/6`` puts crush ribs on the pin itself for pressing into a plain hole.
+    Exact prism/rings/cones for STEP."""
+    from .features import _axis_prism, _edit, _frame, _intent, _polygon_prism, _ring_shape, fit_size_messages
+    from .handedits import _ear_clip, _ring_prism
+    from .profile import Profile, load_data
+
+    if kind not in PRESS_FIT_KINDS:
+        raise ValueError(f"kind must be one of {PRESS_FIT_KINDS}")
+    D = float(np.clip(diameter, *PRESS_FIT_DIAMETER_RANGE))
+    L = float(np.clip(length, *PRESS_FIT_LENGTH_RANGE))
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+    T = load_data("thresholds")
+    auto_ribs = int(next(n_c for d_lim, n_c in T["grip_fins"]["count_by_diameter"] if D <= d_lim))
+    if ribs is None:
+        n_ribs = auto_ribs if kind == "hole" else 0
+    else:
+        n_ribs = int(ribs)
+        if n_ribs not in PRESS_FIT_RIB_COUNTS:
+            raise ValueError(f"ribs must be one of {PRESS_FIT_RIB_COUNTS}")
+
+    p, n = clicked_face(mesh, point, "press-fit hole" if kind == "hole" else "press-fit pin")
+    up_v = np.asarray(up, float) / np.linalg.norm(up)
+    warnings: list[str] = []
+
+    if kind == "hole":
+        axis = -n
+        t = thickness_at(mesh, p, axis)
+        if t < 0.6:
+            raise ValueError("The wall is too thin here for a press-fit hole")
+        f = {"center": p, "axis": axis, "radius": D / 2.0}
+        feat_h = {"type": "hole", "axis": axis, "diameter": D}
+        d_press, _ = fit_size_messages(feat_h, D, "press", up_v, prof)
+        d_loose, _ = fit_size_messages(feat_h, D, "loose", up_v, prof)
+        through = t <= L + HOLE_FLOOR_MM + 1e-6
+        cut_d = t + OUT_MM if through else L
+        actual_d = t if through else L
+        chamfer = min(PRESS_FIT_CHAMFER_MM, round(actual_d * 0.25, 2))
+        if chamfer < 0.2:
+            chamfer = 0.0
+
+        pieces: list[np.ndarray] = []
+        shapes: list[dict] = []
+        if n_ribs > 0:
+            tip_d = round(max(d_press - PRESS_FIT_CRUSH_MM, 1.0), 2)
+            bore_d = round(max(d_loose, tip_d + 2.0 * PRESS_FIT_MIN_RIB_H_MM), 2)
+            r_bore, r_tip = bore_d / 2.0, tip_d / 2.0
+            ring2d = _crush_hole_ring(r_bore, r_tip, n_ribs, lw)
+            caps = _ear_clip(ring2d)
+            if caps is None:
+                raise ValueError("Could not build the crush-rib hole shape there")
+            c, u, s, ax = _frame(f)
+            to_part = lambda pts: c + pts[..., :1] * u + pts[..., 1:2] * s + pts[..., 2:3] * ax
+            tri = to_part(_ring_prism(ring2d, caps, -OUT_MM, cut_d))
+            pieces.append(tri if Mesh(tri).volume() > 0 else tri[:, ::-1])
+            shapes.append(_polygon_prism(Polygon(ring2d), to_part, -OUT_MM, cut_d, add=False))
+        else:
+            bore_d = round(d_press, 2)
+            tip_d = bore_d
+            r_bore = bore_d / 2.0
+            pieces.append(_axis_prism(f, Point(0, 0).buffer(r_bore, HOLE_SIDES // 4), -OUT_MM, cut_d))
+            shapes.append(_ring_shape(f, 0.0, r_bore, -OUT_MM, cut_d, False))
+        if chamfer > 0.0:
+            pieces.append(_cone_mesh(f, r_bore + chamfer + OUT_MM, r_bore, -OUT_MM, chamfer))
+            shapes.append(_cone_shape(f, r_bore + chamfer + OUT_MM, r_bore, -OUT_MM, chamfer, False))
+
+        wall = _wall_round(mesh, f, actual_d / 2.0, r_bore)
+        if wall is not None and wall <= 0.05:
+            warnings.append("The hole breaks out of the side here: move it further from the edge")
+        elif wall is not None and wall < max(1.2, 3.0 * lw) - 1e-6:
+            warnings.append(f"Only {max(wall, 0.0):.1f} mm of wall left round the press-fit hole: "
+                            f"at least {max(1.2, 3.0 * lw):.1f} mm keeps press-fit force from splitting it")
+        if abs(axis @ up_v) < 0.3 and bore_d >= 5.0:
+            warnings.append("This press-fit hole lies on its side: its top may sag slightly without a teardrop")
+        title = (f"Crush-rib press-fit hole (Ø{D:g} mm, {n_ribs} ribs)" if n_ribs
+                 else f"Press-fit hole (Ø{D:g} mm)")
+        depth_word = "through" if through else f"{L:g} mm deep"
+        desc = (f"Cuts a Ø{bore_d:.2f} mm relief bore ({depth_word}) with {n_ribs} crush ribs narrowing to "
+                f"Ø{tip_d:.2f} mm so a Ø{D:g} mm pin or bearing presses in cleanly across printer differences."
+                if n_ribs else f"Cuts a Ø{bore_d:.2f} mm press-fit hole ({depth_word}) for a Ø{D:g} mm partner.")
+        op = "cut"
+        extra = {"kind": "hole", "partner_mm": D, "bore_diameter_mm": bore_d, "tip_diameter_mm": tip_d,
+                 "depth_mm": round(float(actual_d), 2), "through": through, "ribs": n_ribs, "chamfer_mm": chamfer}
+    else:
+        t = thickness_at(mesh, p, -n)
+        if t < 0.4:
+            raise ValueError("The face is too thin here to anchor a press-fit pin")
+        axis = n
+        f = {"center": p, "axis": axis, "radius": D / 2.0}
+        feat_p = {"type": "boss", "axis": axis, "diameter": D}
+        d_press, _ = fit_size_messages(feat_p, D, "press", up_v, prof)
+        d_loose, _ = fit_size_messages(feat_p, D, "loose", up_v, prof)
+        tip_c = min(PRESS_FIT_CHAMFER_MM, round(D * 0.12, 2), round(L * 0.25, 2))
+        foot_c = min(float(T["fillets"]["foot_radius_mm"]), round(L * 0.25, 2))
+        if foot_c < 0.2:
+            foot_c = 0.0
+        if tip_c < 0.2:
+            tip_c = 0.0
+
+        pieces = []
+        shapes = []
+        if n_ribs > 0:
+            tip_d = round(d_press + PRESS_FIT_CRUSH_MM, 2)
+            core_d = round(max(min(d_loose, tip_d - 2.0 * PRESS_FIT_MIN_RIB_H_MM), 1.5), 2)
+            r_core, r_tip = core_d / 2.0, tip_d / 2.0
+        else:
+            core_d = round(max(d_press, 1.5), 2)
+            tip_d = core_d
+            r_core, r_tip = core_d / 2.0, core_d / 2.0
+
+        z_body_hi = L - tip_c
+        pieces.append(_axis_prism(f, Point(0, 0).buffer(r_core, HOLE_SIDES // 4), -OUT_MM, z_body_hi))
+        shapes.append(_ring_shape(f, 0.0, r_core, -OUT_MM, z_body_hi, True))
+        if tip_c > 0.0:
+            r_end = max(r_core - tip_c, 0.2)
+            pieces.append(_cone_mesh(f, r_core, r_end, z_body_hi - 0.02, L))
+            shapes.append(_cone_shape(f, r_core, r_end, z_body_hi - 0.02, L, True))
+        if foot_c > 0.0:
+            pieces.append(_cone_mesh(f, r_core + foot_c + OUT_MM, r_core, -OUT_MM, foot_c))
+            shapes.append(_cone_shape(f, r_core + foot_c + OUT_MM, r_core, -OUT_MM, foot_c, True))
+        if n_ribs > 0:
+            c, u, s, ax = _frame(f)
+            to_part = lambda pts: c + pts[..., :1] * u + pts[..., 1:2] * s + pts[..., 2:3] * ax
+            r_in = max(r_core - 0.2, r_core * 0.6)
+            base_w = min(max(2.0 * lw, 0.8), 2.0 * np.pi * r_core / (3.0 * n_ribs))
+            tip_w = min(0.30, base_w * 0.35)
+            z_rib_lo = foot_c if foot_c > 0.0 else -OUT_MM
+            for k in range(n_ribs):
+                phi = 2.0 * np.pi * k / n_ribs
+                ca, sa = np.cos(phi), np.sin(phi)
+                rx, ry = ca, sa
+                tx, ty = -sa, ca
+                hb, ht = base_w / 2.0, tip_w / 2.0
+                # CCW trapezoidal crush rib from r_in out to r_tip.
+                rib2d = np.array([
+                    [r_in * rx - hb * tx, r_in * ry - hb * ty],
+                    [r_tip * rx - ht * tx, r_tip * ry - ht * ty],
+                    [r_tip * rx + ht * tx, r_tip * ry + ht * ty],
+                    [r_in * rx + hb * tx, r_in * ry + hb * ty],
+                ], float)
+                caps = _ear_clip(rib2d)
+                if caps is None:
+                    continue
+                tri = to_part(_ring_prism(rib2d, caps, z_rib_lo, z_body_hi))
+                pieces.append(tri if Mesh(tri).volume() > 0 else tri[:, ::-1])
+                shapes.append(_polygon_prism(Polygon(rib2d), to_part, z_rib_lo, z_body_hi, add=True))
+
+        _, u, s, _ = _frame(f)
+        check_r = r_core + foot_c
+        edge_ok = all(_on_face(mesh, p + (u * np.cos(a) + s * np.sin(a)) * (check_r - 0.05), n)
+                      for a in np.linspace(0.0, 2.0 * np.pi, 8, endpoint=False))
+        if not edge_ok:
+            warnings.append("Part of the pin base reaches past the edge of this face: move it inward or make it smaller")
+        if n @ up_v > 0.7 and D < float(T["pins"]["max_width_mm"]) and L >= float(T["pins"]["min_aspect"]) * D:
+            warnings.append(f"This Ø{D:g} × {L:g} mm upright pin is slender and can snap along layer lines: "
+                            "make it shorter, wider, or print it on its side if it takes side load")
+        elif n @ up_v < 0.7:
+            warnings.append("This pin sticks out sideways or downward: it will need support or print slightly oval")
+        title = (f"Crush-rib press-fit pin (Ø{D:g} × {L:g} mm, {n_ribs} ribs)" if n_ribs
+                 else f"Press-fit pin (Ø{D:g} × {L:g} mm)")
+        desc = (f"Adds a Ø{core_d:.2f} × {L:g} mm pin with {n_ribs} crush ribs reaching Ø{tip_d:.2f} mm, a "
+                f"{tip_c:g} mm tip lead-in chamfer and {foot_c:g} mm foot so it presses cleanly into a Ø{D:g} mm hole."
+                if n_ribs else
+                f"Adds a Ø{core_d:.2f} × {L:g} mm chamfered press-fit pin (sized for a Ø{D:g} mm mating hole).")
+        op = "add"
+        extra = {"kind": "pin", "partner_mm": D, "core_diameter_mm": core_d, "tip_diameter_mm": tip_d,
+                 "length_mm": L, "ribs": n_ribs, "chamfer_mm": tip_c, "foot_mm": foot_c}
+
+    edit = _edit(edit_id, "hand_press_fit", title, desc, pieces, op=op, param=None,
+                 intent=_intent("hole" if op == "cut" else "boss", extra, shapes))
+    edit["warnings"] = warnings
+    edit.update(extra)
+    return edit

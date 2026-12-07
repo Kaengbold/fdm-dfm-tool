@@ -1664,7 +1664,8 @@ def _tools_open(page, site: str, sample: str, name: str) -> None:
     page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
 
 
-INSIDE_GHOST_COLOR = {"gaps": "red", "hole": "red", "roof": "red", "magnet": "red", "hinge": "red", "bridge": "green", "hollow": "red"}
+INSIDE_GHOST_COLOR = {"gaps": "red", "hole": "red", "roof": "red", "magnet": "red", "hinge": "red", "bridge": "green", "hollow": "red",
+                      "nutslot": "red", "footrecess": "red", "keyhole": "red", "ziptie": "red", "pressfit": "red"}
 
 
 def _decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
@@ -2287,6 +2288,33 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"{title_zt} −{removed_zt:.0f} mm³, exact in the STEP")
+        # T-707: Press-fit crush-rib hole + matching chamfered pin on solid_block.step, both exact in the STEP.
+        page.locator("[data-tool=pressfit]").click()
+        page.wait_for_selector("[data-role=hand-pressfit]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-13, 8, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_pfh = page.locator("[data-role=hand-preview] b").inner_text()
+        assert title_pfh == "Crush-rib press-fit hole (Ø6 mm, 3 ribs)", title_pfh
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        removed_pfh = -_tools_apply(page)
+        assert 240 < removed_pfh < 275, removed_pfh
+        page.locator("[data-tool=pressfit]").click()
+        page.wait_for_selector("[data-role=hand-pressfit]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.get_by_role("radio", name="Press-fit pin").click()
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-13, -8, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_pfp = page.locator("[data-role=hand-preview] b").inner_text()
+        assert title_pfp == "Press-fit pin (Ø6 × 8 mm)", title_pfp
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        added_pfp = _tools_apply(page)
+        assert 205 < added_pfp < 235, added_pfp
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"{title_pfh} −{removed_pfh:.0f} mm³ + pin +{added_pfp:.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

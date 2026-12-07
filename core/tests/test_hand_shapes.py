@@ -1021,3 +1021,71 @@ def test_ziptie_through_slot_and_anchor_bridge_volume_intent_and_refusals():
         api.hand_ziptie([0, 0, 3.0], UP, kind="bad")
     with pytest.raises(ValueError, match="size must be"):
         api.hand_ziptie([0, 0, 3.0], UP, size="huge")
+
+
+# ---------------------------------------------------------------- T-707 press-fit pin & crush-rib hole
+
+
+def test_press_fit_crush_rib_hole_and_pin_driven_by_fits_and_intent():
+    """Press-fit crush-rib hole and chamfered/ribbed pin on a 40 × 30 × 20 mm block: sizes follow
+    features.fit_size_messages (including sideways extra +0.1 mm and calibrated fit_gap_mm), ribs are present
+    in cross-sections, exact STEP intents (prism/ring/cone), and plain refusals."""
+    from shapely.geometry import Point
+    from fdmcore.slicer import section
+
+    part = _boxes(((-20, -15, 0), (20, 15, 20)))
+
+    # 1. Upright crush-rib hole for Ø6 mm pin (auto 3 ribs from grip_fins.count_by_diameter):
+    # loose = 6.50 mm bore, press - 0.2 = 5.90 mm rib tips, depth 8 mm + 0.5 mm mouth chamfer.
+    hole = api.hand_press_fit([0, 0, 20], UP, kind="hole", diameter=6.0, length=8.0)
+    assert hole["title"] == "Crush-rib press-fit hole (Ø6 mm, 3 ribs)" and hole["op"] == "cut" and hole["warnings"] == []
+    assert hole["ribs"] == 3 and hole["bore_diameter_mm"] == pytest.approx(6.5) and hole["tip_diameter_mm"] == pytest.approx(5.9)
+    assert [s["kind"] for s in hole["intent"]["shapes"]] == ["prism", "cone"]
+    assert all(not s["add"] for s in hole["intent"]["shapes"])
+    out_h = _applied(part, hole)
+    rem_h = part.volume() - out_h.volume()
+    # Slightly smaller than a smooth Ø6.5 × 8 mm cylinder (~265.5 mm³) because the 3 crush ribs keep plastic, + ~4.8 chamfer.
+    assert 240 < rem_h < 275, rem_h
+    # At z = 16 (mid-hole): at r = 3.05 (between tip 2.95 and bore 3.25), the 3 ribs are solid and the 3 gaps open.
+    s_mid = section(out_h.triangles, 16.0)
+    ring_hits = [s_mid.covers(Point(3.05 * np.cos(a), 3.05 * np.sin(a))) for a in np.linspace(0, 2 * np.pi, 36, endpoint=False)]
+    assert any(ring_hits) and not all(ring_hits) and not s_mid.covers(Point(0.0, 0.0))
+
+    # 2. Sideways hole automatically gets +0.1 mm from fits.sideways_extra_mm via fit_size_messages.
+    side_h = api.hand_press_fit([20, 0, 10], UP, kind="hole", diameter=6.0, length=8.0)
+    assert side_h["bore_diameter_mm"] == pytest.approx(6.6) and side_h["tip_diameter_mm"] == pytest.approx(6.0)
+
+    # 3. Calibrated fit_gap_mm on a custom material drives bore & tip diameters directly.
+    api.custom_presets(materials={"cal_pla": {"based_on": "pla", "fit_gap_mm": {"press": 0.2, "loose": 0.6}}})
+    try:
+        cal_h = api.hand_press_fit([0, 0, 20], UP, kind="hole", diameter=6.0, length=8.0, profile={"material": "my_cal_pla"})
+        assert cal_h["bore_diameter_mm"] == pytest.approx(6.6) and cal_h["tip_diameter_mm"] == pytest.approx(6.0)
+    finally:
+        api.custom_presets()
+
+    # 4. Plain chamfered press-fit pin (default ribs=0) and crush-ribbed pin (ribs=4): exact ring/cone/prism adds.
+    pin = api.hand_press_fit([0, 0, 20], UP, kind="pin", diameter=6.0, length=8.0)
+    assert pin["title"] == "Press-fit pin (Ø6 × 8 mm)" and pin["op"] == "add" and pin["warnings"] == []
+    assert pin["core_diameter_mm"] == pytest.approx(5.9) and pin["ribs"] == 0
+    assert [s["kind"] for s in pin["intent"]["shapes"]] == ["ring", "cone", "cone"]
+    out_p = _applied(part, pin)
+    # Ø5.9 × 8 mm cylinder (~218.7) + 1 mm foot (~4.5) - 0.5 mm tip chamfer (~3.5) ≈ 220 mm³.
+    assert 205 < out_p.volume() - part.volume() < 235, out_p.volume() - part.volume()
+
+    rpin = api.hand_press_fit([0, 0, 20], UP, kind="pin", diameter=6.0, length=8.0, ribs=4)
+    assert rpin["ribs"] == 4 and rpin["core_diameter_mm"] == pytest.approx(5.5) and rpin["tip_diameter_mm"] == pytest.approx(6.1)
+    assert [s["kind"] for s in rpin["intent"]["shapes"]] == ["ring", "cone", "cone", "prism", "prism", "prism", "prism"]
+    out_rp = _applied(part, rpin)
+    assert out_rp.volume() > part.volume() + 185
+    # At z = 24 (mid ribbed pin): at r = 2.95 (between core 2.75 and rib tips 3.05), the 4 ribs are solid and 4 gaps open.
+    s_pin = section(out_rp.triangles, 24.0)
+    pin_hits = [s_pin.covers(Point(2.95 * np.cos(a), 2.95 * np.sin(a))) for a in np.linspace(0, 2 * np.pi, 36, endpoint=False)]
+    assert any(pin_hits) and not all(pin_hits) and s_pin.covers(Point(0.0, 0.0))
+
+    # Slender upright pin warns; invalid kind / rib count refuse cleanly.
+    tall_pin = api.hand_press_fit([0, 0, 20], UP, kind="pin", diameter=4.0, length=16.0)
+    assert any("layer lines" in w for w in tall_pin["warnings"])
+    with pytest.raises(ValueError, match="kind must be"):
+        api.hand_press_fit([0, 0, 20], UP, kind="bad")
+    with pytest.raises(ValueError, match="ribs must be"):
+        api.hand_press_fit([0, 0, 20], UP, ribs=5)

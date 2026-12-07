@@ -449,4 +449,36 @@ const ziptiePlace = createPlacement(ziptieTool);
 ziptieTool.fresh = () => ({ point: null });
 ziptieTool.onPick = (hit, store, services) => ziptiePlace.pick(hit, store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool };
+// ---------- Press-fit pin & crush-rib hole (T-707) ----------
+
+const pressFitState = { kind: "hole", diameter: 6, length: 8, ribs: null, point: null, edit: null, error: null, busy: false };
+export const pressFitTool = makeTool("pressfit", pressFitState,
+  (s, services) => call(services, "hand_press_fit", { point: pressFitState.point, up: TOOLS_UP, kind: pressFitState.kind,
+    diameter: pressFitState.diameter, length: pressFitState.length, ribs: pressFitState.ribs, profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const num = (key, label, opts) => NumberField({ label, value: st[key], units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) set({ [key]: v }); } });
+    const ribOpts = st.kind === "hole"
+      ? [{ value: "auto", label: t("hand.pressfit.ribs.auto") }, { value: "3", label: "3" }, { value: "4", label: "4" }, { value: "6", label: "6" }]
+      : [{ value: "0", label: t("hand.pressfit.ribs.none") }, { value: "3", label: "3" }, { value: "4", label: "4" }, { value: "6", label: "6" }];
+    const ribVal = st.ribs == null ? (st.kind === "hole" ? "auto" : "0") : String(st.ribs);
+    body.append(h("p", { class: "ui-hint" }, t("hand.pressfit.how")),
+      SegmentedControl({ label: t("hand.pressfit.kind"), size: "small", value: st.kind,
+        options: ["hole", "pin"].map((v) => ({ value: v, label: t(`hand.pressfit.${v}`) })),
+        onChange: (v) => set({ kind: v, ribs: null }) }),
+      h("p", { class: "ui-hint" }, t(`hand.pressfit.${st.kind}.line`)),
+      h("div", { class: "shop-fields" },
+        num("diameter", t("hand.pressfit.diameter"), { min: 3, max: 50 }),
+        num("length", st.kind === "hole" ? t("hand.pressfit.depth") : t("hand.pressfit.height"), { min: 2, max: 60 })),
+      SegmentedControl({ label: t("hand.pressfit.ribs"), size: "small", value: ribVal, options: ribOpts,
+        onChange: (v) => set({ ribs: v === "auto" ? null : Number(v) }) }));
+    pressFitPlace.render({ body, store, services });
+    status(tool, body, store, services, st.point ? null : t("hand.pressfit.pick"));
+  });
+const pressFitPlace = createPlacement(pressFitTool);
+pressFitTool.fresh = () => ({ point: null });
+pressFitTool.onPick = (hit, store, services) => pressFitPlace.pick(hit, store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool };
