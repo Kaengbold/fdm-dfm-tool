@@ -1466,6 +1466,23 @@ def add_side_brace(point: list[float], output_path: str, up: list[float], thickn
 
 
 @server.tool()
+def add_support_walls(point: list[float], output_path: str, up: list[float], z_gap: float | None = None,
+                      spacing: float | None = None, thickness: float | None = None, xy_gap: float | None = None,
+                      connect_base: bool = True, printer: str = "bambu_p1s", material: str = "pla",
+                      nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Breakaway support walls (T-689): places thin parallel walls under a flat downward
+    overhang at ``point`` (part coordinates) for build direction ``up``, stopping a snapped 1–2 layer Z gap
+    below it (wider for PETG) with XY clearance from adjacent walls. Saved as STL at ``output_path`` and loaded
+    together as the part."""
+    edit = api.hand_support_walls(point, up, z_gap, spacing, thickness, xy_gap, connect_base,
+                                  _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "wall_count": edit["wall_count"], "z_gap_mm": edit["z_gap_mm"], "gap_layers": edit["gap_layers"],
+            "spacing_mm": edit["spacing_mm"], "xy_gap_mm": edit["xy_gap_mm"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1578,6 +1595,7 @@ API_TOOLS = {
     "hand_thicken_wall": "thicken_wall",
     "hand_pip_hinge": "add_pip_hinge",
     "hand_side_brace": "add_side_brace",
+    "hand_support_walls": "add_support_walls",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }
