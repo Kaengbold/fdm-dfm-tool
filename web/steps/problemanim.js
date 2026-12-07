@@ -545,5 +545,9 @@ export function ghostLabels(toolId, edit, translate = t) {
       break;
   }
   if (!out.length && edit.title) push(edit.title, "main");
+  const patCount = edit.pattern?.count ?? (p.pattern ? p.count : null);
+  if (patCount > 1 && out.length) {
+    out[0] = { ...out[0], text: translate("hand.label.patternCount", { count: patCount, text: out[0].text }) };
+  }
   return out;
 }

@@ -2413,6 +2413,61 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"{title_pip} −{removed_pip:.0f} mm³, exact in the STEP")
+        # T-686: Patterns (closed by default) — 4 corner M3 bolt holes (same inset from each edge) and a circle of 6
+        # open magnets on mushroom.step, each one edit with N exact CAD shapes, exact in the STEP, undone in one step.
+        _tools_open(page, site, "Mushroom", "mushroom.step")
+        page.locator("[data-tool=hole]").click()
+        page.wait_for_selector("[data-role=hand-hole]")
+        page.get_by_role("radio", name="Bolt").click()
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [0, 0, 26])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        page.wait_for_selector("[data-role=place-pattern]", timeout=60_000)
+        assert page.locator("[data-role=place-pattern]").get_attribute("open") is None, "Pattern should be closed by default"
+        page.locator("[data-role=place-pattern-toggle]").click()
+        page.locator("[data-role=place-pattern-kind]").get_by_role("radio", name="4 corners").click()
+        page.wait_for_selector("[data-role=place-pat-inset]", timeout=60_000)
+        page.locator("[data-role=place-pat-inset]").fill("6")
+        page.locator("[data-role=place-pat-inset]").press("Enter")
+        page.wait_for_function(
+            "() => !document.querySelector('[data-role=hand-hole] .sim-running') && document.querySelector('[data-role=hand-preview] b')?.textContent === '4 × M3 bolt hole'",
+            timeout=120_000,
+        )
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        assert page.evaluate("() => fdmUI.store.get().pending.at(-1)?.edits?.[0]?.intent?.shapes?.length") == 4
+        removed_4h = -_tools_apply(page)
+        assert 195 < removed_4h < 245, removed_4h  # 4 × M3 bolt holes through 6 mm cap ≈ 218 mm³
+        # Circle of 6 open magnets (Ø6 × 2 mm, R = 12 mm) on the same mushroom cap.
+        page.locator("[data-tool=magnet]").click()
+        page.wait_for_selector("[data-role=hand-magnet]")
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [0, 0, 26])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        page.wait_for_selector("[data-role=place-pattern]", timeout=60_000)
+        assert page.locator("[data-role=place-pattern]").get_attribute("open") is None
+        page.locator("[data-role=place-pattern-toggle]").click()
+        page.locator("[data-role=place-pattern-kind]").get_by_role("radio", name="Circle").click()
+        page.wait_for_selector("[data-role=place-pat-radius]", timeout=60_000)
+        page.locator("[data-role=place-pat-radius]").fill("12")
+        page.locator("[data-role=place-pat-radius]").press("Enter")
+        page.wait_for_function(
+            "() => !document.querySelector('[data-role=hand-magnet] .sim-running') && document.querySelector('[data-role=hand-preview] b')?.textContent === '6 × Open magnet pocket (Ø6 × 2 mm)'",
+            timeout=120_000,
+        )
+        mag6_labels = page.locator("[data-role=ghost-labels] [data-role=ghost-label]").all_inner_texts()
+        assert any(s.startswith("6 × ") for s in mag6_labels), mag6_labels
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        assert page.evaluate("() => fdmUI.store.get().pending.at(-1)?.edits?.[0]?.intent?.shapes?.length") == 6
+        vol_before_6m = page.evaluate("() => fdmUI.store.get().part.volume")
+        removed_6m = -_tools_apply(page)
+        assert 350 < removed_6m < 410, removed_6m  # 6 × Ø6.2 × 2.1 mm magnet pockets ≈ 380 mm³
+        notes = _tools_step(page)
+        assert not notes, f"pattern shapes not exact in the STEP: {notes}"
+        # One Undo removes all 6 magnets together.
+        page.get_by_role("button", name="Undo last change").click()
+        page.wait_for_function("() => fdmUI.store.get().design.length === 1", timeout=120_000)
+        assert abs(page.evaluate("() => fdmUI.store.get().part.volume") - vol_before_6m) < 1
+        done.append(f"patterns: 4 corner M3 holes −{removed_4h:.0f} mm³ + circle of 6 magnets −{removed_6m:.0f} mm³ (1-step undo), exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:
