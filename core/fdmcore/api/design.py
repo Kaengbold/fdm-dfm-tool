@@ -501,6 +501,32 @@ def face_frame(point, up) -> dict:
     return build_frame(s.mesh, [float(v) for v in point], [float(v) for v in up], features=feats)
 
 
+def hand_layer_view(up, kind: str, data: bytes | None = None, op: str = "cut",
+                    pieces: list[int] | None = None, profile: dict | None = None,
+                    meta: dict | None = None) -> dict:
+    """2D layer-by-layer cross-section preview for print tricks (T-684: strength gaps, closed magnet pocket,
+    counterbore/pocket bridge). Slices the current part and the pending edit's triangle mesh (``data``, float32 bytes)
+    at the ~5 layers that matter using ``slicer.section``."""
+    from ..layerview import layer_preview
+
+    s = _S._require()
+    if data is None:
+        raise ValueError("Missing preview mesh for layer view")
+    raw = bytes(data) if not isinstance(data, (bytes, bytearray, memoryview)) else data
+    tris = np.frombuffer(raw, dtype="<f4").reshape(-1, 3, 3)
+    p = Profile.from_dict(profile)
+    raw = profile or {}
+    first_layer = raw.get("first_layer_height") or raw.get("first_layer")
+    wall_loops = int(raw.get("wall_loops") or raw.get("walls") or 3)
+    return layer_preview(
+        s.mesh, [float(v) for v in up], kind, tris,
+        op=op, layer_height=float(p.layer_height),
+        first_layer=float(first_layer) if first_layer else None,
+        line_width=float(p.line_width), wall_loops=wall_loops,
+        pieces=pieces, meta=meta,
+    )
+
+
 def set_fit(region: int, up, partner_mm: float | None = None, fit: str = "sliding", profile: dict | None = None) -> dict:
     """Say what goes into a round hole (or what a round post goes into): the mating part's diameter
     and the fit ("press", "snug", "sliding", "loose"). Returns the diameter to model and why; design()

@@ -1592,6 +1592,12 @@ def check_new_ui_workshop(browser, site: str) -> str:
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
         gap_title = page.locator("[data-role=hand-preview] b").inner_text()
         assert gap_title == "1 hidden strength gap", gap_title
+        # T-684: 2D engine-sliced layer view with walls wrapping around the strength gap.
+        page.wait_for_selector("[data-role=layer-view][data-kind=gaps] svg", timeout=60_000)
+        assert page.locator("[data-role=layer-view] path.lv-walls").count() >= 1
+        gap_l0 = page.locator("[data-role=layer-num]").inner_text()
+        page.locator("[data-role=layer-tick]").first.click()
+        assert page.locator("[data-role=layer-num]").inner_text() != gap_l0
         shot = OUT / "workshop_gaps_1280x720.png"
         page.screenshot(path=str(shot))
         assert _stage_ghost_pixels(shot, page.locator(".stage-canvas").bounding_box(), "red") > 0, "strength gap ghost not visible"
@@ -1946,6 +1952,16 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
         preview = page.locator("[data-role=hand-preview]").inner_text()
         assert "Closed magnet pocket (Ø6 × 2 mm)" in preview and "layer 23" in preview, preview
+        # T-684: 2D layer view shows the exact pause layer reported by the engine (layer 23) and scrubs into the cavity.
+        page.wait_for_selector("[data-role=layer-view][data-kind=magnet] svg", timeout=60_000)
+        lv_mag = page.locator("[data-role=layer-view][data-kind=magnet]")
+        assert lv_mag.get_attribute("data-pause-layer") == "23"
+        assert lv_mag.get_attribute("data-layer") == "23" and lv_mag.get_attribute("data-pause") == "true"
+        assert "layer 23" in page.locator("[data-role=layer-pause-badge]").inner_text()
+        page.locator("[data-role=layer-tick][data-layer='22']").click()
+        assert lv_mag.get_attribute("data-layer") == "22" and lv_mag.get_attribute("data-pause") == "false"
+        page.locator("[data-role=layer-tick][data-layer='23']").click()
+        assert lv_mag.get_attribute("data-layer") == "23"
         shot_mc = OUT / "workshop_magnet_closed_1280x720.png"
         page.screenshot(path=str(shot_mc))
         assert _stage_ghost_pixels(shot_mc, page.locator(".stage-canvas").bounding_box(), "red") > 0, "closed magnet ghost not visible"
@@ -2064,6 +2080,12 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
         title = page.locator("[data-role=hand-preview] b").inner_text()
         assert title == "Bridge steps for the Ø6.5 → Ø3.4 mm counterbore", title
+        # T-684: 2D layer view shows the two crossing bridge layers from the engine slicer.
+        page.wait_for_selector("[data-role=layer-view][data-kind=bridge] svg", timeout=60_000)
+        assert page.locator("[data-role=layer-view] [data-role=layer-tick]").count() >= 4
+        assert page.locator("[data-role=layer-view] path.lv-edit-add").count() >= 1
+        page.locator("[data-role=layer-tick]").nth(2).click()
+        assert "90°" in page.locator("[data-role=layer-caption]").inner_text()
         page.locator("[data-role=shop-view-switch] [data-value=cut]").click()
         assert page.locator(".stage").get_attribute("data-view") == "cut"
         shot_bc = OUT / "workshop_bridge_cut_1280x720.png"
