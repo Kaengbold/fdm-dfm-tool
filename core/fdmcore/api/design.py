@@ -679,6 +679,29 @@ def hand_align_peg(point, up, kind: str = "peg", diameter: float = 4.0, length: 
     return _hand(edit)
 
 
+def hand_dovetail(point, up, kind: str = "rail", width: float = 16.0, length: float = 24.0, depth: float = 4.5,
+                  flank_deg: float = 45.0, clearance: float | None = None, end_stop: bool = False,
+                  angle: float = 0.0, profile: dict | None = None, pattern: dict | None = None) -> dict:
+    """The Tools mode's Sliding dovetail (T-713, T-686): adds a male dovetail rail (``kind="rail"``) or cuts a
+    matching female dovetail groove (``kind="slot"``) with printable 45°–65° flanks, sliding clearance, corner
+    reliefs and optional end stop. Optional ``pattern`` returns one edit with N exact CAD prisms."""
+    from ..handshapes import apply_pattern, dovetail_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    clr = None if clearance in (None, "") else float(clearance)
+    eid = _hand_id("dovetail", [round(v, 2) for v in point], kind, round(float(width), 2), round(float(length), 2),
+                   round(float(depth), 2), round(float(flank_deg), 1), clr, bool(end_stop), round(float(angle), 1), pattern)
+    edit = apply_pattern(
+        s.mesh, point, up, pattern,
+        lambda pt, sub_id: dovetail_edit(s.mesh, pt, up, kind, float(width), float(length), float(depth),
+                                         float(flank_deg), clr, bool(end_stop), float(angle), p, edit_id=sub_id),
+        eid,
+    )
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

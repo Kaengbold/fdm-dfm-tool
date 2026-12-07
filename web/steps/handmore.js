@@ -849,4 +849,64 @@ const alignPegPlace = createPlacement(alignPegTool, { pattern: true });
 alignPegTool.fresh = () => ({ point: null });
 alignPegTool.onPick = (hit, store, services) => alignPegPlace.pick(hit, store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool, labelplate: labelPlateTool, alignpeg: alignPegTool };
+// ---------- Sliding dovetail rail & slot (T-713) ----------
+
+const dovetailState = { kind: "rail", width: 16, length: 24, depth: 4.5, flankDeg: 45, clearance: null, endStop: false, angle: 0, point: null, edit: null, error: null, busy: false };
+export const dovetailTool = makeTool("dovetail", dovetailState,
+  (s, services) => call(services, "hand_dovetail", {
+    point: dovetailState.point, up: TOOLS_UP, kind: dovetailState.kind, width: dovetailState.width,
+    length: dovetailState.length, depth: dovetailState.depth, flank_deg: dovetailState.flankDeg,
+    clearance: dovetailState.clearance, end_stop: dovetailState.endStop, angle: dovetailState.angle,
+    profile: toolsProfile(s), pattern: dovetailPlace.pattern(),
+  }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const num = (key, label, opts) => NumberField({
+      label, value: st[key], units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) set({ [key]: v }); },
+    });
+    const optNum = (key, label, opts) => NumberField({
+      label, value: st[key] ?? "", units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null)) set({ [key]: v }); },
+    });
+    body.append(
+      h("p", { class: "ui-hint" }, t("hand.dovetail.how")),
+      SegmentedControl({
+        label: t("hand.dovetail.kind"), size: "small", value: st.kind,
+        options: ["rail", "slot"].map((v) => ({ value: v, label: t(`hand.dovetail.${v}`) })),
+        onChange: (v) => set({ kind: v }),
+      }),
+      h("p", { class: "ui-hint" }, t(`hand.dovetail.${st.kind}.line`)),
+      h("div", { class: "shop-fields" },
+        num("width", t("hand.dovetail.width"), { min: 8, max: 60 }),
+        num("length", t("hand.dovetail.length"), { min: 6, max: 150 }),
+        num("depth", t("hand.dovetail.depth"), { min: 2.5, max: 15 })),
+      SegmentedControl({
+        label: t("hand.dovetail.angle"), size: "small", value: String(st.flankDeg),
+        options: [45, 55, 60].map((v) => ({ value: String(v), label: `${v}°` })),
+        onChange: (v) => set({ flankDeg: Number(v) }),
+      }),
+      ...(st.kind === "slot" ? [
+        optNum("clearance", t("hand.dovetail.clearance"), { min: 0.1, max: 0.6 }),
+        h("p", { class: "ui-hint" }, t("hand.dovetail.clearanceHint")),
+      ] : []),
+      SegmentedControl({
+        label: t("hand.dovetail.stop"), size: "small", value: st.endStop ? "stop" : "open",
+        options: [{ value: "open", label: t("hand.dovetail.open") }, { value: "stop", label: t("hand.dovetail.closed") }],
+        onChange: (v) => set({ endStop: v === "stop" }),
+      }),
+      SegmentedControl({
+        label: t("hand.dovetail.turn"), size: "small", value: String(st.angle),
+        options: [0, 90].map((v) => ({ value: String(v), label: `${v}°` })),
+        onChange: (v) => set({ angle: Number(v) }),
+      }),
+    );
+    dovetailPlace.render({ body, store, services });
+    status(tool, body, store, services, st.point ? null : t("hand.dovetail.pick"));
+  });
+const dovetailPlace = createPlacement(dovetailTool, { pattern: true });
+dovetailTool.fresh = () => ({ point: null });
+dovetailTool.onPick = (hit, store, services) => dovetailPlace.pick(hit, store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool, labelplate: labelPlateTool, alignpeg: alignPegTool, dovetail: dovetailTool };

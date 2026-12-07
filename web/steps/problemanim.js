@@ -186,6 +186,7 @@ export const TOOL_ICONS = {
   ziptie: ["M4 10h16v4H4z", "M9 6h6v12H9z"],
   pressfit: ["M12 12m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0", "M12 5v2", "M12 17v2", "M5 12h2", "M17 12h2"],
   alignpeg: ["M5 16h14v4H5z", "M8 16V9l1-2h2l1 2v7", "M15 11a2 2 0 1 0 4 0a2 2 0 1 0-4 0", "M5 6h5a2 2 0 0 1 0 4H5a2 2 0 0 1 0-4z"],
+  dovetail: ["M4 18h16", "M7 18l2-6H5l-1 6", "M17 18l-2-6h4l1 6", "M9 12l-3-6h12l-3 6z"],
   clip: ["M4 18h16", "M6 18V8h10l3 3-3 2H9v5"],
   hinge: ["M3 18h18", "M3 18V9h7v6h4V9h7v9"],
   piphinge: ["M4 8h16v8H4z", "M9 8l3 4-3 4", "M15 8l-3 4 3 4"],
@@ -424,6 +425,13 @@ function drawToolScene(id) {
         s("rect", { x: 26, y: 6, width: 168, height: 18, rx: 2, class: "pa-part", style: "opacity:0.55" }),
         s("rect", { x: 56, y: 10, width: 18, height: 14, rx: 2, class: "pa-fix-cut" }),
         s("rect", { x: 140, y: 10, width: 30, height: 14, rx: 4, class: "pa-fix-cut" }));
+    case "dovetail":
+      return svg(base,
+        s("line", { x1: 16, y1: 64, x2: 204, y2: 64, class: "pa-bed" }),
+        s("rect", { x: 28, y: 42, width: 74, height: 22, rx: 2, class: "pa-part" }),
+        s("path", { d: "M52 42 L40 18 L90 18 L78 42 Z", class: "pa-fix-add" }),
+        s("rect", { x: 118, y: 20, width: 74, height: 44, rx: 2, class: "pa-part" }),
+        s("path", { d: "M142 20 L130 46 L180 46 L168 20 Z", class: "pa-fix-cut" }));
     default:
       return null;
   }
@@ -669,6 +677,17 @@ export function ghostLabels(toolId, edit, translate = t) {
       wallLeft();
       break;
     }
+    case "dovetail":
+      if (edit.width_mm != null && edit.length_mm != null) {
+        push(translate("hand.label.wh", { w: fmt1(edit.width_mm), h: fmt1(edit.length_mm) }), "main");
+      }
+      if (edit.kind === "slot" && edit.clearance_mm != null) {
+        push(translate("hand.label.clearance", { mm: fmt2(edit.clearance_mm) }), "info");
+      } else if (edit.flank_deg != null) {
+        push(translate("hand.label.slope", { deg: Math.round(edit.flank_deg) }), "info");
+      }
+      wallLeft();
+      break;
     default:
       break;
   }

@@ -246,3 +246,76 @@ def test_align_peg_step_exact_and_mcp(tmp_path):
     assert res["edits"]["ap-sock"]["exact"]["dV"] < -70.0
     assert res["edits"]["ap-oval"]["exact"]["dV"] < -100.0
     assert res["written"]["valid"]
+
+
+# ---------------------------------------------------------------- T-713 sliding dovetail rail & slot
+
+
+def test_dovetail_rail_slot_clearance_and_warnings():
+    from fdmcore.booleans import apply_edits
+
+    m = _box(60.0, 50.0, 15.0)
+    # 1. Male rail (16 wide, 4.5 tall, 24 long, 45° flanks -> neck = 16 - 9 = 7.0 mm)
+    rail = handshapes.dovetail_edit(m, [0.0, 0.0, 15.0], [0, 0, 1], kind="rail", width=16.0, length=24.0, depth=4.5, flank_deg=45.0)
+    assert rail["op"] == "add"
+    assert rail["neck_mm"] == pytest.approx(7.0, abs=0.05)
+    assert not rail["warnings"]
+    rail["placed_by_user"] = True
+    refused = []
+    out_r = apply_edits(m, [rail], refused)
+    assert not refused
+    # Cross-section area = (7 + 16)/2 * 4.5 = 51.75 mm² × 24 mm = 1242 mm³
+    assert abs((out_r.volume() - m.volume()) - 1242.0) < 15.0
+
+    # 2. Matching female slot with 0.25 mm clearance + inner-corner reliefs + end stop
+    slot = handshapes.dovetail_edit(
+        m, [0.0, 0.0, 15.0], [0, 0, 1], kind="slot", width=16.0, length=24.0, depth=4.5,
+        flank_deg=45.0, clearance=0.25, end_stop=True,
+    )
+    assert slot["op"] == "cut"
+    assert slot["clearance_mm"] == 0.25
+    assert slot["depth_mm"] == pytest.approx(4.75, abs=0.02)
+    assert slot["wall_left_mm"] > 8.0
+    assert not slot["warnings"]
+    slot["placed_by_user"] = True
+    refused = []
+    out_s = apply_edits(m, [slot], refused)
+    assert not refused
+    assert m.volume() - out_s.volume() > 1100.0
+
+    # Thin wall refusal for female slot
+    thin = _box(50.0, 40.0, 4.0)
+    with pytest.raises(ValueError, match="thick"):
+        handshapes.dovetail_edit(thin, [0.0, 0.0, 4.0], [0, 0, 1], kind="slot", width=16.0, depth=4.5)
+
+    # Too deep for narrow width refuses cleanly
+    with pytest.raises(ValueError, match="neck"):
+        handshapes.dovetail_edit(m, [0.0, 0.0, 15.0], [0, 0, 1], kind="rail", width=8.0, depth=5.0, flank_deg=45.0)
+
+
+def test_dovetail_step_exact_and_mcp(tmp_path):
+    pytest.importorskip("mcp")
+    pytest.importorskip("manifold3d")
+    from fdmcore import mcp_server as mcp
+
+    mcp.load_part(str(SAMPLES / "l_bracket.stl"))
+    out_stl = tmp_path / "dovetail.stl"
+    r = mcp.add_dovetail([5.0, 0.0, 5.0], str(out_stl), [0, 0, 1], kind="rail", width=12.0, length=18.0, depth=3.5, end_stop=True)
+    assert "Dovetail rail" in r["made"]
+    assert load_stl(out_stl.read_bytes()).face_count > 0
+
+    solid_box = _box(40.0, 30.0, 20.0)
+    rail = handshapes.dovetail_edit(
+        solid_box, [0.0, 0.0, 20.0], [0, 0, 1], kind="rail", width=14.0, length=20.0, depth=4.0,
+        flank_deg=45.0, end_stop=True, edit_id="dt-rail",
+    )
+    slot = handshapes.dovetail_edit(
+        solid_box, [0.0, 0.0, 0.0], [0, 0, 1], kind="slot", width=14.0, length=20.0, depth=4.0,
+        flank_deg=45.0, clearance=0.25, end_stop=True, edit_id="dt-slot",
+    )
+    res = _run_brep_step(FIXTURES / "solid_block.step", [rail, slot], tmp_path)
+    assert res["edits"]["dt-rail"]["exact"]["notes"][0]["how"] == "exact"
+    assert res["edits"]["dt-rail"]["exact"]["valid"] and res["edits"]["dt-rail"]["exact"]["dV"] > 700.0
+    assert res["edits"]["dt-slot"]["exact"]["notes"][0]["how"] == "exact"
+    assert res["edits"]["dt-slot"]["exact"]["valid"] and res["edits"]["dt-slot"]["exact"]["dV"] < -700.0
+    assert res["written"]["valid"]
