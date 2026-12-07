@@ -516,6 +516,29 @@ def hand_pip_hinge(point, up, knuckles: int = 3, diameter: float | None = None, 
     return _hand(edit)
 
 
+def hand_side_brace(point, up, thickness: float | None = None, reach: float | None = None,
+                    xy_gap: float | None = None, tine_spacing: float = 5.0, top_only: bool = False,
+                    both_sides: bool = False, profile: dict | None = None) -> dict:
+    """The Tools mode's Breakaway side brace (T-688): adds a thin triangular fin rising from the bed beside
+    a tall thin wall or tilted face at ``point`` (part coordinates), separated by ``xy_gap`` and joined by
+    tiny snap-off tabs every ``tine_spacing`` mm (or ``top_only`` near the top). ``both_sides`` mirrors the
+    fin on the opposite side of a thin wall when clear. Tagged ``role: "designed_support"``; exact STEP prisms."""
+    from ..handshapes import side_brace_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    t_val = None if thickness in (None, "") else float(thickness)
+    r_val = None if reach in (None, "") else float(reach)
+    g_val = None if xy_gap in (None, "") else float(xy_gap)
+    edit = side_brace_edit(
+        s.mesh, point, up, t_val, r_val, g_val, float(tine_spacing), bool(top_only), bool(both_sides), p,
+        edit_id=_hand_id("side-brace", [round(v, 2) for v in point], t_val, r_val, g_val,
+                         round(float(tine_spacing), 2), bool(top_only), bool(both_sides)),
+    )
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while
