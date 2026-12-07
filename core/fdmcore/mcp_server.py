@@ -1413,6 +1413,24 @@ def thicken_wall(point: list[float], output_path: str, up: list[float], lines: f
 
 
 @server.tool()
+def add_pip_hinge(point: list[float], output_path: str, up: list[float], knuckles: int = 3,
+                  diameter: float | None = None, clearance: float | None = None, cone_gap: float | None = None,
+                  direction: str = "auto", printer: str = "bambu_p1s", material: str = "pla",
+                  nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Print-in-place hinge: splits the part along a plane perpendicular to the flat
+    face at ``point`` (part coordinates) into ``knuckles`` interleaved round knuckles with 45° self-supporting
+    cone pins (``diameter`` mm, ``clearance`` mm, ``cone_gap`` mm, ``direction`` "auto" / "x" / "y"). Works in
+    PLA, PETG, ABS and other rigid filaments; refuses when the hinge axis is not parallel to the bed. Saved as
+    a two-shell STL at ``output_path`` and loaded together as the part."""
+    edit = api.hand_pip_hinge(point, up, knuckles, diameter, clearance, cone_gap, direction,
+                              _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "knuckles": edit["knuckles"], "diameter_mm": edit["diameter_mm"], "clearance_mm": edit["clearance_mm"],
+            "cone_gap_mm": edit["cone_gap_mm"], "span_mm": edit["span_mm"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1424,7 +1442,7 @@ def face_frame(point: list[float], up: list[float]) -> dict:
 def _save_and_load(mesh, output_path: str) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
-    return {"saved": str(out), **_clean(api.load(out.read_bytes(), out.name))}
+    return {"saved": str(out), **_clean(api.load(out.read_bytes(), out.name, keep_together=True))}
 
 
 def _save_and_load_edits(part, edits: list[dict], output_path: str) -> dict:
@@ -1519,6 +1537,7 @@ API_TOOLS = {
     "hand_press_fit": "add_press_fit",
     "hand_vent": "add_vent_grille",
     "hand_thicken_wall": "thicken_wall",
+    "hand_pip_hinge": "add_pip_hinge",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }

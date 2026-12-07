@@ -156,7 +156,7 @@ async function confirmBatch(store, services, recheck) {
         const original = s.part.original ?? s.part.name;
         const name = `${original.replace(/\.(stl|3mf|step|stp)$/i, "")}_dfm.stl`;
         const bytes = stlBytes(soup);
-        const info = await engine.call("load", { name }, bytes);
+        const info = await engine.call("load", { name, keep_together: true }, bytes);
         // A STEP part keeps its original file and every edit made so far, for the changed STEP on Done (T-637).
         const src = undo.source;
         const step = src?.stepBytes ? { stepBytes: src.stepBytes, stepVolume: src.stepVolume,
@@ -245,7 +245,7 @@ async function undoBatch(store, services) {
   // The engine may hold the changed model before the store does (a declined strength drop, a failure mid-way).
   if ((store.get().part !== u.part || services.getPart?.() !== u.source) && u.soup) {
     const { stlBytes } = await import("../geometry.js");
-    const info = await engine.call("load", { name: u.part.name }, stlBytes(u.soup));
+    const info = await engine.call("load", { name: u.part.name, keep_together: true }, stlBytes(u.soup));
     if (u.source) services.setPart?.(u.source);
     stage.showPart(trianglesOf(info));
   }

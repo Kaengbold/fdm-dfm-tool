@@ -9,14 +9,15 @@ from . import design as _design
 from . import session as _S
 
 
-def load(data: bytes, name: str = "part", face_ids: list[int] | None = None) -> dict:
+def load(data: bytes, name: str = "part", face_ids: list[int] | None = None, keep_together: bool = False) -> dict:
     """Load an STL or 3MF; returns mesh info and the triangles for display.
 
     ``face_ids`` (one per triangle, e.g. CAD faces from a STEP file) replace the
     guessed face regions with exact ones. Files with several bodies load the largest;
     ``bodies`` lists them all so the user can switch with ``select_body``.
+    ``keep_together=True`` keeps multi-shell meshes (e.g. a print-in-place hinge) as one part.
     """
-    bodies = read_bodies(bytes(data))
+    bodies = read_bodies(bytes(data), split=not keep_together)
     if face_ids is not None:
         if len(bodies) > 1 or len(face_ids) != bodies[0][1].face_count:
             raise ValueError("face_ids must have one entry per triangle")

@@ -468,6 +468,28 @@ def hand_thicken_wall(point, up, lines: float = 3.0, thickness: float | None = N
     return _hand(edit)
 
 
+def hand_pip_hinge(point, up, knuckles: int = 3, diameter: float | None = None, clearance: float | None = None,
+                   cone_gap: float | None = None, direction: str = "auto", profile: dict | None = None) -> dict:
+    """The Tools mode's Print-in-place hinge (T-710): splits the part along a plane perpendicular to the flat
+    face clicked at ``point`` (part coordinates) for build direction ``up``, creating ``knuckles`` interleaved
+    round knuckles alternating between the two halves with self-supporting 45° cone pins and at least
+    ``clearance`` (default from ``thresholds.yaml["fits"]["gap_mm"]["loose"]``, or calibrated ``fit_gap_mm``)
+    and ``cone_gap`` everywhere between the two halves. Works in PLA, PETG, ABS and other rigid filaments;
+    refuses when the hinge axis is not parallel to the print bed. Exact CAD shapes for STEP."""
+    from ..handshapes import pip_hinge_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    d = None if diameter in (None, "") else float(diameter)
+    c = None if clearance in (None, "") else float(clearance)
+    g = None if cone_gap in (None, "") else float(cone_gap)
+    edit = pip_hinge_edit(s.mesh, point, up, int(knuckles), d, c, g, direction, p,
+                          edit_id=_hand_id("pip-hinge", [round(v, 2) for v in point], int(knuckles),
+                                           d, c, g, direction))
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

@@ -2356,6 +2356,24 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"{title_tw} +{added_tw:.0f} mm³, exact in the STEP")
+        # T-710: Print-in-place hinge with 45° cone pins in PLA on a fresh l_bracket.step (5 mm base -> proud Ø6 mm
+        # barrel add + 3 knuckle cuts + 2 revolved 45° cone gap cuts, splitting into 2 shells kept together), exact STEP.
+        _tools_open(page, site, "L-bracket", "l_bracket.step")
+        page.locator("[data-tool=piphinge]").click()
+        page.wait_for_selector("[data-role=hand-piphinge]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [0, 0, 5])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_pip = page.locator("[data-role=hand-preview] b").inner_text()
+        assert title_pip == "Print-in-place hinge (3 knuckles, Ø6 mm)", title_pip
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        removed_pip = -_tools_apply(page)
+        # Net volume change ≈ −104 mm³ (both hinged halves kept together, not split & half dropped!).
+        assert 70 < removed_pip < 140, removed_pip
+        notes = _tools_step(page)
+        assert not notes, f"not exact in the STEP: {notes}"
+        done.append(f"{title_pip} −{removed_pip:.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:
