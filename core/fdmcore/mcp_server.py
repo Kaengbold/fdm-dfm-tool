@@ -51,7 +51,7 @@ def _profile(printer: str, material: str, nozzle: str, goal: str = "balanced", u
 # The agent passes paths; these keep it to part / G-code / project files and, when the user asks
 # for it, to one folder, and stop it from silently replacing a file the user already had.
 PARTS = (".stl", ".3mf")
-GCODE = (".gcode", ".gco", ".g", ".3mf")
+GCODE = (".gcode", ".bgcode", ".gco", ".g", ".3mf")
 PROJECT = (".json",)
 _written: set[Path] = set()  # files this server wrote: replacing those again is the normal loop
 
@@ -848,13 +848,105 @@ def add_pause_to_gcode(path: str, output_path: str, pause_heights: list[float]) 
 
 
 @server.tool()
-def diagnose_failed_print(symptom: str | None = None, up: list[float] | None = None, printer: str = "bambu_p1s",
-                          material: str = "pla", nozzle: str = "0.4") -> dict:
-    """"My print failed": what went wrong (``symptom``: warped_corner, layer_split, stringing, sagging_hole,
-    elephant_foot, rough_overhang, came_loose, holes_wrong_size, missing_detail, seam_blobs, broke_in_use; None
-    lists them with labels). Returns the usual causes and fixes, and with ``up`` (the orientation it was printed
-    in) ``on_your_part``: the findings on the loaded part that predicted it - start the answer with those."""
-    return _clean(api.diagnose(symptom, up, _profile(printer, material, nozzle) if up is not None else None))
+def audit_gcode_file(
+    path: str,
+    printer: str = "bambu_p1s",
+    material: str = "pla",
+    nozzle: str = "0.4",
+    z_mm: float | None = None,
+) -> dict:
+    """Audit a sliced ``.gcode``, ``.bgcode``, or ``.gcode.3mf`` at ``path`` for common failure slip-ups:
+    fan on layer 1, nozzle or bed temperature out of range, fast first layer, flow above hotend melt limit,
+    excessive direct-drive retraction, crossing infill, zero support gap, very short layer times, and too
+    few top layers. Works even without load_part. Optional ``z_mm`` inspects that layer height."""
+    raw = _in(path, GCODE, "G-code file").read_bytes()
+    return _clean(api.audit_gcode(raw, _profile(printer, material, nozzle), z_mm=z_mm))
+
+
+@server.tool()
+def inspect_failure_spot(
+    up: list[float],
+    point: list[float] | None = None,
+    z_mm: float | None = None,
+    printer: str = "bambu_p1s",
+    material: str = "pla",
+    nozzle: str = "0.4",
+) -> dict:
+    """Inspect a failure spot (``point`` in part coordinates [x, y, z]) or print height (``z_mm`` above bed)
+    on the loaded part printed with ``up`` as build direction. Returns layer number, local overhang/bridge
+    angle, sideways holes, sharp base corners, sudden area jumps, thin walls, nearby check findings and
+    signals that feed into diagnose_failed_print."""
+    return _clean(api.inspect_spot(up, point=point, z_mm=z_mm, profile=_profile(printer, material, nozzle)))
+
+
+@server.tool()
+def diagnose_failed_print(
+    symptom: str | None = None,
+    up: list[float] | None = None,
+    printer: str = "bambu_p1s",
+    material: str = "pla",
+    nozzle: str = "0.4",
+    answers: dict[str, str] | None = None,
+    point: list[float] | None = None,
+    z_mm: float | None = None,
+    gcode_path: str | None = None,
+    render_views: bool = False,
+    width: int = 640,
+    height: int = 480,
+) -> dict | list:
+    """"My print failed": rank likely causes for ``symptom`` (None lists all 18 symptoms with their questions)
+    using the printer/material setup, optional user ``answers``, optional loaded part (in orientation ``up``),
+    optional failure ``point`` (part coords) or height ``z_mm`` (mm above bed), and optional sliced ``gcode_path``
+    (.gcode / .bgcode / .gcode.3mf). Set ``render_views=True`` (when a part is loaded) to also receive PNG
+    reference pictures of the part (on the bed, overhangs, and warping) with the failure spot/height marked
+    so you can visually compare them against the user's smartphone photo."""
+    import json
+
+    prof = _profile(printer, material, nozzle)
+    gcode_audit = None
+    gcode_flags = None
+    if gcode_path:
+        gcode_audit = _clean(api.audit_gcode(_in(gcode_path, GCODE, "G-code file").read_bytes(), prof, z_mm=z_mm))
+        gcode_flags = gcode_audit.get("flags")
+
+    if symptom is None:
+        return _clean(api.diagnose(None, up, prof, gcode_flags=gcode_flags))
+
+    spot_res = None
+    has_part = api._session is not None
+    use_up = up if up is not None else ([0.0, 0.0, 1.0] if has_part else None)
+    if has_part and (point is not None or z_mm is not None):
+        spot_res = _clean(api.inspect_spot(use_up, point=point, z_mm=z_mm, profile=prof))
+
+    result = _clean(api.diagnose(
+        symptom,
+        use_up,
+        prof,
+        answers=answers,
+        spot=spot_res,
+        gcode_flags=gcode_flags,
+    ))
+    if gcode_audit is not None:
+        result["gcode_audit"] = gcode_audit
+
+    if not render_views or not has_part or use_up is None:
+        return result
+
+    from . import render
+
+    spot_pt = spot_res.get("point_print") if spot_res else None
+    spot_h = spot_res.get("z_mm") if (spot_res and spot_pt is None) else (float(z_mm) if (z_mm is not None and spot_pt is None) else None)
+    images = []
+    rendered_names = []
+    for view in ("bed", "overhangs", "warp"):
+        try:
+            data = render.picture(view, use_up, prof, width=width, height=height, spot_point=spot_pt, spot_z=spot_h)
+            images.append(Image(data=data, format="png"))
+            rendered_names.append(view)
+        except Exception:
+            continue
+    result["rendered_views"] = rendered_names
+    return [json.dumps(result, ensure_ascii=False), *images]
 
 
 @server.tool()
@@ -1578,6 +1670,8 @@ API_TOOLS = {
     "tolerance": "printer_tolerance",
     "clearance": "check_clearance",
     "diagnose": "diagnose_failed_print",
+    "audit_gcode": "audit_gcode_file",
+    "inspect_spot": "inspect_failure_spot",
     "warping": "check_warping",
     "set_fit": "set_fit",
     "set_fastener": "set_fastener",
@@ -1652,9 +1746,7 @@ API_TOOLS = {
 APP_ONLY = {"session_state", "restore_state", "holes_state", "restore_holes",  # agents: save_project / open_project
             "print_mesh",  # the browser slicer's input; agents slice with export + optimize_print_cooling / local OrcaSlicer
             "clearance_map",  # the gap painted on the part, for the 3D view; agents use check_clearance's numbers
-            "hand_layer_view",  # 2D layer scrubber for a pending browser ghost; agents read pause_layer/metadata from the tool
-            "audit_gcode",  # exposed as audit_gcode_file in T-697
-            "inspect_spot"}  # exposed as inspect_failure_spot in T-697
+            "hand_layer_view"}  # 2D layer scrubber for a pending browser ghost; agents read pause_layer/metadata from the tool
 
 
 def main():
