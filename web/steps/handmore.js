@@ -45,7 +45,7 @@ ledgeTool.onPick = pickAt(ledgeTool);
 const holeState = { size: "M3", kind: "insert", depth: null, boss: true, point: null, edit: null, error: null, busy: false };
 export const holeTool = makeTool("hole", holeState,
   (s, services) => call(services, "hand_hole", { point: holeState.point, up: TOOLS_UP, size: holeState.size, kind: holeState.kind,
-    depth: holeState.depth, boss: holeState.boss, profile: toolsProfile(s) }),
+    depth: holeState.depth, boss: holeState.boss, profile: toolsProfile(s), pattern: holePlace.pattern() }),
   (tool, { body, store, services }) => {
     const st = tool.state;
     const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
@@ -66,7 +66,7 @@ export const holeTool = makeTool("hole", holeState,
     holePlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.hole.pick"));
   });
-const holePlace = createPlacement(holeTool);
+const holePlace = createPlacement(holeTool, { pattern: true });
 holeTool.fresh = () => ({ point: null });
 holeTool.onPick = (hit, store, services) => holePlace.pick(hit, store, services);
 
@@ -154,7 +154,7 @@ bridgeTool.onPick = pickAt(bridgeTool);
 const magnetState = { kind: "open", diameter: 6, height: 2, point: null, edit: null, error: null, busy: false };
 export const magnetTool = makeTool("magnet", magnetState,
   (s, services) => call(services, "hand_magnet", { point: magnetState.point, up: TOOLS_UP, diameter: magnetState.diameter,
-    height: magnetState.height, kind: magnetState.kind, profile: toolsProfile(s) }),
+    height: magnetState.height, kind: magnetState.kind, profile: toolsProfile(s), pattern: magnetPlace.pattern() }),
   (tool, { body, store, services }) => {
     const st = tool.state;
     const num = (key, label, opts) => NumberField({ label, value: st[key], ...opts,
@@ -169,7 +169,7 @@ export const magnetTool = makeTool("magnet", magnetState,
     status(tool, body, store, services, st.point ? null : t("hand.magnet.pick"));
     magnetLayers.render({ body, store, services });
   });
-const magnetPlace = createPlacement(magnetTool);
+const magnetPlace = createPlacement(magnetTool, { pattern: true });
 const magnetLayers = createLayerView(magnetTool, "magnet", {
   enabled: (st, edit) => (edit?.intent?.params?.kind ?? st.kind) === "closed",
   meta: (edit) => ({
@@ -186,7 +186,7 @@ magnetTool.onPick = (hit, store, services) => magnetPlace.pick(hit, store, servi
 const clipState = { kind: "clip", length: 12, thickness: 1.5, width: 6, point: null, edit: null, error: null, busy: false };
 export const clipTool = makeTool("clip", clipState,
   (s, services) => call(services, "hand_clip", { point: clipState.point, up: TOOLS_UP, kind: clipState.kind,
-    length: clipState.length, thickness: clipState.thickness, width: clipState.width, profile: toolsProfile(s) }),
+    length: clipState.length, thickness: clipState.thickness, width: clipState.width, profile: toolsProfile(s), pattern: clipPlace.pattern() }),
   (tool, { body, store, services }) => {
     const st = tool.state;
     const num = (key, label, opts) => NumberField({ label, value: st[key], ...opts,
@@ -202,7 +202,7 @@ export const clipTool = makeTool("clip", clipState,
     clipPlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.clip.pick"));
   });
-const clipPlace = createPlacement(clipTool);
+const clipPlace = createPlacement(clipTool, { pattern: true });
 clipTool.fresh = () => ({ point: null });
 clipTool.onPick = (hit, store, services) => clipPlace.pick(hit, store, services);
 
@@ -306,7 +306,7 @@ hingeTool.onPick = (hit, store, services) => {
 const nutSlotState = { size: "M3", depth: null, point: null, edit: null, error: null, busy: false };
 export const nutSlotTool = makeTool("nutslot", nutSlotState,
   (s, services) => call(services, "hand_nut_slot", { point: nutSlotState.point, up: TOOLS_UP, size: nutSlotState.size,
-    depth: nutSlotState.depth, profile: toolsProfile(s) }),
+    depth: nutSlotState.depth, profile: toolsProfile(s), pattern: nutSlotPlace.pattern() }),
   (tool, { body, store, services }) => {
     const st = tool.state;
     const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
@@ -320,7 +320,7 @@ export const nutSlotTool = makeTool("nutslot", nutSlotState,
     nutSlotPlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.nutslot.pick"));
   });
-const nutSlotPlace = createPlacement(nutSlotTool);
+const nutSlotPlace = createPlacement(nutSlotTool, { pattern: true });
 nutSlotTool.fresh = () => ({ point: null });
 nutSlotTool.onPick = (hit, store, services) => nutSlotPlace.pick(hit, store, services);
 
@@ -355,7 +355,7 @@ const bossState = { kind: "insert", size: "M3", height: 10, diameter: null, base
 export const bossTool = makeTool("boss", bossState,
   (s, services) => call(services, "hand_boss", { point: bossState.point, up: TOOLS_UP, size: bossState.size,
     kind: bossState.kind, height: bossState.height, diameter: bossState.diameter,
-    foot: bossState.base !== "none", ribs: bossState.base === "ribs", profile: toolsProfile(s) }),
+    foot: bossState.base !== "none", ribs: bossState.base === "ribs", profile: toolsProfile(s), pattern: bossPlace.pattern() }),
   (tool, { body, store, services }) => {
     const st = tool.state;
     const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
@@ -378,7 +378,7 @@ export const bossTool = makeTool("boss", bossState,
     bossPlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.boss.pick"));
   });
-const bossPlace = createPlacement(bossTool);
+const bossPlace = createPlacement(bossTool, { pattern: true });
 bossTool.fresh = () => ({ point: null });
 bossTool.onPick = (hit, store, services) => bossPlace.pick(hit, store, services);
 
@@ -387,7 +387,7 @@ bossTool.onPick = (hit, store, services) => bossPlace.pick(hit, store, services)
 const footRecessState = { diameter: 10, depth: 1.5, point: null, edit: null, error: null, busy: false };
 export const footRecessTool = makeTool("footrecess", footRecessState,
   (s, services) => call(services, "hand_foot_recess", { point: footRecessState.point, up: TOOLS_UP,
-    diameter: footRecessState.diameter, depth: footRecessState.depth, profile: toolsProfile(s) }),
+    diameter: footRecessState.diameter, depth: footRecessState.depth, profile: toolsProfile(s), pattern: footRecessPlace.pattern() }),
   (tool, { body, store, services }) => {
     const st = tool.state;
     const num = (key, label, opts) => NumberField({ label, value: st[key], units: [{ value: "mm", label: "mm" }], ...opts,
@@ -400,7 +400,7 @@ export const footRecessTool = makeTool("footrecess", footRecessState,
     footRecessPlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.footrecess.pick"));
   });
-const footRecessPlace = createPlacement(footRecessTool);
+const footRecessPlace = createPlacement(footRecessTool, { pattern: true });
 footRecessTool.fresh = () => ({ point: null });
 footRecessTool.onPick = (hit, store, services) => footRecessPlace.pick(hit, store, services);
 
@@ -409,7 +409,7 @@ footRecessTool.onPick = (hit, store, services) => footRecessPlace.pick(hit, stor
 const keyholeState = { size: "M4", length: 10, wall: 2, angle: 0, point: null, edit: null, error: null, busy: false };
 export const keyholeTool = makeTool("keyhole", keyholeState,
   (s, services) => call(services, "hand_keyhole", { point: keyholeState.point, up: TOOLS_UP, size: keyholeState.size,
-    length: keyholeState.length, wall: keyholeState.wall, angle: keyholeState.angle, profile: toolsProfile(s) }),
+    length: keyholeState.length, wall: keyholeState.wall, angle: keyholeState.angle, profile: toolsProfile(s), pattern: keyholePlace.pattern() }),
   (tool, { body, store, services }) => {
     const st = tool.state;
     const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
@@ -428,7 +428,7 @@ export const keyholeTool = makeTool("keyhole", keyholeState,
     keyholePlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.keyhole.pick"));
   });
-const keyholePlace = createPlacement(keyholeTool);
+const keyholePlace = createPlacement(keyholeTool, { pattern: true });
 keyholeTool.fresh = () => ({ point: null });
 keyholeTool.onPick = (hit, store, services) => keyholePlace.pick(hit, store, services);
 
@@ -437,7 +437,7 @@ keyholeTool.onPick = (hit, store, services) => keyholePlace.pick(hit, store, ser
 const ziptieState = { kind: "through", size: "standard", bridge: 5, angle: 0, point: null, edit: null, error: null, busy: false };
 export const ziptieTool = makeTool("ziptie", ziptieState,
   (s, services) => call(services, "hand_ziptie", { point: ziptieState.point, up: TOOLS_UP, kind: ziptieState.kind,
-    size: ziptieState.size, bridge: ziptieState.bridge, angle: ziptieState.angle, profile: toolsProfile(s) }),
+    size: ziptieState.size, bridge: ziptieState.bridge, angle: ziptieState.angle, profile: toolsProfile(s), pattern: ziptiePlace.pattern() }),
   (tool, { body, store, services }) => {
     const st = tool.state;
     const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
@@ -459,7 +459,7 @@ export const ziptieTool = makeTool("ziptie", ziptieState,
     ziptiePlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.ziptie.pick"));
   });
-const ziptiePlace = createPlacement(ziptieTool);
+const ziptiePlace = createPlacement(ziptieTool, { pattern: true });
 ziptieTool.fresh = () => ({ point: null });
 ziptieTool.onPick = (hit, store, services) => ziptiePlace.pick(hit, store, services);
 
@@ -468,7 +468,7 @@ ziptieTool.onPick = (hit, store, services) => ziptiePlace.pick(hit, store, servi
 const pressFitState = { kind: "hole", diameter: 6, length: 8, ribs: null, point: null, edit: null, error: null, busy: false };
 export const pressFitTool = makeTool("pressfit", pressFitState,
   (s, services) => call(services, "hand_press_fit", { point: pressFitState.point, up: TOOLS_UP, kind: pressFitState.kind,
-    diameter: pressFitState.diameter, length: pressFitState.length, ribs: pressFitState.ribs, profile: toolsProfile(s) }),
+    diameter: pressFitState.diameter, length: pressFitState.length, ribs: pressFitState.ribs, profile: toolsProfile(s), pattern: pressFitPlace.pattern() }),
   (tool, { body, store, services }) => {
     const st = tool.state;
     const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
@@ -491,7 +491,7 @@ export const pressFitTool = makeTool("pressfit", pressFitState,
     pressFitPlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.pressfit.pick"));
   });
-const pressFitPlace = createPlacement(pressFitTool);
+const pressFitPlace = createPlacement(pressFitTool, { pattern: true });
 pressFitTool.fresh = () => ({ point: null });
 pressFitTool.onPick = (hit, store, services) => pressFitPlace.pick(hit, store, services);
 

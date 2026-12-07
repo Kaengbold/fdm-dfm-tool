@@ -52,6 +52,18 @@
 .place-pill--v { border-color: var(--ov-load); color: var(--ov-load); }
 .place-pill--snap { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
 
+/* Closed-by-default Pattern section inside the edge-distance placement box (T-686). */
+.place-pat { border-top: 1px solid var(--line); padding-top: var(--s-2); }
+.place-pat__sum { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2);
+  cursor: pointer; font-size: var(--fs-sm); font-weight: 600; color: var(--text); list-style: none; }
+.place-pat__sum::-webkit-details-marker { display: none; }
+.place-pat__sum::before { content: "▸"; display: inline-block; margin-right: var(--s-1); color: var(--text-2); }
+.place-pat[open] > .place-pat__sum::before { content: "▾"; }
+.place-pat__badge { margin-left: auto; font-size: var(--fs-xs); font-weight: 500; color: var(--text-2); }
+.place-pat__body { display: grid; gap: var(--s-2); padding-top: var(--s-2); }
+.place-pat__body .ui-seg { flex-wrap: wrap; }
+.place-pat__fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2); }
+
 /* "How it prints" picture strip at the top of each open tool (T-683). */
 .tool-pic { display: grid; gap: var(--s-1); margin: 0; padding: var(--s-2); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-sunken); }
 .tool-pic__svg { width: 100%; height: auto; max-height: 76px; }
