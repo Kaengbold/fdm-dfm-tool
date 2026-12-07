@@ -501,4 +501,113 @@ def test_bed_anchor_exact_in_step(tmp_path):
     assert out["written"]["valid"] and out["written"]["solids"] == 1
 
 
+# ---------------------------------------------------------------- T-691 support pillar
+
+
+def _small_overhang_lug_mesh(z_shelf: float = 12.0, z_top: float = 16.0, lower_floor: float = 0.0) -> Mesh:
+    """Stem (10x10) with a small 10x10 hanging lug at z_shelf..z_top (optionally over a lower floor)."""
+    stem = _box_tris(0.0, 0.0, 10.0, 10.0, 0.0, z_top)
+    parts_add = [_box_tris(10.0, 0.0, 20.0, 10.0, z_shelf, z_top)]
+    if lower_floor > 0.0:
+        parts_add.append(_box_tris(0.0, 0.0, 22.0, 10.0, 0.0, lower_floor))
+    add = dict(_edit("lug", "design_change", "Lug", "", parts_add, op="add"), placed_by_user=True)
+    return apply_edits(Mesh(stem), [add])
+
+
+def test_support_pillar_clears_small_overhang_and_part_to_part(tmp_path):
+    """Support pillar under a small overhang clears support_marks with 2 valid solids, adds a bottom
+    z_gap when landing on a lower shelf, warns on high aspect ratio / TPU, and refuses closed cavities."""
+    from fdmcore import mcp_server
+
+    lug = _small_overhang_lug_mesh(12.0, 16.0)
+    api.load(to_binary_stl(lug), name="lug.stl")
+    before = api.check([0, 0, 1])
+    assert any(f["rule"] == "support_marks" for f in before["findings"])
+
+    edit = api.hand_support_pillar([15.0, 5.0, 12.0], [0, 0, 1])
+    assert edit["role"] == "designed_support"
+    assert edit["support"]["kind"] == "pillar"
+    assert edit["on_bed"] is True and edit["z_gap_mm"] == pytest.approx(0.20, abs=1e-3)
+    assert all(s["kind"] == "ring" for s in edit["intent"]["shapes"])
+    tris = np.frombuffer(edit["mesh"], "<f4").reshape(-1, 3, 3)
+    assert float(tris[..., 2].min()) == pytest.approx(0.0, abs=1e-3)
+    assert float(tris[..., 2].max()) == pytest.approx(11.80, abs=1e-3)
+
+    refused: list[dict] = []
+    combined = apply_edits(lug, [edit], refused=refused)
+    assert not refused
+    info = inspect_mesh(combined)
+    assert info["closed"] and info["pieces"] == 2
+
+    api.load(to_binary_stl(combined), name="lug_pil.stl", keep_together=True, designed_supports=[edit["support"]])
+    after = api.check([0, 0, 1])
+    rules = {f["rule"] for f in after["findings"]}
+    assert "support_marks" not in rules
+    assert "flat_gap_fuses" not in rules
+    assert "tall_thin_feature" not in rules
+    assert "weak_upright_pin" not in rules
+    assert after["stats"]["needs_support"] is False
+
+    # Part-to-part pillar landing on a lower shelf at z = 4.0 gets bottom z_gap = 4.20 too.
+    stepped = _small_overhang_lug_mesh(14.0, 18.0, lower_floor=4.0)
+    api.load(to_binary_stl(stepped), name="stepped.stl")
+    p2p = api.hand_support_pillar([15.0, 5.0, 14.0], [0, 0, 1])
+    assert p2p["on_bed"] is False
+    p2p_tris = np.frombuffer(p2p["mesh"], "<f4").reshape(-1, 3, 3)
+    assert float(p2p_tris[..., 2].min()) == pytest.approx(4.20, abs=1e-3)
+    assert float(p2p_tris[..., 2].max()) == pytest.approx(13.80, abs=1e-3)
+    assert any("lower face" in w.lower() for w in p2p["warnings"])
+
+    # High aspect ratio warning + upward face refusal + TPU warning.
+    tall_lug = _small_overhang_lug_mesh(34.0, 38.0)
+    api.load(to_binary_stl(tall_lug), name="tall_lug.stl")
+    slender = api.hand_support_pillar([15.0, 5.0, 34.0], [0, 0, 1], diameter=2.5,
+                                      profile={"printer": "bambu_p1s", "material": "tpu_95a", "nozzle": "0.4"})
+    assert any("wobble" in w.lower() for w in slender["warnings"])
+    assert any("flush cutters" in w.lower() for w in slender["warnings"])
+    with pytest.raises(ValueError, match="downward"):
+        api.hand_support_pillar([15.0, 5.0, 38.0], [0, 0, 1])
+
+    # Closed cavity refused.
+    outer = Mesh(_box_tris(0.0, 0.0, 30.0, 30.0, 0.0, 20.0))
+    cav = dict(_edit("cav", "design_change", "Cav", "", [_box_tris(4.0, 4.0, 26.0, 26.0, 4.0, 16.0)], op="cut"),
+               placed_by_user=True)
+    api.load(to_binary_stl(apply_edits(outer, [cav])), name="hollow.stl")
+    with pytest.raises(ValueError, match="closed cavity"):
+        api.hand_support_pillar([15.0, 15.0, 16.0], [0, 0, 1])
+
+    # MCP add_support_pillar clears support_marks on the small lug.
+    api.load(to_binary_stl(lug), name="lug.stl")
+    res = mcp_server.add_support_pillar([15.0, 5.0, 12.0], str(tmp_path / "lug_mcp.stl"), [0, 0, 1])
+    assert res["on_bed"] is True and res["z_gap_mm"] == pytest.approx(0.20, abs=1e-3)
+    assert not any(f["rule"] == "support_marks" for f in api.check([0, 0, 1])["findings"])
+
+
+def test_support_pillar_exact_in_step(tmp_path):
+    """Support pillar on hook.step produces 2 valid exact solids (stacked rings) in OpenCascade."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    node = shutil.which("node")
+    if not node or not (root / "tools" / "node_modules" / "replicad-opencascadejs").exists():
+        pytest.skip("needs node and replicad-opencascadejs")
+    api.load((root / "web" / "samples" / "hook.stl").read_bytes(), name="hook.stl")
+    edit = api.hand_support_pillar([0.0, 15.0, 5.5], [0, 0, 1])
+    plain = {k: (np.frombuffer(v, "<f4").tolist() if k == "mesh" else v) for k, v in edit.items() if not k.startswith("_")}
+    epath = tmp_path / "pillar.json"
+    epath.write_text(json.dumps([plain]))
+    proc = subprocess.run([node, str(root / "tools" / "check_brep_edits.mjs"),
+                           str(root / "web" / "samples" / "hook.step"), str(epath)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    r = out["edits"][edit["id"]]["exact"]
+    assert r["valid"] and r["solids"] == 2 and [n["how"] for n in r["notes"]] == ["exact"]
+    assert out["written"]["valid"] and out["written"]["solids"] == 2
+
+
+
 
