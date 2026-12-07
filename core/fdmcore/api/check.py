@@ -5,7 +5,7 @@ import json
 
 import numpy as np
 
-from ..checks import RULE_IMPACT, orient, run_checks, slice_mesh
+from ..checks import RULE_IMPACT, orient, orient_designed_supports, run_checks, slice_mesh
 from ..formats import read_bodies
 from ..mesh import Mesh
 from ..messages import story, summarize_finding
@@ -56,7 +56,8 @@ def _check_for_design(up, profile: dict | None = None) -> tuple[list[dict], np.n
     oriented = orient(s.mesh, rotation)
     coarse = s.kind == "organic" and s.mesh.face_count >= _orient.DENSE_ORGANIC_FACES and not s.cad_checks
     layers = slice_mesh(oriented, p.layer_height, 80 if coarse else 160)
-    result = run_checks(oriented, p, cad_checks=s.cad_checks, coarse=coarse, layers=layers)
+    ds = orient_designed_supports(s.mesh, rotation, s.designed_supports)
+    result = run_checks(oriented, p, cad_checks=s.cad_checks, coarse=coarse, layers=layers, designed_supports=ds)
     findings, _ = _finish_check_findings(s, oriented, rotation, up, p, fit, result, mode="print", faces=None, spots=None)
     return findings, rotation, layers
 
@@ -102,12 +103,13 @@ def _finish_check_findings(s: _S.Session, oriented: Mesh, rotation: np.ndarray, 
 
 def check(up, profile: dict | None = None, mode: str = "print", faces: dict | None = None, detailed: bool = False, *,
           walls: int | None = None, infill: float | None = None, top: int | None = None, bottom: int | None = None,
-          zones: list[dict] | None = None) -> dict:
+          zones: list[dict] | None = None, designed_supports: list[dict] | None = None) -> dict:
     """Run all printability checks for one orientation, explain them and recommend settings.
     ``faces`` as in ``orientations``: support on a face marked clean becomes a problem.
     ``detailed``: the heat check uses the real layer times of the loaded G-code (if it is for this orientation).
     Walls, infill, top, bottom and zones as in ``warping``: they pick the warping run whose lift verdict and bed
-    grip go into the print risk (T-640); the checks themselves don't read them."""
+    grip go into the print risk (T-640); the checks themselves don't read them.
+    ``designed_supports``: optional override for the session's applied designed supports (part coords, T-687)."""
     s = _S._require()
     p = Profile.from_dict(profile)
     # Only with a warping run to match: Shells come from strength.py, which needs scipy (in the browser it is loaded
@@ -121,7 +123,9 @@ def check(up, profile: dict | None = None, mode: str = "print", faces: dict | No
 
         sliced = layer_times(s.gcode["toolpath"])
     coarse = s.kind == "organic" and s.mesh.face_count >= _orient.DENSE_ORGANIC_FACES and not s.cad_checks and not detailed
-    result, spots = _sliced_checks(s, oriented, rotation, p, sliced, coarse)
+    ds_raw = s.designed_supports if designed_supports is None else designed_supports
+    ds = orient_designed_supports(s.mesh, rotation, ds_raw)
+    result, spots = _sliced_checks(s, oriented, rotation, p, sliced, coarse, ds)
     findings, risk = _finish_check_findings(s, oriented, rotation, up, p, fit, result, mode=mode, faces=faces, spots=spots,
                                             shells=shells)
     return {
@@ -140,17 +144,19 @@ def check(up, profile: dict | None = None, mode: str = "print", faces: dict | No
 
 
 def _sliced_checks(s: _S.Session, oriented: Mesh, rotation: np.ndarray, p: Profile, sliced: dict | None,
-                   coarse: bool) -> tuple[dict, list | None]:
+                   coarse: bool, designed_supports: list[dict] | None = None) -> tuple[dict, list | None]:
     """run_checks with support cost and spot heat: the slow half of check(). Run simulations checks the same setup
     twice (warping's brim recommendation, then the page; seconds each on big parts in the browser), so the last one
     is kept, keyed by everything it reads: mesh, G-code, placement, profile with its presets, part kind. Callers get
     copies, since check() adds findings to the result."""
+    ds = list(designed_supports or [])
     key = (rotation.round(9).tobytes(), p, json.dumps([p.printer, p.material, presets()["nozzles"][p.nozzle]],
-                                                     sort_keys=True, default=str), s.cad_checks, coarse)
+                                                     sort_keys=True, default=str),
+           s.cad_checks, coarse, json.dumps(ds, sort_keys=True, default=str))
     gcode = s.gcode if sliced is not None else None
     hit = s.checked
     if hit is None or hit[0] is not s.mesh or hit[1] is not gcode or hit[2] != key:
-        result = run_checks(oriented, p, sliced=sliced, cad_checks=s.cad_checks, coarse=coarse)
+        result = run_checks(oriented, p, sliced=sliced, cad_checks=s.cad_checks, coarse=coarse, designed_supports=ds)
         result["stats"]["heat_from_gcode"] = sliced is not None
         result["stats"].update(_cost(oriented, p, result["stats"]["filament_g"], max_layers=20 if coarse else 40))
         spots = _heat_mod._spot_heat(rotation, p) if sliced is not None else None
