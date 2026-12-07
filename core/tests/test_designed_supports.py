@@ -184,3 +184,118 @@ def test_session_state_persists_designed_supports():
     assert api.session_state()["designed_supports"] == []
     api.restore_state(saved)
     assert len(api.session_state()["designed_supports"]) == 1
+
+
+# ---------------------------------------------------------------- T-688 breakaway side brace
+
+
+def test_side_brace_drops_tipping_on_hook(tmp_path):
+    """Adding a breakaway side brace to hook.stl widens its bed footprint, drops tipping_risk,
+    stays a single closed solid, and adds no false gap or thin-wall findings."""
+    from pathlib import Path
+    from fdmcore import mcp_server
+
+    hook = Path(__file__).resolve().parents[2] / "web" / "samples" / "hook.stl"
+    api.load(hook.read_bytes(), name="hook.stl")
+    before = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    assert any(f["rule"] == "tipping_risk" for f in before["findings"])
+
+    edit = api.hand_side_brace([0.0, -2.0, 25.0], [0, 0, 1], profile={"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    assert edit["role"] == "designed_support"
+    assert edit["support"]["kind"] == "side_brace"
+    assert edit["intent"]["shapes"] and all(s["kind"] == "prism" for s in edit["intent"]["shapes"])
+    assert edit["tines"] >= 5 and edit["reach_mm"] >= 15.0
+
+    refused: list[dict] = []
+    combined = apply_edits(api._require().mesh, [edit], refused=refused)
+    assert not refused
+    info = inspect_mesh(combined)
+    assert info["closed"] and info["pieces"] == 1  # tines fuse fin and hook into 1 clean solid
+
+    api.load(to_binary_stl(combined), name="hook_braced.stl", keep_together=True, designed_supports=[edit["support"]])
+    after = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    rules_after = {f["rule"] for f in after["findings"]}
+    assert "tipping_risk" not in rules_after
+    assert "gap_fuses" not in rules_after
+    assert "fine_detail_rough" not in rules_after
+    assert "single_line_wall" not in rules_after
+    assert "first_layer_detail" not in rules_after
+
+    # Also verify via MCP tool add_side_brace.
+    api.load(hook.read_bytes(), name="hook.stl")
+    out_path = str(tmp_path / "hook_mcp_braced.stl")
+    mcp_res = mcp_server.add_side_brace([0.0, -2.0, 25.0], out_path, [0, 0, 1])
+    assert mcp_res["tines"] >= 5 and mcp_res["sides"] == 1
+    recheck = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    assert not any(f["rule"] == "tipping_risk" for f in recheck["findings"])
+
+
+def test_side_brace_gap_tines_both_sides_and_refusals():
+    """Verify clean XY air gap between tines, connection at tine height, both_sides, top_only, obstacle clipping and refusals."""
+    from fdmcore.slicer import parts, section
+
+    # Tall thin upright wall: 4 x 20 x 40 mm.
+    wall = Mesh(_box_tris(-2.0, -10.0, 2.0, 10.0, 0.0, 40.0))
+    api.load(to_binary_stl(wall), name="wall.stl")
+    edit = api.hand_side_brace([2.0, 0.0, 20.0], [0, 0, 1], xy_gap=0.25, tine_spacing=6.0)
+    combined = apply_edits(wall, [edit])
+    assert inspect_mesh(combined)["pieces"] == 1
+
+    # Between tines (e.g. z = 10.0 or 12.0 where no tine sits), the wall and fin are 2 separate polygons with ~0.25 mm air gap.
+    gap_slice = None
+    for z_try in np.linspace(4.0, 34.0, 61):
+        ps = parts(section(combined.triangles, float(z_try)), min_area=0.5)
+        if len(ps) == 2:
+            gap_slice = ps
+            break
+    assert gap_slice is not None, "Expected a clean air gap between tines"
+    assert abs(gap_slice[0].distance(gap_slice[1]) - 0.25) < 0.05
+
+    # Both sides on thin wall adds 2 fins; top_only adds 1 tine.
+    both = api.hand_side_brace([2.0, 0.0, 20.0], [0, 0, 1], both_sides=True, top_only=True)
+    assert both["sides"] == 2 and both["tines"] == 2
+    assert inspect_mesh(apply_edits(wall, [both]))["pieces"] == 1
+
+    # TPU warning.
+    tpu = api.hand_side_brace([2.0, 0.0, 20.0], [0, 0, 1], profile={"printer": "bambu_p1s", "material": "tpu_95a", "nozzle": "0.4"})
+    assert any("flush cutters" in w.lower() for w in tpu["warnings"])
+
+    # Flat top face refused.
+    with pytest.raises(ValueError, match="side wall"):
+        api.hand_side_brace([0.0, 0.0, 40.0], [0, 0, 1])
+
+    # Obstacle wall (U-channel with a second wall at x = 10..14) clips reach.
+    obs = _edit("obs", "design_change", "Obstacle", "",
+                [_box_tris(-2.0, -10.0, 14.0, 10.0, 0.0, 2.0), _box_tris(10.0, -10.0, 14.0, 10.0, 0.0, 40.0)], op="add")
+    obs["placed_by_user"] = True
+    two_walls = apply_edits(wall, [obs])
+    api.load(to_binary_stl(two_walls), name="two_walls.stl", keep_together=True)
+    clipped = api.hand_side_brace([2.0, 0.0, 20.0], [0, 0, 1], reach=20.0)
+    assert clipped["reach_mm"] <= 8.0 and any("trimmed" in w.lower() for w in clipped["warnings"])
+
+
+def test_side_brace_exact_in_step(tmp_path):
+    """Side brace edit on hook.step applies with exact faces and stays 1 valid solid in OpenCascade."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    node = shutil.which("node")
+    if not node or not (root / "tools" / "node_modules" / "replicad-opencascadejs").exists():
+        pytest.skip("needs node and replicad-opencascadejs")
+    api.load((root / "web" / "samples" / "hook.stl").read_bytes(), name="hook.stl")
+    edit = api.hand_side_brace([0.0, -2.0, 25.0], [0, 0, 1])
+    plain = {k: (np.frombuffer(v, "<f4").tolist() if k == "mesh" else v) for k, v in edit.items() if not k.startswith("_")}
+    epath = tmp_path / "brace.json"
+    epath.write_text(json.dumps([plain]))
+    proc = subprocess.run([node, str(root / "tools" / "check_brep_edits.mjs"),
+                           str(root / "web" / "samples" / "hook.step"), str(epath)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    r = out["edits"][edit["id"]]["exact"]
+    assert r["valid"] and r["solids"] == 1 and [n["how"] for n in r["notes"]] == ["exact"]
+    assert out["written"]["valid"] and out["written"]["solids"] == 1
+

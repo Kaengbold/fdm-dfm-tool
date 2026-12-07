@@ -3526,3 +3526,289 @@ def apply_pattern(mesh: Mesh, point, up, pattern: dict | None, builder, edit_id:
             warnings.append(f"This face is tilted, so the pockets close across layers {min(pauses)}–{max(pauses)}")
 
     return out
+
+
+# ---------------------------------------------------------------- Designed supports helpers (T-688..T-692)
+
+
+def _ds_thresholds() -> dict:
+    from .profile import load_data
+
+    return load_data("thresholds")["designed_supports"]
+
+
+def _ds_mat_key(profile) -> str:
+    if profile is None:
+        return "pla"
+    return str(profile.material.get("based_on", profile.material_id)).lower()
+
+
+def _is_tpu(profile) -> bool:
+    if profile is None:
+        return False
+    mat = _ds_mat_key(profile)
+    name = str(profile.material.get("name", "")).lower()
+    return "tpu" in mat or "tpe" in mat or "flex" in mat or "tpu" in name or "flex" in name
+
+
+def _snap_layers(mm: float, layer_height: float, min_layers: int = 1) -> float:
+    """Snap a vertical gap or thickness to whole multiples of ``layer_height`` (slicers quantize Z to layers)."""
+    lh = max(float(layer_height), 0.04)
+    return round(max(int(min_layers), int(round(float(mm) / lh))) * lh, 4)
+
+
+def _ds_z_gap(profile, override: float | None = None) -> tuple[float, int]:
+    """Snapped Z gap (mm) and layer count for a designed support from thresholds.yaml (research/designed_supports.md §2.2)."""
+    DS = _ds_thresholds()["z_gap_mm"]
+    lh = float(profile.layer_height) if profile else 0.2
+    raw = float(override) if override is not None else float(DS.get(_ds_mat_key(profile), DS["default"]))
+    raw = float(np.clip(raw, lh, max(0.60, 3.0 * lh)))
+    n_layers = max(1, int(round(raw / lh)))
+    return round(n_layers * lh, 4), n_layers
+
+
+def _ds_xy_gap(profile, table_key: str, override: float | None = None, lo: float = 0.15, hi: float = 1.5) -> float:
+    table = _ds_thresholds()[table_key]
+    raw = float(override) if override is not None else float(table.get(_ds_mat_key(profile), table["default"]))
+    return round(float(np.clip(raw, lo, hi)), 4)
+
+
+def _rect_box_piece(fr: PrintFrame, origin_xy: np.ndarray, d: np.ndarray, t: np.ndarray,
+                    s0: float, s1: float, t0: float, t1: float, z0: float, z1: float) -> tuple[np.ndarray, dict]:
+    """Closed axis-aligned prism in local (s along d, t perpendicular, z up) print coordinates -> (part tris, STEP prism)."""
+    from .additions import extrude
+    from .features import _polygon_prism
+
+    d2, t2 = d[:2], t[:2]
+    corners = [
+        origin_xy + d2 * s0 + t2 * t0,
+        origin_xy + d2 * s1 + t2 * t0,
+        origin_xy + d2 * s1 + t2 * t1,
+        origin_xy + d2 * s0 + t2 * t1,
+    ]
+    poly = shapely.geometry.polygon.orient(Polygon(corners), 1.0)
+    tris = extrude(poly, float(z0), float(z1))
+    return fr.to_part(tris), _polygon_prism(poly, fr.to_part, float(z0), float(z1), add=True)
+
+
+# ---------------------------------------------------------------- T-688 breakaway side brace
+
+
+SIDE_BRACE_THICK_RANGE = (0.8, 4.0)
+SIDE_BRACE_REACH_RANGE = (6.0, 40.0)
+SIDE_BRACE_GAP_RANGE = (0.15, 0.60)
+SIDE_BRACE_SPACING_RANGE = (2.5, 15.0)
+SIDE_BRACE_OVERLAP_MM = 0.25  # tines overlap this far into both the part wall and the fin so they fuse cleanly
+
+
+def side_brace_edit(mesh: Mesh, point, up, thickness: float | None = None, reach: float | None = None,
+                    xy_gap: float | None = None, tine_spacing: float = 5.0, top_only: bool = False,
+                    both_sides: bool = False, profile=None, edit_id: str = "hand-side-brace") -> dict:
+    """Breakaway side brace (T-688, research/designed_supports.md §5 Rank 1): a thin triangular/trapezoid fin
+    rising from the bed beside a tall thin wall or tilted face, separated by a small XY air gap and held on by
+    tiny breakaway tabs every few mm so the nozzle can't wobble or tip the part over. Snaps off by hand.
+    All pieces are exact CAD prisms for STEP write-back and tagged ``role: "designed_support"``."""
+    from .features import _edit, _intent, _prism, _prism_shape
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up)
+    p = fr.to_print(point)
+    _, n = clicked_face(fr.mesh, p, "a side brace")
+    if abs(n[2]) > 0.85:
+        raise ValueError("Click a side wall or tilted face, not a flat top or bottom face")
+
+    DS = _ds_thresholds()["side_brace"]
+    nozzle = float(profile.nozzle) if profile else 0.4
+    lh = float(profile.layer_height) if profile else 0.2
+    scale = nozzle / 0.4
+    thick = round(float(np.clip(thickness if thickness is not None else DS["thickness_mm"] * scale, *SIDE_BRACE_THICK_RANGE)), 2)
+    gap = _ds_xy_gap(profile, "xy_gap_fin_mm", xy_gap, *SIDE_BRACE_GAP_RANGE)
+    spacing = round(float(np.clip(tine_spacing, *SIDE_BRACE_SPACING_RANGE)), 2)
+    tine_w = round(max(0.45, DS["tine_width_nozzle"] * nozzle), 3)
+    tine_h = _snap_layers(DS["tine_layers"] * lh, lh, min_layers=1)
+    pad_h = _snap_layers(DS["foot_pad_layers"] * lh, lh, min_layers=1)
+    pad_extra = float(DS["foot_pad_extra_mm"])
+    z_gap, _ = _ds_z_gap(profile)
+    _, hi_mesh = fr.mesh.bounds()
+    part_hi_z = float(hi_mesh[2])
+
+    d_horiz = np.array([n[0], n[1], 0.0], float)
+    n_h = float(np.linalg.norm(d_horiz))
+    d_horiz /= n_h
+    tilt_slope = -float(n[2]) / n_h  # ds / dz along the clicked face plane
+
+    def _build_side(p_face: np.ndarray, d_out: np.ndarray, slope: float) -> tuple[list, list, dict]:
+        t_lat = np.array([-d_out[1], d_out[0], 0.0], float)
+        # Find top of this wall along +Z from just inside the clicked surface.
+        p_in = p_face - 0.2 * d_out
+        up_hits = [dist for dist, _ in ray_hits(fr.mesh, p_in, np.array([0.0, 0.0, 1.0])) if dist > 0.05]
+        z_top = min(part_hi_z, p_face[2] + max(up_hits)) if up_hits else part_hi_z
+        z_top = max(z_top, min(part_hi_z, p_face[2] + 2.0))
+
+        # Check whether space beside the wall reaches the bed or lands on a lower shelf.
+        floor_z = 0.0
+        for s_probe in (gap + 0.6, gap + 3.0, gap + 6.0):
+            probe = np.array([p_face[0] + d_out[0] * s_probe, p_face[1] + d_out[1] * s_probe, max(p_face[2], z_top - 1.0)])
+            dn_hits = [probe[2] - dist for dist, _ in ray_hits(fr.mesh, probe, np.array([0.0, 0.0, -1.0])) if dist > 0.05]
+            above_bed = [zh for zh in dn_hits if zh > 0.25 and zh < p_face[2] + 0.5]
+            if above_bed:
+                floor_z = max(floor_z, max(above_bed))
+        on_bed = floor_z <= 0.25
+        z_bot = 0.0 if on_bed else round(floor_z + z_gap, 4)
+        z_fin_top = max(z_bot + 1.0, z_top - 0.3)
+        height = z_fin_top - z_bot
+        if height < max(3.0, 2.0 * tine_h):
+            raise ValueError("This wall is too short for a breakaway side brace")
+
+        want_reach = float(reach) if reach is not None else max(float(DS["base_min_mm"]), float(DS["base_height_ratio"]) * height)
+        want_reach = float(np.clip(want_reach, *SIDE_BRACE_REACH_RANGE))
+
+        # Clip reach against any obstacle wall along d_out.
+        clipped = False
+        for frac in (0.15, 0.35, 0.55, 0.75, 0.9):
+            z_q = z_bot + frac * height
+            s_w = (z_q - p_face[2]) * slope
+            origin = np.array([p_face[0] + d_out[0] * (s_w + 0.08), p_face[1] + d_out[1] * (s_w + 0.08), z_q])
+            hits = [dist for dist, _ in ray_hits(fr.mesh, origin, d_out) if dist > 0.08]
+            if hits and hits[0] - gap - 0.5 < want_reach:
+                want_reach = min(want_reach, hits[0] - gap - 0.5)
+                clipped = True
+        if want_reach < 4.0:
+            raise ValueError("Not enough open room beside this face for a side brace")
+
+        s_wall = lambda z_val: (z_val - p_face[2]) * slope
+        s_in_bot = s_wall(z_bot) + gap
+        s_in_top = s_wall(z_fin_top) + gap
+        top_w = max(2.0, thick)
+        s_out_top = s_in_top + top_w
+        s_out_bot = max(s_in_bot + want_reach, s_out_top + 1.0)
+        actual_reach = s_out_bot - s_in_bot
+
+        # Fin trapezoid in (s, z) plane, extruded along t_lat by thick.
+        def pt3(s_val: float, z_val: float, t_off: float = 0.0) -> np.ndarray:
+            return np.array([
+                p_face[0] + d_out[0] * s_val + t_lat[0] * t_off,
+                p_face[1] + d_out[1] * s_val + t_lat[1] * t_off,
+                z_val,
+            ])
+
+        mid_pts = [fr.to_part(pt3(s_v, z_v)) for s_v, z_v in (
+            (s_in_bot, z_bot), (s_out_bot, z_bot), (s_out_top, z_fin_top), (s_in_top, z_fin_top),
+        )]
+        half_t = fr.dir_to_part(t_lat * (thick / 2.0))
+        side_pieces = [_prism(mid_pts, half_t)]
+        side_shapes = [_prism_shape([q - half_t for q in mid_pts], 2.0 * half_t, add=True)]
+
+        # Flared bed pad when sitting on the build plate (keeps the thin fin anchored).
+        if on_bed:
+            pad_tri, pad_sh = _rect_box_piece(
+                fr, p_face[:2], d_out, t_lat,
+                s_in_bot, s_out_bot, -(thick / 2.0 + pad_extra), thick / 2.0 + pad_extra,
+                0.0, pad_h,
+            )
+            side_pieces.append(pad_tri)
+            side_shapes.append(pad_sh)
+
+        # Breakaway teeth (tines) bridging the XY gap every ``spacing`` mm (or one near top).
+        z_hi_tine = max(z_bot + 0.5, z_fin_top - max(1.0, tine_h))
+        if top_only:
+            tine_zs = [z_hi_tine]
+        else:
+            z_lo_tine = z_bot + max(2.0 if on_bed else 1.0, min(spacing, height * 0.25))
+            tine_zs = []
+            z_cur = z_lo_tine
+            while z_cur < z_hi_tine - 0.5 * spacing:
+                tine_zs.append(z_cur)
+                z_cur += spacing
+            tine_zs.append(z_hi_tine)
+
+        placed_tines = 0
+        for zt in tine_zs:
+            zm = zt + tine_h / 2.0
+            sw = s_wall(zm)
+            # Confirm the part wall is present behind this height (automatically skips sideways holes).
+            probe_start = pt3(sw + gap + 0.5, zm)
+            back_hits = [dist for dist, _ in ray_hits(fr.mesh, probe_start, -d_out) if 0.05 < dist <= gap + 1.2]
+            if not back_hits:
+                continue
+            wall_s = (sw + gap + 0.5) - back_hits[0]
+            tine_tri, tine_sh = _rect_box_piece(
+                fr, p_face[:2], d_out, t_lat,
+                wall_s - SIDE_BRACE_OVERLAP_MM, sw + gap + SIDE_BRACE_OVERLAP_MM,
+                -tine_w / 2.0, tine_w / 2.0,
+                zt, zt + tine_h,
+            )
+            side_pieces.append(tine_tri)
+            side_shapes.append(tine_sh)
+            placed_tines += 1
+
+        if placed_tines == 0:
+            zt = float(np.clip(p_face[2] - tine_h / 2.0, z_bot + 0.2, z_fin_top - tine_h))
+            sw = s_wall(zt + tine_h / 2.0)
+            tine_tri, tine_sh = _rect_box_piece(
+                fr, p_face[:2], d_out, t_lat,
+                sw - SIDE_BRACE_OVERLAP_MM, sw + gap + SIDE_BRACE_OVERLAP_MM,
+                -tine_w / 2.0, tine_w / 2.0,
+                zt, zt + tine_h,
+            )
+            side_pieces.append(tine_tri)
+            side_shapes.append(tine_sh)
+            placed_tines = 1
+
+        return side_pieces, side_shapes, {
+            "reach_mm": round(actual_reach, 2),
+            "height_mm": round(height, 2),
+            "on_bed": on_bed,
+            "clipped": clipped,
+            "tines": placed_tines,
+        }
+
+    pieces, shapes, info1 = _build_side(p, d_horiz, tilt_slope)
+    warnings: list[str] = []
+    sides_made = 1
+    total_tines = info1["tines"]
+    if both_sides:
+        wall_t = thickness_at(fr.mesh, p, -d_horiz)
+        if 0.5 < wall_t < 25.0:
+            p_other = p - d_horiz * wall_t
+            try:
+                p2, s2, info2 = _build_side(p_other, -d_horiz, -tilt_slope)
+                pieces += p2
+                shapes += s2
+                sides_made = 2
+                total_tines += info2["tines"]
+            except ValueError:
+                warnings.append("No room on the opposite side for a second brace — kept one side only")
+        else:
+            warnings.append("Opposite face is too far away for a mirrored brace — kept one side only")
+
+    if _is_tpu(profile):
+        warnings.append("Flexible filament stretches instead of snapping — plan to snip the break-off tabs with flush cutters")
+    if not info1["on_bed"]:
+        warnings.append("This brace rests above a lower face of the part with a one-layer gap underneath")
+    if info1["clipped"]:
+        warnings.append(f"Trimmed the brace reach to {info1['reach_mm']:.1f} mm so it stays clear of a nearby wall")
+    if info1["height_mm"] < 15.0:
+        warnings.append("This wall is quite short — it likely prints fine without a side brace")
+
+    title = (f"Breakaway side brace ({sides_made} sides, {info1['reach_mm']:.0f} mm)"
+             if sides_made > 1 else f"Breakaway side brace ({info1['reach_mm']:.0f} mm)")
+    desc = (f"Adds {'two thin fins' if sides_made > 1 else 'a thin fin'} ({thick:g} mm thick, {info1['reach_mm']:.0f} mm "
+            f"wide on the bed) {gap:.2f} mm beside this wall, joined by {total_tines} tiny snap-off "
+            f"tab{'s' if total_tines != 1 else ''} ({tine_w:.2f} × {tine_h:.2f} mm) so the nozzle can't push the part "
+            "over. Slice with supports off and Arachne walls on, then snap off by hand.")
+    edit = _edit(
+        edit_id, "hand_side_brace", title, desc, pieces, op="add", param=None,
+        intent=_intent("rib", {
+            "thickness_mm": thick, "reach_mm": info1["reach_mm"], "height_mm": info1["height_mm"],
+            "xy_gap_mm": gap, "tines": total_tines, "tine_width_mm": tine_w, "tine_height_mm": tine_h,
+            "both_sides": sides_made > 1,
+        }, shapes),
+        role="designed_support",
+        support_meta={"kind": "side_brace", "xy_gap_mm": gap, "tines": total_tines},
+    )
+    edit.update(
+        thickness_mm=thick, reach_mm=info1["reach_mm"], height_mm=info1["height_mm"],
+        xy_gap_mm=gap, tines=total_tines, sides=sides_made, warnings=warnings,
+    )
+    return edit

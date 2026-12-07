@@ -580,4 +580,36 @@ const pipHingePlace = createPlacement(pipHingeTool);
 pipHingeTool.fresh = () => ({ point: null });
 pipHingeTool.onPick = (hit, store, services) => pipHingePlace.pick(hit, store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };
+// ---------- Breakaway side brace (T-688) ----------
+
+const sideBraceState = { thickness: null, reach: null, xyGap: null, spacing: 5, topOnly: false, bothSides: false, point: null, edit: null, error: null, busy: false };
+export const sideBraceTool = makeTool("sidebrace", sideBraceState,
+  (s, services) => call(services, "hand_side_brace", { point: sideBraceState.point, up: TOOLS_UP,
+    thickness: sideBraceState.thickness, reach: sideBraceState.reach, xy_gap: sideBraceState.xyGap,
+    tine_spacing: sideBraceState.spacing, top_only: sideBraceState.topOnly, both_sides: sideBraceState.bothSides,
+    profile: toolsProfile(s) }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const optNum = (key, label, opts) => NumberField({ label, value: st[key] ?? "", units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null)) set({ [key]: v }); } });
+    body.append(h("p", { class: "ui-hint" }, t("hand.sidebrace.how")),
+      h("div", { class: "shop-fields" },
+        optNum("reach", t("hand.sidebrace.reach"), { min: 6, max: 40 }),
+        optNum("thickness", t("hand.sidebrace.thickness"), { min: 0.8, max: 4 }),
+        optNum("xyGap", t("hand.sidebrace.gap"), { min: 0.15, max: 0.6 })),
+      h("p", { class: "ui-hint" }, t("hand.sidebrace.autoHint")),
+      SegmentedControl({ label: t("hand.sidebrace.tabs"), size: "small", value: st.topOnly ? "top" : "every",
+        options: [{ value: "every", label: t("hand.sidebrace.tabsEvery") }, { value: "top", label: t("hand.sidebrace.tabsTop") }],
+        onChange: (v) => set({ topOnly: v === "top" }) }),
+      !st.topOnly ? NumberField({ label: t("hand.sidebrace.spacing"), value: st.spacing, min: 2.5, max: 15, units: [{ value: "mm", label: "mm" }],
+        onChange: (v) => { if (v != null && v !== st.spacing) set({ spacing: v }); } }) : null,
+      SegmentedControl({ label: t("hand.sidebrace.sides"), size: "small", value: st.bothSides ? "both" : "one",
+        options: [{ value: "one", label: t("hand.sidebrace.oneSide") }, { value: "both", label: t("hand.sidebrace.bothSides") }],
+        onChange: (v) => set({ bothSides: v === "both" }) }));
+    status(tool, body, store, services, st.point ? null : t("hand.sidebrace.pick"));
+  });
+sideBraceTool.fresh = () => ({ point: null });
+sideBraceTool.onPick = pickAt(sideBraceTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };
