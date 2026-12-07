@@ -1,0 +1,186 @@
+"""Tests for T-687 (checks, booleans, recommendations and 3MF export aware of designed supports)
+and designed-support hand tools (T-688..T-692)."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+
+import numpy as np
+import pytest
+from shapely.geometry import box
+
+from fdmcore import api
+from fdmcore.additions import extrude
+from fdmcore.booleans import apply_edits, inspect_mesh
+from fdmcore.checks import run_checks
+from fdmcore.features import _edit
+from fdmcore.mesh import Mesh, to_binary_stl
+from fdmcore.profile import Profile
+
+
+def _box_tris(x0: float, y0: float, x1: float, y1: float, z0: float, z1: float) -> np.ndarray:
+    return extrude(box(x0, y0, x1, y1), z0, z1)
+
+
+def _overhang_shelf_mesh() -> Mesh:
+    """An L-shaped shelf with a flat unsupported overhang at z = 12..16 mm over x = 10..30 mm."""
+    stem = _box_tris(0.0, 0.0, 10.0, 20.0, 0.0, 16.0)
+    shelf = _box_tris(10.0, 0.0, 30.0, 20.0, 12.0, 16.0)
+    # Union via manifold so the test part is one clean watertight solid.
+    base = Mesh(stem)
+    add = _edit("shelf", "design_change", "Shelf", "", [shelf], op="add")
+    add["placed_by_user"] = True
+    return apply_edits(base, [add])
+
+
+def _two_overhang_t_mesh() -> Mesh:
+    """A T-shaped part with two opposite overhangs (left x = -20..0 and right x = 10..30 at z = 12..16)."""
+    stem = _box_tris(0.0, 0.0, 10.0, 20.0, 0.0, 16.0)
+    top = _box_tris(-20.0, 0.0, 30.0, 20.0, 12.0, 16.0)
+    add = _edit("top", "design_change", "Top", "", [top], op="add")
+    add["placed_by_user"] = True
+    return apply_edits(Mesh(stem), [add])
+
+
+def test_edit_role_designed_support_metadata():
+    wall = _box_tris(12.0, 2.0, 13.0, 18.0, 0.0, 11.8)
+    e = _edit("ds-1", "support_marks", "Test support", "desc", [wall], op="add",
+              role="designed_support", support_meta={"kind": "support_walls", "xy_pad_mm": 0.8})
+    assert e["role"] == "designed_support"
+    assert e["support"]["role"] == "designed_support"
+    assert e["support"]["kind"] == "support_walls"
+    assert e["support"]["xy_pad_mm"] == 0.8
+    assert np.allclose(e["support"]["bbox"], [[12.0, 2.0, 0.0], [13.0, 18.0, 11.8]], atol=1e-3)
+    assert len(e["support"]["boxes"]) == 1
+
+
+@pytest.mark.parametrize("z_gap", [0.20, 0.40])
+def test_designed_support_clears_overhang_and_skips_deliberate_gaps_and_thin_walls(z_gap: float):
+    """A thin separate support wall 1 or 2 layers below an overhang counts as supported,
+    keeps its separate body through booleans, and suppresses deliberate thin-wall / gap findings."""
+    profile = Profile.from_dict({"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    shelf = _overhang_shelf_mesh()
+
+    # Without designed support, the shelf overhang is flagged.
+    api.load(to_binary_stl(shelf), name="shelf.stl")
+    before = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    assert any(f["rule"] == "support_marks" for f in before["findings"])
+    assert before["stats"]["needs_support"] is True
+
+    # Build a separate designed support comb under the shelf: thin 0.5 mm walls (would normally trigger
+    # fine_detail_rough / single_line_wall / first_layer_detail), 0.2 mm XY gap next to the stem (gap_fuses),
+    # and a 1- or 2-layer Z gap at the top (flat_gap_fuses).
+    top_z = 12.0 - z_gap
+    pieces = [
+        _box_tris(10.2, 0.5, 10.7, 19.5, 0.0, top_z),
+        _box_tris(19.5, 0.5, 20.0, 19.5, 0.0, top_z),
+        _box_tris(29.0, 0.5, 29.5, 19.5, 0.0, top_z),
+        _box_tris(10.2, 0.5, 29.5, 19.5, 0.0, 0.4),
+    ]
+    sup_edit = _edit("ds-test", "support_marks", "Test breakaway walls", "", pieces, op="add",
+                     role="designed_support", support_meta={"kind": "support_walls"})
+    # Overall bbox covers the whole comb under x=10.2..29.5 so the bridged strips between walls are supported.
+    sup_edit["support"]["boxes"] = [sup_edit["support"]["bbox"]]
+
+    refused: list[dict] = []
+    combined = apply_edits(shelf, [sup_edit], refused=refused)
+    assert not refused
+    info = inspect_mesh(combined)
+    assert info["closed"] and info["pieces"] == 2  # separate support body survived _drop_loose
+
+    # Re-load keeping multi-shell together and pass designed_supports metadata.
+    api.load(to_binary_stl(combined), name="shelf_ds.stl", keep_together=True, designed_supports=[sup_edit["support"]])
+    after = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    rules_after = {f["rule"] for f in after["findings"]}
+    assert "support_marks" not in rules_after
+    assert "flat_gap_fuses" not in rules_after
+    assert "gap_fuses" not in rules_after
+    assert "too_thin_to_print" not in rules_after
+    assert "fine_detail_rough" not in rules_after
+    assert "single_line_wall" not in rules_after
+    assert "first_layer_detail" not in rules_after
+    assert after["stats"]["needs_support"] is False
+    assert after["stats"]["designed_supports"] == 1
+
+    # Slicer settings recommend supports OFF (citing designed supports) and Arachne walls.
+    by_key = {s["key"]: s for s in after["settings"]}
+    assert by_key["enable_support"]["value"] == "0"
+    assert "designed support" in by_key["enable_support"]["reason"].lower()
+    assert by_key["wall_generator"]["value"] == "arachne"
+
+
+def test_designed_support_three_layers_below_does_not_support_overhang():
+    """A support stopping 3 layers (0.60 mm) short is too far to support the overhang above."""
+    shelf = _overhang_shelf_mesh()
+    sup = _box_tris(10.5, 0.5, 29.5, 19.5, 0.0, 11.4)  # 0.60 mm = 3 layers below z = 12
+    e = _edit("ds-far", "support_marks", "Too low", "", [sup], op="add", role="designed_support")
+    combined = apply_edits(shelf, [e])
+    api.load(to_binary_stl(combined), name="shelf_far.stl", keep_together=True, designed_supports=[e["support"]])
+    res = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    assert any(f["rule"] == "support_marks" for f in res["findings"])
+
+
+def test_unrelated_thin_wall_still_flagged_with_designed_support():
+    """Skipping thin-wall findings inside a designed support must not hide real thin walls elsewhere."""
+    shelf = _overhang_shelf_mesh()
+    # Add a real 0.45 mm thin wall sticking out on the OTHER side of the stem (x = -5..-4.55).
+    real_thin = _edit("real-thin", "design_change", "Thin tab", "",
+                      [_box_tris(-5.0, 5.0, 0.2, 5.45, 0.0, 10.0)], op="add")
+    real_thin["placed_by_user"] = True
+    part = apply_edits(shelf, [real_thin])
+
+    sup = _box_tris(10.5, 0.5, 29.5, 19.5, 0.0, 11.8)
+    ds = _edit("ds-1", "support_marks", "Support", "", [sup], op="add", role="designed_support")
+    combined = apply_edits(part, [ds])
+
+    api.load(to_binary_stl(combined), name="shelf_thin.stl", keep_together=True, designed_supports=[ds["support"]])
+    res = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    rules = {f["rule"] for f in res["findings"]}
+    assert "support_marks" not in rules
+    assert rules & {"fine_detail_rough", "single_line_wall", "too_thin_to_print"}
+
+
+def test_export_3mf_designed_supports_settings_and_blocker():
+    """3MF export sets Arachne + supports off when all overhangs are covered, and adds support-blocker
+    volumes over designed supports when another overhang still needs slicer supports."""
+    # Case 1: single overhang fully supported by designed support -> enable_support=0, wall_generator=arachne.
+    shelf = _overhang_shelf_mesh()
+    sup = _box_tris(10.5, 0.5, 29.5, 19.5, 0.0, 11.8)
+    ds = _edit("ds-1", "support_marks", "Support", "", [sup], op="add", role="designed_support")
+    combined = apply_edits(shelf, [ds])
+    api.load(to_binary_stl(combined), name="shelf_ds.stl", keep_together=True, designed_supports=[ds["support"]])
+
+    data = api.export([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        cfg = zf.read("Metadata/model_settings.config").decode()
+        assert 'key="enable_support" value="0"' in cfg
+        assert 'key="wall_generator" value="arachne"' in cfg
+        assert "support_blocker" not in cfg
+
+    # Case 2: T-shape with two overhangs, designed support only under the right wing -> slicer supports still on
+    # for the left wing, AND a support_blocker volume covers the right wing's designed support.
+    t_part = _two_overhang_t_mesh()
+    combined_t = apply_edits(t_part, [ds])
+    api.load(to_binary_stl(combined_t), name="t_ds.stl", keep_together=True, designed_supports=[ds["support"]])
+    check_t = api.check([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    assert check_t["stats"]["needs_support"] is True
+    data_t = api.export([0, 0, 1], {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"})
+    with zipfile.ZipFile(io.BytesIO(data_t)) as zf:
+        cfg_t = zf.read("Metadata/model_settings.config").decode()
+        assert 'key="enable_support" value="1"' in cfg_t
+        assert 'key="wall_generator" value="arachne"' in cfg_t
+        assert "support_blocker" in cfg_t
+
+
+def test_session_state_persists_designed_supports():
+    shelf = _overhang_shelf_mesh()
+    sup = _box_tris(10.5, 0.5, 29.5, 19.5, 0.0, 11.8)
+    ds = _edit("ds-1", "support_marks", "Support", "", [sup], op="add", role="designed_support")
+    api.load(to_binary_stl(shelf), name="shelf.stl", designed_supports=[ds["support"]])
+    saved = api.session_state()
+    assert len(saved["designed_supports"]) == 1
+    api.load(to_binary_stl(shelf), name="shelf.stl")
+    assert api.session_state()["designed_supports"] == []
+    api.restore_state(saved)
+    assert len(api.session_state()["designed_supports"]) == 1

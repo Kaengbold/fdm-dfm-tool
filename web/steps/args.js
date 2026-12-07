@@ -338,3 +338,8 @@ export function toolsProfile(state) {
   if (prof.nozzle) out.nozzle = String(prof.nozzle);
   return out;
 }
+
+/** Applied designed-support metadata carried on ``state.design`` entries (T-687), in part coordinates. */
+export function designedSupportsOf(design) {
+  return (design ?? []).flatMap((d) => (d?.supports?.length ? d.supports : d?.role === "designed_support" && d.support ? [d.support] : []));
+}

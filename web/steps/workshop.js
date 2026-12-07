@@ -17,7 +17,7 @@ import { openModal } from "../ui/overlay.js";
 import { registerStep } from "../shell.js";
 import { Cancelled } from "../engine.js";
 import { t } from "../i18n.js";
-import { TOOLS_UP, orderedMaterials, toolsPrinter, toolsProfile } from "./args.js";
+import { TOOLS_UP, designedSupportsOf, orderedMaterials, toolsPrinter, toolsProfile } from "./args.js";
 import { trianglesOf } from "./part.js";
 import * as F from "./fixes.js";
 import { HAND_TOOLS } from "./handtools.js";
@@ -102,10 +102,10 @@ async function runCheck(store, services) {
 }
 
 /** Put the changed triangles in the engine, the part holder and on the stage; the store's part as a patch. */
-async function loadSoup(soup, name, source, s, services) {
+async function loadSoup(soup, name, source, s, services, design = s.design) {
   const { stlBytes } = await import("../geometry.js");
   const bytes = stlBytes(soup);
-  const info = await services.engine.call("load", { name, keep_together: true }, bytes);
+  const info = await services.engine.call("load", { name, keep_together: true, designed_supports: designedSupportsOf(design) }, bytes);
   services.setPart?.({ ...source, name, bytes, kind: "stl" });
   services.stage.showPart(trianglesOf(info));
   return { ...s.part, name, kind: "stl", original: s.part.original ?? s.part.name, size: info.size_mm, faces: info.faces, volume: info.volume_mm3 };
@@ -153,8 +153,15 @@ async function apply(store, services) {
       const nextBatch = (src.stepEdits?.at(-1)?.batch ?? 0) + 1;
       const step = src.stepBytes ? { stepBytes: src.stepBytes, stepVolume: src.stepVolume, stepEdits: [...(src.stepEdits ?? []), ...made.map((e) => ({ ...e, batch: nextBatch }))] } : {};
       loaded = true;
-      patch.part = await loadSoup(out.soup, name, { ...src, ...step, faceIds: nextFaceIds }, s, services);
-      patch.design = [...s.design, ...items.filter((p) => editsOf(p).some((e) => made.includes(e))).map((p) => ({ id: p.id, title: p.title, findingId: p.findingId ?? null }))];
+      patch.design = [...s.design, ...items.filter((p) => editsOf(p).some((e) => made.includes(e))).map((p) => {
+        const madeEdits = editsOf(p).filter((e) => made.includes(e));
+        const supports = madeEdits.filter((e) => e.role === "designed_support" && e.support).map((e) => e.support);
+        return {
+          id: p.id, title: p.title, findingId: p.findingId ?? null,
+          ...(supports.length ? { role: "designed_support", supports } : {}),
+        };
+      })];
+      patch.part = await loadSoup(out.soup, name, { ...src, ...step, faceIds: nextFaceIds }, s, services, patch.design);
       undos.push(undo);
     }
     if (patch.part) ownPart = partKey(patch.part); // before the store re-renders the step (it checks ownPart)
@@ -171,7 +178,7 @@ async function apply(store, services) {
 
 async function restore(u, store, services) {
   const { stlBytes } = await import("../geometry.js");
-  const info = await services.engine.call("load", { name: u.part.name, keep_together: true }, stlBytes(u.soup));
+  const info = await services.engine.call("load", { name: u.part.name, keep_together: true, designed_supports: designedSupportsOf(u.design) }, stlBytes(u.soup));
   if (u.source) services.setPart?.(u.source);
   services.stage.showPart(trianglesOf(info));
   ownPart = partKey(u.part);
@@ -476,6 +483,7 @@ function downloads(store, services) {
     } }));
   }
   return h("section", { class: "shop-sec", dataset: { role: "shop-download" } }, h("h3", {}, t("workshop.download")), row,
+    designedSupportsOf(s.design).length ? h("p", { class: "ui-hint" }, t("workshop.designedSupportHint")) : null,
     src?.stepBytes ? null : h("p", { class: "ui-hint" }, t("workshop.noStep")),
     ...(src?.stepBytes && stepNotes?.count === s.design.length ? stepNotes.lines.map((line) => h("p", { class: "ui-hint" }, line)) : []));
 }

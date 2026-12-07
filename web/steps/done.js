@@ -12,7 +12,7 @@ import { registerStep } from "../shell.js";
 import { Cancelled } from "../engine.js";
 import { t } from "../i18n.js";
 import { thumbnail } from "../viewport/stage.js";
-import { holdToEngine, loadToEngine, markedFaces, optimizeArgs, printShells, SLICERS, SLICER_KEY, targetSlicer } from "./args.js";
+import { designedSupportsOf, holdToEngine, loadToEngine, markedFaces, optimizeArgs, printShells, SLICERS, SLICER_KEY, targetSlicer } from "./args.js";
 import { optionGcode, setupLine, simProfile } from "./simulate.js";
 import { openTool } from "./tools.js";
 import { exportZones } from "./tools/zones.js";
@@ -126,6 +126,7 @@ export async function export3mf(store, services, slicer = targetSlicer()) {
     zones: [...(s.option?.zones ?? []), ...exportZones(s)],
     copies: s.copies ?? 1, pauses: s.pauses ?? [],
     cooling: s.option?.cooling ?? null, // slower hot heights from Tuned settings
+    designed_supports: designedSupportsOf(s.design),
   });
   // The below-target warning travels with the export (§16.2): in the file name, too.
   const warn = s.option?.warning === "below_target" ? "_below_target" : "";
@@ -152,6 +153,8 @@ export function extrasInUse(s) {
   if (zones) out.push(t("done.what.zones", { count: zones }));
   if ((s.copies ?? 1) > 1) out.push(t("done.what.copies", { count: s.copies }));
   if (s.pauses?.length) out.push(t("done.what.pauses", { heights: s.pauses.map((z) => `${z} mm`).join(", ") }));
+  const ds = designedSupportsOf(s.design).length;
+  if (ds) out.push(t("done.what.designedSupports", { count: ds }));
   return out;
 }
 
@@ -334,6 +337,9 @@ registerStep("done", {
     if (o.warning === "below_target") body.append(h("p", { class: "analyse-stale" }, t("sim.belowTarget", { sf: formatSafety(o.safety), target: o.target })));
     if (s.pending?.length) body.append(h("p", { class: "analyse-stale" }, t("done.pendingLeft", { count: s.pending.length }), " ",
       h("button", { type: "button", class: "ui-link", onclick: () => go("problems") }, t("done.toProblems"))));
+    if (designedSupportsOf(s.design).length) {
+      body.append(h("p", { class: "ui-hint", dataset: { role: "done-designed-supports" } }, t("done.designedSupportNote")));
+    }
 
     const rowsHost = h("div", { class: "done-rows" }, h("span", { class: "ui-hint" }, t("done.loadingChanges")));
     body.append(rowsHost);
