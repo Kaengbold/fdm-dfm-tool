@@ -609,3 +609,73 @@
   display: grid;
   gap: var(--s-1);
 }
+
+/* T-698: action buttons, history & learned preset saving */
+.fix-fix-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.fix-history-card {
+  display: grid;
+  gap: var(--s-2);
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-lg);
+  border: 1px solid var(--good);
+  background: var(--good-soft);
+  font-size: var(--fs-sm);
+}
+
+.fix-history-card b {
+  color: var(--good);
+}
+
+.fix-history-card ul {
+  margin: 0;
+  padding-left: var(--s-5);
+  display: grid;
+  gap: var(--s-1);
+}
+
+.fix-remember-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.fix-text-input,
+.fix-num-input,
+.fix-native-select {
+  min-height: var(--hit);
+  padding: var(--s-1) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--surface-sunken);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-family: var(--font);
+}
+
+.fix-text-input {
+  flex: 1;
+  min-width: 220px;
+}
+
+.fix-num-input {
+  width: 96px;
+  font-family: var(--font-mono);
+}
+
+.fix-preset-box {
+  display: grid;
+  gap: var(--s-2);
+  padding-top: var(--s-3);
+  border-top: 1px solid var(--line);
+}
+
+.fix-preset-box b {
+  font-size: var(--fs-sm);
+}

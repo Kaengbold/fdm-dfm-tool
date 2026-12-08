@@ -13,6 +13,9 @@ import { openModal, showToast } from "../ui/overlay.js";
 import { registerScreen } from "../shell.js";
 import { t } from "../i18n.js";
 import { trianglesOf } from "./part.js";
+import { addFailureNote, historyForSetup, loadFailureLog, saveLearnedMaterialValue } from "../mypresets.js";
+
+const LEARNED_FIELDS = ["nozzle_temp_c", "bed_temp_c", "fit_snug", "support_gap_mm", "warp_length"];
 
 const fixState = {
   screen: "pick", // pick | questions | results
@@ -31,6 +34,11 @@ const fixState = {
   spotHeight: null, // desired slider height while inspect_spot runs
   spotBusy: false,
   diagnosis: null,
+  appliedFixes: new Set(),
+  history: [],
+  noteText: "",
+  learnedField: "nozzle_temp_c",
+  learnedValue: "",
   busy: null,
   error: null,
 };
@@ -72,6 +80,10 @@ export function openFix({ store, openRoute, services, from = "start", partContex
   fixState.spot = null;
   fixState.spotHeight = null;
   fixState.spotBusy = false;
+  fixState.appliedFixes = new Set();
+  fixState.history = loadFailureLog();
+  fixState.noteText = "";
+  fixState.learnedValue = "";
   fixState.error = null;
   fixState.printer = partContext?.profile?.printer || defs.printer;
   fixState.material = partContext?.profile?.material || defs.material;
@@ -238,6 +250,11 @@ async function runDiagnosis(services) {
       args.up = fixState.partContext.up || [0, 0, 1];
     }
     fixState.diagnosis = await services.engine.call("diagnose", args);
+    fixState.appliedFixes = new Set();
+    fixState.noteText = "";
+    const defLearned = defaultLearnedFor(fixState.symptom);
+    fixState.learnedField = defLearned.field;
+    fixState.learnedValue = defLearned.value;
     fixState.screen = "results";
   } catch (err) {
     fixState.error = err?.message || String(err);
@@ -584,6 +601,7 @@ function renderPick(services) {
       h("h1", {}, t("fix.pickTitle")),
       h("p", {}, t("fix.pickHint"))),
     setupBar(services),
+    historyBanner(),
     groupBar,
     grid,
   ];
@@ -702,18 +720,152 @@ function renderQuestions(services) {
   ];
 }
 
-function causeCard(cause) {
+function defaultLearnedFor(symptom) {
+  const mat = fixState.presets?.materials?.[fixState.material] || {};
+  if (symptom === "holes_wrong_size" || symptom === "elephant_foot") {
+    return { field: "fit_snug", value: String(mat.fit_gap_mm?.snug ?? 0.25) };
+  }
+  if (symptom === "support_scarring") {
+    return { field: "support_gap_mm", value: String(mat.support_gap_mm ?? 0.2) };
+  }
+  if (symptom === "warped_corner" || symptom === "came_loose") {
+    return { field: "bed_temp_c", value: String(mat.bed_temp_c ?? 60) };
+  }
+  return { field: "nozzle_temp_c", value: String(mat.nozzle_temp_c ?? 215) };
+}
+
+function historyBanner() {
+  const entries = historyForSetup(fixState.history, fixState.printer, fixState.material).slice(0, 4);
+  if (!entries.length) return null;
+  return h("section", { class: "fix-history-card", dataset: { role: "fix-history" } },
+    h("b", {}, t("fix.historyTitle")),
+    h("ul", {}, entries.map((e) => h("li", {},
+      h("b", {}, e.symptomLabel || e.symptom || ""),
+      " — ",
+      e.note,
+      e.date ? ` (${e.date})` : ""))));
+}
+
+function applySlicerSettings(fixKey, settings, { store, go, services }) {
+  const s = store.get();
+  const baseOpt = s.option || {
+    up: fixState.partContext?.up ?? [0, 0, 1],
+    orientation: "Custom",
+    material: fixState.material,
+    nozzle: fixState.nozzle,
+    layer_height: 0.2,
+    walls: 3,
+    top: 4,
+    bottom: 3,
+    infill: 0.15,
+    settings: {},
+  };
+  const nextSettings = { ...(baseOpt.settings || {}) };
+  const nextOff = new Set(s.exportOff ?? []);
+  for (const [k, v] of Object.entries(settings)) {
+    nextSettings[k] = String(v);
+    nextOff.delete(k);
+  }
+  store.set({ option: { ...baseOpt, settings: nextSettings }, exportOff: [...nextOff] }, { undoable: false });
+  fixState.appliedFixes.add(fixKey);
+  const action = s.part
+    ? { label: t("fix.openDone"), onClick: () => { cleanupFixStage(services); go("done"); } }
+    : undefined;
+  showToast({ message: t("fix.appliedToast"), action });
+  services.rerender();
+}
+
+function openDesignFix({ store, go, services }) {
+  cleanupFixStage(services);
+  const s = store.get();
+  if (s.mode === "tools" || !s.option) go("workshop");
+  else go("problems");
+}
+
+async function saveLearnedPreset({ store, services }) {
+  const presets = fixState.presets || store.get().catalog || {};
+  const builtins = {};
+  for (const [k, v] of Object.entries(presets.materials || {})) {
+    if (!k.startsWith("my_")) builtins[k] = v;
+  }
+  try {
+    const { id, mine, spec } = saveLearnedMaterialValue({
+      materialId: fixState.material,
+      field: fixState.learnedField,
+      value: fixState.learnedValue,
+      builtins,
+    });
+    const updated = await services.engine.call("custom_presets", mine);
+    fixState.presets = updated;
+    const cat = store.get().catalog;
+    if (cat) store.set({ catalog: { ...cat, printers: updated.printers, materials: updated.materials } }, { undoable: false });
+    const label = t(`fix.preset.${fixState.learnedField}`);
+    const note = `${label}: ${fixState.learnedValue}`;
+    fixState.history = addFailureNote({
+      printer: fixState.printer,
+      material: fixState.material,
+      symptom: fixState.symptom,
+      symptomLabel: fixState.diagnosis?.label || fixState.symptom,
+      causeId: fixState.diagnosis?.ranked_causes?.[0]?.id || "",
+      causeTitle: fixState.diagnosis?.ranked_causes?.[0]?.title || "",
+      note,
+      learned: { field: fixState.learnedField, value: Number(fixState.learnedValue), presetId: id },
+    });
+    showToast({ message: t("fix.presetSaved", { label, value: fixState.learnedValue, name: spec.name || id }) });
+    services.rerender();
+  } catch (err) {
+    fixState.error = err?.message || String(err);
+    services.rerender();
+  }
+}
+
+function causeCard(cause, { store, go, services }) {
   const domainKey = (d) => `ui.tag.${d === "geometry" ? "design" : d}`;
-  const fixes = h("ul", { class: "fix-fixes" }, (cause.fixes || []).map((fx) => {
+  const hasPartInStore = Boolean(store.get().part);
+  const fixes = h("ul", { class: "fix-fixes" }, (cause.fixes || []).map((fx, idx) => {
     const entries = Object.entries(fx.settings || {});
+    const fixKey = `${cause.id}:${idx}`;
+    const applied = fixState.appliedFixes.has(fixKey);
+    const applyBtn = entries.length > 0 && Button({
+      label: t(applied ? "fix.appliedSetting" : "fix.applySetting"),
+      variant: applied ? "ghost" : "primary",
+      size: "small",
+      onClick: () => applySlicerSettings(fixKey, fx.settings, { store, go, services }),
+    });
+    if (applyBtn) {
+      applyBtn.dataset.role = "fix-apply-setting";
+      applyBtn.dataset.cause = cause.id;
+    }
+    const designBtn = fx.domain === "geometry" && fx.edit_rule && hasPartInStore && Button({
+      label: t("fix.showDesignFix"),
+      variant: "secondary",
+      size: "small",
+      onClick: () => openDesignFix({ store, go, services }),
+    });
+    if (designBtn) designBtn.dataset.role = "fix-show-design";
+
     return h("li", { class: "fix-fix-item" },
       h("div", { class: "fix-fix-row" },
         h("span", { class: "fix-domain-tag" }, t(domainKey(fx.domain))),
         h("span", { class: "fix-fix-text" }, fx.text)),
       entries.length > 0 && h("div", { class: "fix-setting-chips" },
         h("span", {}, t("fix.slicerSettings")),
-        ...entries.map(([k, v]) => h("code", { class: "fix-setting-chip" }, `${k}: ${v}`))));
+        ...entries.map(([k, v]) => h("code", { class: "fix-setting-chip" }, `${k}: ${v}`))),
+      (applyBtn || designBtn) && h("div", { class: "fix-fix-actions" }, applyBtn, designBtn));
   }));
+
+  const calKind = cause.calibration?.[0];
+  const calBtn = calKind && Button({
+    label: t("fix.downloadTestShort", { name: calLabel(calKind) }),
+    variant: "ghost",
+    size: "small",
+    disabled: Boolean(fixState.busy),
+    onClick: () => downloadCalibration(calKind, services),
+  });
+  if (calBtn) {
+    calBtn.dataset.role = "fix-download-test";
+    calBtn.dataset.cal = calKind;
+  }
 
   return h("article", {
     class: "fix-cause",
@@ -724,10 +876,78 @@ function causeCard(cause) {
     h("span", { class: `fix-conf fix-conf--${cause.confidence}` }, cause.confidence_label)),
   h("p", { class: "fix-cause__why" }, cause.why),
   cause.reasons?.length > 0 && h("ul", { class: "fix-reasons" }, cause.reasons.map((r) => h("li", {}, r))),
-  fixes);
+  fixes,
+  calBtn && h("div", { class: "fix-fix-actions" }, calBtn));
 }
 
-function renderResults(services) {
+function renderRememberCard({ store, services }) {
+  const noteInput = h("input", {
+    type: "text",
+    class: "fix-text-input",
+    value: fixState.noteText,
+    placeholder: t("fix.rememberPlaceholder"),
+    dataset: { role: "fix-history-input", focusKey: "fix-history-input" },
+    oninput: (e) => { fixState.noteText = e.target.value; },
+  });
+  const saveNoteBtn = Button({
+    label: t("fix.saveHistory"),
+    variant: "secondary",
+    size: "small",
+    onClick: () => {
+      const note = fixState.noteText.trim() || fixState.diagnosis?.ranked_causes?.[0]?.title || "";
+      if (!note) return;
+      fixState.history = addFailureNote({
+        printer: fixState.printer,
+        material: fixState.material,
+        symptom: fixState.symptom,
+        symptomLabel: fixState.diagnosis?.label || fixState.symptom,
+        causeId: fixState.diagnosis?.ranked_causes?.[0]?.id || "",
+        causeTitle: fixState.diagnosis?.ranked_causes?.[0]?.title || "",
+        note,
+      });
+      fixState.noteText = "";
+      showToast({ message: t("fix.savedHistory") });
+      services.rerender();
+    },
+  });
+  saveNoteBtn.dataset.role = "fix-save-history";
+
+  const fieldSelect = h("select", {
+    class: "fix-native-select",
+    "aria-label": t("fix.presetField"),
+    dataset: { role: "fix-preset-field" },
+    onchange: (e) => { fixState.learnedField = e.target.value; services.rerender(); },
+  }, LEARNED_FIELDS.map((f) => h("option", { value: f, selected: f === fixState.learnedField }, t(`fix.preset.${f}`))));
+
+  const valInput = h("input", {
+    type: "number",
+    step: "any",
+    class: "fix-num-input",
+    "aria-label": t("fix.presetValue"),
+    value: fixState.learnedValue,
+    dataset: { role: "fix-preset-value", focusKey: "fix-preset-value" },
+    oninput: (e) => { fixState.learnedValue = e.target.value; },
+  });
+
+  const savePresetBtn = Button({
+    label: t("fix.presetSave"),
+    variant: "secondary",
+    size: "small",
+    onClick: () => saveLearnedPreset({ store, services }),
+  });
+  savePresetBtn.dataset.role = "fix-save-preset-btn";
+
+  return h("section", { class: "fix-section-card", dataset: { role: "fix-remember-card" } },
+    h("h2", {}, t("fix.rememberTitle")),
+    h("p", {}, t("fix.rememberHint")),
+    historyBanner(),
+    h("div", { class: "fix-remember-row" }, noteInput, saveNoteBtn),
+    h("div", { class: "fix-preset-box", dataset: { role: "fix-save-preset" } },
+      h("b", {}, t("fix.presetTitle")),
+      h("div", { class: "fix-remember-row" }, fieldSelect, valInput, savePresetBtn)));
+}
+
+function renderResults({ store, go, services }) {
   const d = fixState.diagnosis;
   if (!d) {
     fixState.screen = "pick";
@@ -763,23 +983,26 @@ function renderResults(services) {
   const topCauses = allCauses.slice(0, 3);
   const extraCauses = allCauses.slice(3);
   const causesEl = h("section", { class: "fix-causes", dataset: { role: "fix-causes" } },
-    ...topCauses.map((c) => causeCard(c)),
+    ...topCauses.map((c) => causeCard(c, { store, go, services })),
     extraCauses.length > 0 && Disclosure({
       label: t("fix.otherCauses", { count: extraCauses.length }),
-      content: h("div", { class: "fix-causes" }, extraCauses.map((c) => causeCard(c))),
+      content: h("div", { class: "fix-causes" }, extraCauses.map((c) => causeCard(c, { store, go, services }))),
     }));
 
   const calCard = d.calibration?.length > 0 && h("section", { class: "fix-section-card", dataset: { role: "fix-calibration" } },
     h("h2", {}, t("fix.testPrintsTitle")),
     h("p", {}, t("fix.testPrintsHint")),
-    h("div", { class: "fix-cal-row" }, d.calibration.map((kind) =>
-      Button({
+    h("div", { class: "fix-cal-row" }, d.calibration.map((kind) => {
+      const btn = Button({
         label: t("fix.downloadTest", { name: calLabel(kind) }),
         variant: "secondary",
         size: "small",
         disabled: Boolean(fixState.busy),
         onClick: () => downloadCalibration(kind, services),
-      }))));
+      });
+      btn.dataset.cal = kind;
+      return btn;
+    })));
 
   const copyBtn = Button({
     label: t("fix.copyBrief"),
@@ -807,6 +1030,7 @@ function renderResults(services) {
     spotEvidence,
     causesEl,
     calCard,
+    renderRememberCard({ store, services }),
     aiCard,
   ];
 }
@@ -816,7 +1040,7 @@ registerScreen("fix", ({ root, store, go, openRoute, services }) => {
     ensureLoaded(store, services);
   }
   const content = fixState.screen === "results"
-    ? renderResults(services)
+    ? renderResults({ store, go, services })
     : fixState.screen === "questions"
       ? renderQuestions(services)
       : renderPick(services);

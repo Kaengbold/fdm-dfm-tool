@@ -490,7 +490,7 @@ symptoms:
             settings: {reduce_crossing_wall: "1"}
           - domain: geometry
             text: Reduce separate islands per layer, or print multiple small parts one by one ("by object").
-        calibration: [temp]
+        calibration: [retraction, temp]
     fixes:
     - domain: process
       text: Dry the filament first - wet PETG, TPU and nylon string whatever the retraction is.
@@ -500,7 +500,7 @@ symptoms:
     - domain: geometry
       text: Fewer separate islands per layer (join posts with a rib), or turn the part so there are fewer.
     rules: [dry_filament]
-    calibration: [temp]
+    calibration: [retraction, temp]
     sources:
     - Prusa Knowledge Base — Stringing and oozing — https://help.prusa3d.com/article/stringing-and-oozing_1804
     - Bambu Lab Wiki — Filament drying recommendations — https://wiki.bambulab.com/en/filament-acc/filament/dry-filament
