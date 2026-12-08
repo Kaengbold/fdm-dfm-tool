@@ -163,6 +163,11 @@ for (const file of files) {
       throw new Error(`${name}: unexpected audit_gcode flags: ${flagIds.join(",")}`);
     }
     console.log(`ok ${name}: audit_gcode ${audited.slicer}, flags=${flagIds.join(",")}`);
+    const spot = call("inspect_spot", { up, z_mm: 0.4, profile: { printer: "bambu_p1s", material: "pla" } });
+    if (!spot.layer_index || !spot.signals.some((s) => s.id === "on_bed")) {
+      throw new Error(`${name}: unexpected inspect_spot result: ${JSON.stringify(spot.signals)}`);
+    }
+    console.log(`ok ${name}: inspect_spot layer ${spot.layer_index}/${spot.layer_total} signals=${spot.signals.map((s) => s.id).join(",")}`);
   }
   // Placed split (T-675): axis-aligned and turned 45° cuts with pins and dovetail on Pyodide's older GEOS.
   if (name === "dumbbell.stl") {

@@ -294,6 +294,40 @@ def audit_gcode(data: bytes | str, profile: dict | None = None, z_mm: float | No
     return run_audit(data, Profile.from_dict(profile), z_mm=z_mm)
 
 
+def inspect_spot(
+    up=None,
+    point: list[float] | None = None,
+    z_mm: float | None = None,
+    profile: dict | None = None,
+    findings: list[dict] | None = None,
+) -> dict:
+    """Inspect a clicked 3D spot (``point``, part coords) or height (``z_mm``, print coords) on the loaded part (T-696)."""
+    from ..diagnose import inspect_spot as run_spot
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    up_vec = [0.0, 0.0, 1.0] if up is None else list(map(float, up))
+    if findings is None:
+        findings = check(up_vec, profile)["findings"]
+    warp = _warp._matching_warp(s, up_vec, p) if s.warp else None
+    tp = None
+    heat = None
+    if s.gcode is not None and np.dot(s.gcode["up"], np.asarray(up_vec, float) / np.linalg.norm(up_vec)) >= 0.999:
+        tp = s.gcode.get("toolpath")
+        heat = s.gcode.get("heat")
+    return run_spot(
+        s.mesh,
+        up_vec,
+        p,
+        point=point,
+        z_mm=z_mm,
+        findings=findings,
+        warp=warp,
+        heat=heat,
+        gcode_tp=tp,
+    )
+
+
 CLEARANCE_MAP_MM = 1.0  # the heat map's range: touching (red) to this far apart (cool)
 
 
