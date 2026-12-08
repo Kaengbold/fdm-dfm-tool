@@ -4339,3 +4339,151 @@ def support_pillar_edit(mesh: Mesh, point, up, diameter: float | None = None, z_
         warnings=warnings,
     )
     return edit
+
+
+# ---------------------------------------------------------------- T-692 pull-out plug for sideways holes
+
+
+HOLE_PLUG_THICK_RANGE = (0.8, 2.0)
+HOLE_PLUG_XY_RANGE = (0.3, 1.0)
+HOLE_PLUG_TAB_RANGE = (0.0, 10.0)
+
+
+def hole_plug_edit(mesh: Mesh, features: list[dict], point, up, z_gap: float | None = None,
+                   xy_gap: float | None = None, thickness: float | None = None,
+                   pull_tab: float | None = None, profile=None,
+                   edit_id: str = "hand-hole-plug") -> dict:
+    """Pull-out support plug for big sideways holes (T-692, research/designed_supports.md §5 Rank 5):
+    adds a slim vertical blade inside the clicked horizontal round hole (Ø6 mm+, ideal for ≥ 8 mm holes
+    that must stay truly round instead of using a teardrop) with a snapped 1–2 layer Z gap under the crown
+    and over the bore floor, XY clearance from the side walls, and a 45° self-supporting pull tab sticking
+    out an open mouth so it pulls straight out with pliers. Tagged ``role: "designed_support"``; single
+    exact STEP prism."""
+    from .features import _edit, _intent, _prism, _prism_shape
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up)
+    f = picked_hole(features, point, "a pull-out hole plug")
+    a_part = np.asarray(f["axis"], float)
+    a_part /= max(float(np.linalg.norm(a_part)), 1e-9)
+    a = fr.r @ a_part
+    a /= max(float(np.linalg.norm(a)), 1e-9)
+    if abs(a[2]) > 0.5:
+        raise ValueError("This hole stands upright — it prints round without a support plug")
+
+    DS = _ds_thresholds()["hole_plug"]
+    lh = float(profile.layer_height) if profile else 0.2
+    nozzle = float(profile.nozzle) if profile else 0.4
+    R = float(f["radius"])
+    d = 2.0 * R
+    if d < float(DS["min_diameter_mm"]) - 0.05:
+        raise ValueError(f"This Ø{d:.1f} mm hole is smaller than {DS['min_diameter_mm']:g} mm — use Teardrop / flat roof instead")
+
+    gap_z, gap_layers = _ds_z_gap(profile, z_gap)
+    gap_xy = _ds_xy_gap(profile, "xy_gap_wall_mm", xy_gap, *HOLE_PLUG_XY_RANGE)
+    thick = round(float(np.clip(thickness if thickness is not None else DS["blade_thickness_mm"] * (nozzle / 0.4),
+                                *HOLE_PLUG_THICK_RANGE)), 2)
+    tab = round(float(np.clip(pull_tab if pull_tab is not None else DS["pull_tab_mm"], *HOLE_PLUG_TAB_RANGE)), 2)
+
+    c = fr.to_print(f["center"])
+    p = fr.to_print(point)
+    L = max(float(f["length"]), 1.0)
+    half_L = L / 2.0
+
+    # Check which ends along ±a are open mouths vs blind walls.
+    pos_hits = [dist for dist, _ in ray_hits(fr.mesh, c, a) if dist > 0.2]
+    neg_hits = [dist for dist, _ in ray_hits(fr.mesh, c, -a) if dist > 0.2]
+    pos_open = not pos_hits or pos_hits[0] > half_L + 1.0
+    neg_open = not neg_hits or neg_hits[0] > half_L + 1.0
+    if not pos_open and not neg_open:
+        raise ValueError("Both ends of this hole are closed — a support plug inside couldn't be pulled out")
+    if (not pos_open or not neg_open) and L > float(DS["max_blind_ratio"]) * d:
+        raise ValueError(f"This blind hole is {L:.0f} mm deep (over {DS['max_blind_ratio']:g}× its diameter) — a plug inside couldn't be reached to pull out")
+
+    # Pick which open mouth gets the pull tab (prefer the clicked side; flip if blocked nearby).
+    click_s = float((p - c) @ a)
+    if pos_open and neg_open:
+        tab_dir = 1.0 if click_s >= 0.0 else -1.0
+        tab_hits = pos_hits if tab_dir > 0 else neg_hits
+        other_hits = neg_hits if tab_dir > 0 else pos_hits
+        if tab_hits and tab_hits[0] < half_L + tab + 0.5 and (not other_hits or other_hits[0] > half_L + tab + 0.5):
+            tab_dir = -tab_dir
+    else:
+        tab_dir = 1.0 if pos_open else -1.0
+
+    # Orient axis ``ax`` so the pull tab sticks out on the +ax end.
+    ax = a * tab_dir
+    ax_hits = [dist for dist, _ in ray_hits(fr.mesh, c, ax) if dist > 0.2]
+    far_open = neg_open if tab_dir > 0 else pos_open
+    if ax_hits and ax_hits[0] < half_L + tab + 0.5:
+        tab = round(max(0.0, ax_hits[0] - half_L - 0.5), 2)
+
+    s_back = -half_L if far_open else -(half_L - gap_xy)
+    s_mouth = half_L
+    if s_mouth - s_back < 1.0:
+        raise ValueError("This hole is too shallow for a support plug")
+
+    # Build vertical blade in the (ax, u_up) plane, extruded across side axis ``s_side`` by ``thick``.
+    u_up = np.array([0.0, 0.0, 1.0], float) - float(ax[2]) * ax
+    u_up /= max(float(np.linalg.norm(u_up)), 1e-9)
+    s_side = np.cross(ax, u_up)
+    s_side /= max(float(np.linalg.norm(s_side)), 1e-9)
+
+    # Keep blade width safely clear of the curved bore walls at z_top and z_bot.
+    z_top_rel = R - gap_z
+    z_bot_rel = -(R - gap_z)
+    if z_top_rel - z_bot_rel < max(1.0, 3.0 * lh):
+        raise ValueError("Not enough vertical room inside this hole for a support plug")
+    max_half_w = np.sqrt(max(0.04, (R - min(gap_z * 0.6, 0.12)) ** 2 - z_top_rel ** 2))
+    eff_thick = round(min(thick, max(0.6, 2.0 * min(R - gap_xy, max_half_w))), 2)
+
+    # Single polygon in (s_along_ax, z_rel): flat rectangle inside the bore + 45° self-supporting pull tab outside.
+    if tab >= 0.5:
+        z_tab_bot = min(z_bot_rel + tab, z_top_rel - max(1.2, 2.0 * lh))
+        poly_2d = [
+            (s_back, z_bot_rel),
+            (s_mouth, z_bot_rel),
+            (s_mouth + tab, z_tab_bot),
+            (s_mouth + tab, z_top_rel),
+            (s_back, z_top_rel),
+        ]
+    else:
+        poly_2d = [
+            (s_back, z_bot_rel),
+            (s_mouth, z_bot_rel),
+            (s_mouth, z_top_rel),
+            (s_back, z_top_rel),
+        ]
+
+    mid_pts = [fr.to_part(c + ax * sa + u_up * zr) for sa, zr in poly_2d]
+    half_side = fr.dir_to_part(s_side * (eff_thick / 2.0))
+    pieces = [_prism(mid_pts, half_side)]
+    shapes = [_prism_shape([q - half_side for q in mid_pts], 2.0 * half_side, add=True)]
+
+    warnings: list[str] = []
+    if d < float(DS["suggest_diameter_mm"]):
+        warnings.append(f"For a Ø{d:.1f} mm hole, Teardrop / flat roof usually prints cleanly with no plug to remove")
+    if _is_tpu(profile):
+        warnings.append("Flexible filament grips tightly inside a bore — use pliers carefully or prefer a teardrop roof")
+    warnings.append(f"Top gap is baked to {gap_z:.2f} mm ({gap_layers} layer{'s' if gap_layers != 1 else ''} at {lh:g} mm layers) — slice with supports off")
+
+    title = f"Pull-out plug for the sideways Ø{d:.1f} mm hole"
+    desc = (f"Adds a slim {eff_thick:g} mm vertical blade inside the Ø{d:.1f} mm hole, stopping {gap_z:.2f} mm "
+            f"({gap_layers} layer{'s' if gap_layers != 1 else ''}) below the top arch so it stays round"
+            + (f", with a {tab:g} mm self-supporting tab sticking out to pull it free with pliers." if tab >= 0.5 else ".")
+            + " Slice with supports turned off.")
+    edit = _edit(
+        edit_id, "hand_hole_plug", title, desc, pieces, op="add", param=None,
+        intent=_intent("rib", {
+            "diameter_mm": round(d, 2), "thickness_mm": eff_thick, "z_gap_mm": gap_z,
+            "gap_layers": gap_layers, "xy_gap_mm": gap_xy, "pull_tab_mm": tab,
+            "length_mm": round(s_mouth - s_back, 2),
+        }, shapes, regions=[f["region"]]),
+        role="designed_support",
+        support_meta={"kind": "hole_plug", "z_gap_mm": gap_z, "hole_diameter_mm": round(d, 2)},
+    )
+    edit.update(
+        diameter_mm=round(d, 2), thickness_mm=eff_thick, z_gap_mm=gap_z, gap_layers=gap_layers,
+        xy_gap_mm=gap_xy, pull_tab_mm=tab, warnings=warnings,
+    )
+    return edit

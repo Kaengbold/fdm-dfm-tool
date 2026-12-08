@@ -605,6 +605,32 @@ def hand_support_pillar(point, up, diameter: float | None = None, z_gap: float |
     return _hand(edit)
 
 
+def hand_hole_plug(point, up, z_gap: float | None = None, xy_gap: float | None = None,
+                   thickness: float | None = None, pull_tab: float | None = None,
+                   profile: dict | None = None) -> dict:
+    """The Tools mode's Pull-out hole plug (T-692): places a slim vertical breakaway blade inside the
+    sideways cylindrical hole clicked at ``point`` (Ø6 mm+, ideal for ≥ 8 mm holes that must stay round)
+    with a snapped 1–2 layer top/bottom Z gap and a self-supporting pull tab for pliers. Tagged
+    ``role: "designed_support"``; single exact STEP prism."""
+    from ..handshapes import hole_plug_edit
+    from ..regions import find_regions
+
+    s = _S._require()
+    if s.regions is None:
+        s.regions = find_regions(s.mesh)
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    zg = None if z_gap in (None, "") else float(z_gap)
+    xg = None if xy_gap in (None, "") else float(xy_gap)
+    th = None if thickness in (None, "") else float(thickness)
+    ptab = None if pull_tab in (None, "") else float(pull_tab)
+    edit = hole_plug_edit(
+        s.mesh, _load._features(), point, up, zg, xg, th, ptab, p,
+        edit_id=_hand_id("hole-plug", [round(v, 2) for v in point], zg, xg, th, ptab),
+    )
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

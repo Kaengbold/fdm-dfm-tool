@@ -174,6 +174,7 @@ export const TOOL_ICONS = {
   supportwalls: ["M4 5h16v4H4z", "M6 19v-8", "M10 19v-8", "M14 19v-8", "M18 19v-8", "M5 19h14"],
   bedanchor: ["M4 18h16", "M7 18V8h6v10", "M13 17h3", "M16 18a3 3 0 1 1 5 0"],
   pillar: ["M4 5h16v3H4z", "M11 10h2v2h-2z", "M10 12h4v5h-4z", "M7 17h10v2H7z"],
+  holeplug: ["M4 6h12v12H4z", "M10 12m-4 0a4 4 0 1 0 8 0a4 4 0 1 0-8 0", "M10 9v6", "M16 10h4v4h-4"],
   vent: ["M4 6l16 0", "M5 10l4-2 4 2v4l-4 2-4-2z", "M13 10l4-2 2 1v6l-2 1-4-2z"],
   tolerances: ["M8 5v14", "M16 5v14", "M8 12h8", "M10 9l-2 3 2 3", "M14 9l2 3-2 3"],
   hole: ["M4 5h16v14H4z", "M9 5v9h6V5", "M9 14l3 2 3-2"],
@@ -300,6 +301,13 @@ function drawToolScene(id) {
         s("rect", { x: 122, y: 33, width: 8, height: 6, class: "pa-fix-add" }),
         s("rect", { x: 118, y: 39, width: 16, height: 21, class: "pa-fix-add" }),
         s("rect", { x: 108, y: 60, width: 36, height: 4, class: "pa-fix-add" }));
+    case "holeplug":
+      return svg(base,
+        s("rect", { x: 40, y: 12, width: 116, height: 52, rx: 4, class: "pa-part" }),
+        s("circle", { cx: 98, cy: 38, r: 19, class: "pa-void" }),
+        s("rect", { x: 94, y: 23, width: 8, height: 30, rx: 1, class: "pa-fix-add" }),
+        s("path", { d: "M156 26 L180 26 L180 42 L156 48 Z", class: "pa-fix-add" }),
+        s("path", { d: "M186 36 L202 36 M197 31 L202 36 L197 41", class: "tp-accent-arrow pa-pulse" }));
     case "vent":
       return svg(base,
         s("rect", { x: 34, y: 12, width: 152, height: 52, rx: 4, class: "pa-part" }),
@@ -607,6 +615,14 @@ export function ghostLabels(toolId, edit, translate = t) {
       }
       if (edit.tip_mm != null && edit.z_gap_mm != null) {
         push(translate("hand.label.pillarTipGap", { tip: fmt1(edit.tip_mm), gap: fmt2(edit.z_gap_mm) }), "info");
+      }
+      break;
+    case "holeplug":
+      if (edit.diameter_mm != null) {
+        push(translate("hand.label.diam", { d: fmt1(edit.diameter_mm) }), "main");
+      }
+      if (edit.z_gap_mm != null && edit.pull_tab_mm != null) {
+        push(translate("hand.label.plugGapTab", { gap: fmt2(edit.z_gap_mm), tab: fmt1(edit.pull_tab_mm) }), "info");
       }
       break;
     default:
