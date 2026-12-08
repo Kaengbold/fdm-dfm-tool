@@ -300,6 +300,7 @@ finding.uneven_wall_thickness.one_liner_size: "{thin} mm wall next to {thick} mm
 strength.heat.weakened: "This print's cooling weakens the layers. Strength margin is {safety}, compared with {usual} with usual bonding."
 strength.heat.stronger: "The layers of this print fuse better than usual. Strength margin is {safety}, compared with {usual} with usual bonding."
 strength.heat.similar: "This print's cooling makes little difference to strength. Strength margin is {safety}, compared with {usual} with usual bonding."
+strength.heat.not_tuned: "The heat model isn't tuned for this material yet, so the strength uses the usual layer bonding; a cold joint named here is only a rough estimate. Print the sag test and the snap test in My materials to include how this print cools."
 strength.heat.cold_joint: "At layer {layer} ({height} mm), the joint stayed warm enough to fuse for about {warm_s} s and holds about {share}% of its usual strength. Fan speed and the time between layers affect how long the joint stays warm."
 strength.grid.weak_spot: "The weakest spot is only a few grid cells thick."
 strength.grid.fillet: "A rounded inside corner is only a few grid cells across."
