@@ -60,6 +60,7 @@ node tools/check_step_faces.mjs                # STEP face ids: importer vs Open
 node tools/check_hollow.mjs                    # STEP hollowing (OpenCascade thick solid / offset): analytic volume and even walls (same install)
 python tools/slicer_check.py                   # do installed OrcaSlicer / Bambu Studio / PrusaSlicer apply our 3MF settings?
 python tools/quick_vs_gcode.py                 # compare quick strength level vs detailed OrcaSlicer G-code on samples/corpus
+node tools/time_detailed_pyodide.mjs           # detailed strength: time the whole check in Pyodide at several cube counts (the detailed_voxels cap)
 python tools/orca_profiles.py                  # regenerate the OrcaSlicer profiles local slicing ships with (pinned OrcaSlicer version)
 python tools/orca_printers.py                  # regenerate the list of other printers OrcaSlicer knows ("My printer isn't listed")
 python tools/make_samples.py                   # regenerate web/samples (needs trimesh, manifold3d)

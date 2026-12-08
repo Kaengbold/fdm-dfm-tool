@@ -202,7 +202,16 @@ def test_scarf_seam_ramps_make_no_layers_of_their_own():
     assert np.allclose(tp.layer_z[tp.layer[ramp]], np.ceil(np.round(tp.p1[ramp, 2] / LH, 3)) * LH)
 
 
-def test_quick_vs_recorded_orcaslicer_gcode_stays_within_band():
+@pytest.fixture
+def same_grid(monkeypatch):
+    """Detailed on the quick level's grid: the bands below measure what the G-code changes, not the finer
+    cubes the detailed level normally uses (T-718; that difference is measured in T-679)."""
+    from fdmcore.api import session
+
+    monkeypatch.setitem(session._analysis, "detailed_voxels", session._grid("strength_voxels"))
+
+
+def test_quick_vs_recorded_orcaslicer_gcode_stays_within_band(same_grid):
     """Recorded OrcaSlicer G-code (Bambu P1S, PLA, 0.4 mm, 15 % infill, 4 top / 3 bottom) stays
     inside the measured quick-vs-toolpath band, and adding a wall on the L-bracket never lowers
     detailed strength (T-656 regression)."""
@@ -248,7 +257,7 @@ def test_quick_vs_recorded_orcaslicer_gcode_stays_within_band():
     assert detailed_sf[("l_bracket", 3)] >= detailed_sf[("l_bracket", 2)]
 
 
-def test_quick_vs_live_orcaslicer_petg_within_band():
+def test_quick_vs_live_orcaslicer_petg_within_band(same_grid):
     """Live OrcaSlicer check in PETG (skipped on machines without OrcaSlicer, e.g. CI)."""
     from fdmcore import mcp_server, slicer_cli
 
@@ -271,3 +280,24 @@ def test_quick_vs_live_orcaslicer_petg_within_band():
     detailed = api.strength(up, loads, prof, detailed=True, heat=False)
     assert detailed["safety_factor"] >= quick["range"][0]
     assert 0.70 * quick["safety_factor"] <= detailed["safety_factor"] <= 1.30 * quick["safety_factor"]
+
+
+def test_detailed_cubes_are_about_a_line_width():
+    """T-718: the detailed level aims at one line width per cube, never coarser than the normal grid and at
+    most the Expert cap; above the cap the cubes grow with the part again."""
+    from fdmcore.api import session
+    from fdmcore.api.strength import detailed_voxels
+
+    w = 0.45
+    assert detailed_voxels(1406, w) == 15_429  # the cable clip: 0.45 mm cubes
+    assert detailed_voxels(5760, w) == 63_209  # the 60 × 12 × 8 bar
+    assert detailed_voxels(13_858, w) == session._grid("detailed_voxels")  # the L-bracket (152 000) hits the cap
+    assert detailed_voxels(500, w) == session._grid("strength_voxels")  # a tiny part keeps the normal grid
+    api.load(to_binary_stl(box_mesh(60, 12, 8)), "bar")
+    from fdmcore.api.strength import _grid_voxels
+    from fdmcore.profile import Profile
+
+    p = Profile.from_dict({"nozzle": "0.6"})
+    assert _grid_voxels(p, False, True) == int(5760 / p.line_width**3)
+    assert _grid_voxels(p, True, True) == max(2 * int(5760 / p.line_width**3), session._grid("fine_voxels"))
+    assert _grid_voxels(p, False, False) is None
