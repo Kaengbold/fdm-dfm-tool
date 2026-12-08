@@ -631,6 +631,31 @@ def hand_hole_plug(point, up, z_gap: float | None = None, xy_gap: float | None =
     return _hand(edit)
 
 
+def hand_label_plate(point, up, text: str, style: str = "raised", align: str = "center", height: float = 6.0,
+                     plate_height: float | None = None, depth: float | None = None, margin: float = 2.5,
+                     border: bool = True, angle: float = 0.0, profile: dict | None = None) -> dict:
+    """The Tools mode's Label plate (T-711): raised or recessed multi-line badge on the flat face at ``point``
+    (part coordinates) for build direction ``up``, reusing the single-stroke font and reporting ``swap_layer``
+    / ``swap_z_mm`` for a two-colour filament swap when facing up. Exact prisms for STEP."""
+    from ..handshapes import label_plate_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    raw = profile or {}
+    first_layer = raw.get("first_layer_height") or raw.get("first_layer")
+    fl = None if first_layer in (None, "") else float(first_layer)
+    ph = None if plate_height in (None, "") else float(plate_height)
+    dep = None if depth in (None, "") else float(depth)
+    edit = label_plate_edit(
+        s.mesh, point, text, up, style, align, float(height), ph, dep, float(margin), bool(border), float(angle),
+        p.line_width, float(p.layer_height), fl,
+        edit_id=_hand_id("label-plate", [round(v, 2) for v in point], text, style, align, round(float(height), 2),
+                         ph, dep, round(float(margin), 2), bool(border), round(float(angle), 1)),
+    )
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while
