@@ -46,6 +46,28 @@ same (`fdmdfm --help`; JSON on stdout, errors as one line on stderr).
 10. `save_project(path.json, up, loads, …)` so the user can open your work in the web app and see it
     in 3D. A project the user saved there opens with `open_project` (it returns `up`, `loads`, … to reuse).
 
+## Failed print with a photo
+
+When the user shows a photo of a failed print (or pastes the summary from the web app's "Fix your broken prints"):
+
+1. **Gather what they have**: printer, material, nozzle (`list_presets`), which way it sat on the bed (`up`),
+   and any files they can share — the STL / 3MF part and/or the sliced `.gcode` / `.gcode.3mf` (neither is
+   required, but both sharpen the answer).
+2. **Audit the sliced G-code** (if provided): `audit_gcode_file(gcode_path, printer, material, nozzle, z_mm=…)`
+   catches layer-1 fan, wrong nozzle/bed temperatures, fast first layers, flow above the hotend's melt limit,
+   long direct-drive retractions, crossing infill, zero support gap, short layer times and too few top layers.
+3. **Load and inspect the part** (if provided): `load_part(path)`. If the user points to where it failed or
+   names a height ("about 18 mm up"), call `inspect_failure_spot(up, point=… or z_mm=…)` to check the layer,
+   overhang angle, sideways holes, sharp base corners, sudden area jumps and nearby findings.
+4. **Diagnose with reference pictures**: call `diagnose_failed_print(symptom, up, printer, material, nozzle,
+   answers=…, point=…, z_mm=…, gcode_path=…, render_views=True)`. With `symptom=None` it lists all 18 symptom
+   keys and their 1–3 narrowing questions; with `render_views=True` it returns ranked causes plus PNG views of
+   the part (`bed`, `overhangs`, `warp`) with the failure spot/height highlighted in red.
+5. **Compare photo vs. renders and fix**: match what you see in the user's photo against the rendered views and
+   ranked clues, lead with the single most likely cause in plain words, and offer the next concrete action —
+   `export_3mf` with fixed slicer settings, `apply_design_changes` for geometry fixes, `calibration_part` for a
+   targeted test print (`temp`, `warping`, `fit`, `overhang`, `support_gap`, `snap`, `sag`), or `save_project`.
+
 ## Units and what the numbers mean
 
 - Lengths in **mm**, forces in **kg** (the weight it carries, 1 kg ≈ 10 N), temperatures in **°C**,
