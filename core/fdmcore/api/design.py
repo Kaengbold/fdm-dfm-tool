@@ -170,19 +170,22 @@ def hand_ledge(point, up, angle: float = 45.0, profile: dict | None = None) -> d
 
 
 def hand_hole(point, up, size: str = "M3", kind: str = "insert", depth: float | None = None, boss: bool = True,
-              profile: dict | None = None) -> dict:
-    """The Tools mode's screw hole (T-667): at the clicked spot on a flat face (``point``, part coordinates), straight
-    in: ``kind`` "screw" (pilot hole), "insert" (heat-set insert), "bolt" (clearance hole through) or "nut" (bolt hole
-    with a nut pocket at this face), ``size`` M2 … M6, sizes from the fastener table. ``depth`` (screw / insert)
-    overrides the depth they need; ``boss`` adds a round boss on the back where the part is too thin for it. One design
-    edit with exact shapes and ``warnings`` in plain words."""
-    from ..handshapes import hole_edit
+              profile: dict | None = None, pattern: dict | None = None) -> dict:
+    """The Tools mode's screw hole (T-667, T-686): at the clicked spot on a flat face (``point``, part coordinates),
+    straight in: ``kind`` "screw" (pilot hole), "insert" (heat-set insert), "bolt" (clearance hole through) or "nut"
+    (bolt hole with a nut pocket at this face), ``size`` M2 … M6, sizes from the fastener table. ``depth`` (screw /
+    insert) overrides the depth they need; ``boss`` adds a round boss on the back where the part is too thin for it.
+    Optional ``pattern`` (row, grid, corners, circle) returns one edit with N exact shapes."""
+    from ..handshapes import apply_pattern, hole_edit
 
     s = _S._require()
     p = Profile.from_dict(profile)
     point = [float(v) for v in point]
-    return _hand(hole_edit(s.mesh, point, up, str(size), kind, None if depth in (None, "") else float(depth), bool(boss), p.line_width,
-                           edit_id=_hand_id("hole", [round(v, 2) for v in point], size, kind, depth, bool(boss))))
+    dep = None if depth in (None, "") else float(depth)
+    eid = _hand_id("hole", [round(v, 2) for v in point], size, kind, depth, bool(boss), pattern)
+    return _hand(apply_pattern(s.mesh, point, up, pattern,
+                               lambda pt, sub_id: hole_edit(s.mesh, pt, up, str(size), kind, dep, bool(boss), p.line_width, edit_id=sub_id),
+                               eid))
 
 
 def hand_roof(point, up, shape: str = "teardrop", profile: dict | None = None) -> dict:
@@ -251,41 +254,48 @@ def hand_bridge(point, up, kind: str = "steps", profile: dict | None = None) -> 
 
 
 def hand_magnet(point, up, diameter: float = 6.0, height: float = 2.0, kind: str = "open",
-                profile: dict | None = None) -> dict:
-    """The Tools mode's Magnet pocket (T-672): at the clicked flat face ``point`` (part coordinates) for a disc magnet
-    ``diameter`` × ``height`` mm (with press-fit clearance): ``kind`` "open" (open to that face), "closed" (hidden
-    pocket inside the part, reporting the 1-based ``pause_layer`` and ``pause_z_mm``) or "slot" (entering from the
-    nearest side face with two small retention bumps). One design edit (cut) with exact shapes for STEP."""
-    from ..handshapes import magnet_edit
+                profile: dict | None = None, pattern: dict | None = None) -> dict:
+    """The Tools mode's Magnet pocket (T-672, T-686): at the clicked flat face ``point`` (part coordinates) for a disc
+    magnet ``diameter`` × ``height`` mm (with press-fit clearance): ``kind`` "open" (open to that face), "closed"
+    (hidden pocket inside the part, reporting the 1-based ``pause_layer`` and ``pause_z_mm``) or "slot" (entering from
+    the nearest side face with two small retention bumps). Optional ``pattern`` returns one edit with N exact shapes."""
+    from ..handshapes import apply_pattern, magnet_edit
 
     s = _S._require()
     p = Profile.from_dict(profile)
     point = [float(v) for v in point]
     raw = profile or {}
     first_layer = raw.get("first_layer_height") or raw.get("first_layer")
-    edit = magnet_edit(s.mesh, point, up, float(diameter), float(height), kind, float(p.layer_height),
-                       None if first_layer in (None, "") else float(first_layer), p.line_width,
-                       float(p.material["max_bridge_mm"]),
-                       edit_id=_hand_id("magnet", [round(v, 2) for v in point], round(float(diameter), 2),
-                                        round(float(height), 2), kind))
+    fl = None if first_layer in (None, "") else float(first_layer)
+    eid = _hand_id("magnet", [round(v, 2) for v in point], round(float(diameter), 2),
+                   round(float(height), 2), kind, pattern)
+    edit = apply_pattern(s.mesh, point, up, pattern,
+                         lambda pt, sub_id: magnet_edit(s.mesh, pt, up, float(diameter), float(height), kind,
+                                                        float(p.layer_height), fl, p.line_width,
+                                                        float(p.material["max_bridge_mm"]), edit_id=sub_id),
+                         eid)
     return _hand(edit)
 
 
 def hand_clip(point, up, kind: str = "clip", length: float = 12.0, thickness: float = 1.5, width: float = 6.0,
-              hook: float = 1.0, profile: dict | None = None) -> dict:
-    """The Tools mode's Snap-fit clip (T-676): at the clicked vertical side face ``point`` (part coordinates) for build
-    direction ``up``: ``kind`` "clip" adds a cantilever arm lying flat along the bed (layers run along the arm) with a
-    lead-in hook and root rounds; "catch" cuts the matching rectangular notch or window with 0.5 mm clearance. Warns
-    for brittle PLA. One design edit with an exact prism for STEP."""
-    from ..handshapes import clip_edit
+              hook: float = 1.0, profile: dict | None = None, pattern: dict | None = None) -> dict:
+    """The Tools mode's Snap-fit clip (T-676, T-686): at the clicked vertical side face ``point`` (part coordinates) for
+    build direction ``up``: ``kind`` "clip" adds a cantilever arm lying flat along the bed (layers run along the arm)
+    with a lead-in hook and root rounds; "catch" cuts the matching rectangular notch or window with 0.5 mm clearance.
+    Warns for brittle PLA. Optional ``pattern`` returns one edit with N exact shapes."""
+    from ..handshapes import apply_pattern, clip_edit
 
     s = _S._require()
     p = Profile.from_dict(profile)
     point = [float(v) for v in point]
-    edit = clip_edit(s.mesh, point, up, kind, float(length), float(thickness), float(width), float(hook),
-                     p.line_width, p.material_id, p.material.get("name", p.material_id), p.material.get("based_on"),
-                     edit_id=_hand_id("clip", [round(v, 2) for v in point], kind, round(float(length), 2),
-                                      round(float(thickness), 2), round(float(width), 2), round(float(hook), 2)))
+    eid = _hand_id("clip", [round(v, 2) for v in point], kind, round(float(length), 2),
+                   round(float(thickness), 2), round(float(width), 2), round(float(hook), 2), pattern)
+    edit = apply_pattern(s.mesh, point, up, pattern,
+                         lambda pt, sub_id: clip_edit(s.mesh, pt, up, kind, float(length), float(thickness),
+                                                      float(width), float(hook), p.line_width, p.material_id,
+                                                      p.material.get("name", p.material_id), p.material.get("based_on"),
+                                                      edit_id=sub_id),
+                         eid)
     return _hand(edit)
 
 
@@ -310,19 +320,22 @@ def hand_hinge(point, up, gap: float = 1.5, direction: str = "auto", profile: di
     return _hand(edit)
 
 
-def hand_nut_slot(point, up, size: str = "M3", depth: float | None = None, profile: dict | None = None) -> dict:
-    """The Tools mode's Side nut slot (T-700): cuts a bolt clearance through-hole at ``point`` (part coordinates, on
-    a flat face) and a captive hex nut slot entering from the nearest side wall partway down the bolt axis
-    (``depth`` mm from the clicked face, or centred in the wall when None). One design edit (cut) with exact
-    cylinder + prism for STEP."""
-    from ..handshapes import nut_slot_edit
+def hand_nut_slot(point, up, size: str = "M3", depth: float | None = None, profile: dict | None = None,
+                  pattern: dict | None = None) -> dict:
+    """The Tools mode's Side nut slot (T-700, T-686): cuts a bolt clearance through-hole at ``point`` (part coordinates,
+    on a flat face) and a captive hex nut slot entering from the nearest side wall partway down the bolt axis
+    (``depth`` mm from the clicked face, or centred in the wall when None). Optional ``pattern`` returns one edit."""
+    from ..handshapes import apply_pattern, nut_slot_edit
 
     s = _S._require()
     p = Profile.from_dict(profile)
     point = [float(v) for v in point]
     d = None if depth in (None, "") else float(depth)
-    edit = nut_slot_edit(s.mesh, point, up, str(size), d, p.line_width, float(p.material["max_bridge_mm"]),
-                         edit_id=_hand_id("nut-slot", [round(v, 2) for v in point], str(size), d))
+    eid = _hand_id("nut-slot", [round(v, 2) for v in point], str(size), d, pattern)
+    edit = apply_pattern(s.mesh, point, up, pattern,
+                         lambda pt, sub_id: nut_slot_edit(s.mesh, pt, up, str(size), d, p.line_width,
+                                                          float(p.material["max_bridge_mm"]), edit_id=sub_id),
+                         eid)
     return _hand(edit)
 
 
@@ -345,91 +358,104 @@ def hand_foot_chamfer(up, size: float = 0.5, holes: bool = True, profile: dict |
 
 def hand_boss(point, up, size: str = "M3", kind: str = "insert", height: float = 10.0,
               diameter: float | None = None, foot: bool = True, ribs: bool = False,
-              profile: dict | None = None) -> dict:
-    """The Tools mode's Mounting boss / PCB standoff (T-703): adds a raised cylinder at ``point`` (part coordinates,
-    on a flat face) with a heat-set insert hole, screw pilot hole or plain peg, an optional 1 mm 45° chamfered foot,
-    and optional 4 radial 45° ribs. One design edit with exact cylinders, cone and prisms for STEP."""
-    from ..handshapes import boss_edit
+              profile: dict | None = None, pattern: dict | None = None) -> dict:
+    """The Tools mode's Mounting boss / PCB standoff (T-703, T-686): adds a raised cylinder at ``point`` (part
+    coordinates, on a flat face) with a heat-set insert hole, screw pilot hole or plain peg, an optional 1 mm 45°
+    chamfered foot, and optional 4 radial 45° ribs. Optional ``pattern`` returns one edit with N exact shapes."""
+    from ..handshapes import apply_pattern, boss_edit
 
     s = _S._require()
     p = Profile.from_dict(profile)
     point = [float(v) for v in point]
     d = None if diameter in (None, "") else float(diameter)
-    edit = boss_edit(s.mesh, point, up, str(size), kind, float(height), d, bool(foot), bool(ribs), p.line_width,
-                     edit_id=_hand_id("boss", [round(v, 2) for v in point], str(size), kind,
-                                      round(float(height), 2), d, bool(foot), bool(ribs)))
+    eid = _hand_id("boss", [round(v, 2) for v in point], str(size), kind,
+                   round(float(height), 2), d, bool(foot), bool(ribs), pattern)
+    edit = apply_pattern(s.mesh, point, up, pattern,
+                         lambda pt, sub_id: boss_edit(s.mesh, pt, up, str(size), kind, float(height), d,
+                                                      bool(foot), bool(ribs), p.line_width, edit_id=sub_id),
+                         eid)
     return _hand(edit)
 
 
-def hand_foot_recess(point, up, diameter: float = 10.0, depth: float = 1.5, profile: dict | None = None) -> dict:
-    """The Tools mode's Rubber foot recess (T-704): cuts a flat-bottomed round pocket at ``point`` (part coordinates,
-    on a flat face) for a Ø``diameter`` mm self-adhesive rubber foot or bumper (+0.3 mm clearance, ``depth`` mm deep),
-    with a 0.5 mm 45° rim relief chamfer when placed on the bed to swallow elephant foot. Exact cylinder (+ cone) for
-    STEP."""
-    from ..handshapes import foot_recess_edit
+def hand_foot_recess(point, up, diameter: float = 10.0, depth: float = 1.5, profile: dict | None = None,
+                     pattern: dict | None = None) -> dict:
+    """The Tools mode's Rubber foot recess (T-704, T-686): cuts a flat-bottomed round pocket at ``point`` (part
+    coordinates, on a flat face) for a Ø``diameter`` mm self-adhesive rubber foot or bumper (+0.3 mm clearance,
+    ``depth`` mm deep), with a 0.5 mm 45° rim relief chamfer when placed on the bed. Optional ``pattern`` returns
+    one edit with N exact shapes."""
+    from ..handshapes import apply_pattern, foot_recess_edit
 
     s = _S._require()
     p = Profile.from_dict(profile)
     point = [float(v) for v in point]
-    edit = foot_recess_edit(s.mesh, point, up, float(diameter), float(depth), p.line_width,
-                            float(p.material["max_bridge_mm"]),
-                            edit_id=_hand_id("foot-recess", [round(v, 2) for v in point],
-                                             round(float(diameter), 2), round(float(depth), 2)))
+    eid = _hand_id("foot-recess", [round(v, 2) for v in point],
+                   round(float(diameter), 2), round(float(depth), 2), pattern)
+    edit = apply_pattern(s.mesh, point, up, pattern,
+                         lambda pt, sub_id: foot_recess_edit(s.mesh, pt, up, float(diameter), float(depth),
+                                                             p.line_width, float(p.material["max_bridge_mm"]),
+                                                             edit_id=sub_id),
+                         eid)
     return _hand(edit)
 
 
 def hand_keyhole(point, up, size: str = "M4", length: float = 10.0, wall: float = 2.0, angle: float = 0.0,
-                 profile: dict | None = None) -> dict:
-    """The Tools mode's Keyhole slot (T-705): cuts a screw-hanger keyhole slot at ``point`` (part coordinates,
+                 profile: dict | None = None, pattern: dict | None = None) -> dict:
+    """The Tools mode's Keyhole slot (T-705, T-686): cuts a screw-hanger keyhole slot at ``point`` (part coordinates,
     on a flat face) for ``size`` (M3 / M4 / M5 pan-head screw), with a rear undercut pocket behind a ``wall`` mm
-    front lip and an orientation-aware 45° roof relative to build direction ``up`` so it prints without support.
-    Exact cylinders, cones and prisms for STEP."""
-    from ..handshapes import keyhole_edit
+    front lip and an orientation-aware 45° roof relative to build direction ``up``. Optional ``pattern`` returns one
+    edit with N exact shapes."""
+    from ..handshapes import apply_pattern, keyhole_edit
 
     s = _S._require()
     p = Profile.from_dict(profile)
     point = [float(v) for v in point]
-    edit = keyhole_edit(s.mesh, point, up, str(size), float(length), float(wall), float(angle), p.line_width,
-                        float(p.material["max_bridge_mm"]),
-                        edit_id=_hand_id("keyhole", [round(v, 2) for v in point], str(size),
-                                         round(float(length), 2), round(float(wall), 2), round(float(angle), 1)))
+    eid = _hand_id("keyhole", [round(v, 2) for v in point], str(size),
+                   round(float(length), 2), round(float(wall), 2), round(float(angle), 1), pattern)
+    edit = apply_pattern(s.mesh, point, up, pattern,
+                         lambda pt, sub_id: keyhole_edit(s.mesh, pt, up, str(size), float(length), float(wall),
+                                                         float(angle), p.line_width,
+                                                         float(p.material["max_bridge_mm"]), edit_id=sub_id),
+                         eid)
     return _hand(edit)
 
 
 def hand_ziptie(point, up, kind: str = "through", size: str = "standard", bridge: float = 5.0, angle: float = 0.0,
-                profile: dict | None = None) -> dict:
-    """The Tools mode's Zip-tie slot / anchor bridge (T-706): cuts either a through-wall pass-through slot
-    (``kind="through"``, with a 45° peaked roof on vertical faces when wider than 4 mm) or a flush anchor bridge
-    (``kind="bridge"``, two entry slots joined by a recessed tunnel with 45° bend ramps under a solid strap) at
-    ``point`` (part coordinates, on a flat face) for ``size`` ("small" 2.5, "standard" 3.6, or "heavy" 4.8 mm tie).
-    Exact prism for STEP."""
-    from ..handshapes import ziptie_edit
+                profile: dict | None = None, pattern: dict | None = None) -> dict:
+    """The Tools mode's Zip-tie slot / anchor bridge (T-706, T-686): cuts either a through-wall pass-through slot
+    or a flush anchor bridge at ``point`` (part coordinates, on a flat face) for ``size`` ("small", "standard", or
+    "heavy"). Optional ``pattern`` returns one edit with N exact shapes."""
+    from ..handshapes import apply_pattern, ziptie_edit
 
     s = _S._require()
     p = Profile.from_dict(profile)
     point = [float(v) for v in point]
-    edit = ziptie_edit(s.mesh, point, up, kind, str(size), float(bridge), float(angle), p.line_width,
-                       float(p.material["max_bridge_mm"]),
-                       edit_id=_hand_id("ziptie", [round(v, 2) for v in point], kind, str(size),
-                                        round(float(bridge), 2), round(float(angle), 1)))
+    eid = _hand_id("ziptie", [round(v, 2) for v in point], kind, str(size),
+                   round(float(bridge), 2), round(float(angle), 1), pattern)
+    edit = apply_pattern(s.mesh, point, up, pattern,
+                         lambda pt, sub_id: ziptie_edit(s.mesh, pt, up, kind, str(size), float(bridge), float(angle),
+                                                        p.line_width, float(p.material["max_bridge_mm"]),
+                                                        edit_id=sub_id),
+                         eid)
     return _hand(edit)
 
 
 def hand_press_fit(point, up, kind: str = "hole", diameter: float = 6.0, length: float = 8.0,
-                   ribs: int | None = None, profile: dict | None = None) -> dict:
-    """The Tools mode's Press-fit pin & crush-rib hole (T-707): places either a crush-ribbed hole
+                   ribs: int | None = None, profile: dict | None = None, pattern: dict | None = None) -> dict:
+    """The Tools mode's Press-fit pin & crush-rib hole (T-707, T-686): places either a crush-ribbed hole
     (``kind="hole"``) or a chamfered press-fit pin (``kind="pin"``, with optional crush ribs) at ``point``
-    (part coordinates, on a flat face) for nominal mating diameter ``diameter`` mm and depth/length ``length`` mm.
-    Sizes are driven by ``features.fit_size_messages`` and ``thresholds.yaml["fits"]``. Exact shapes for STEP."""
-    from ..handshapes import press_fit_edit
+    (part coordinates, on a flat face). Optional ``pattern`` returns one edit with N exact shapes."""
+    from ..handshapes import apply_pattern, press_fit_edit
 
     s = _S._require()
     p = Profile.from_dict(profile)
     point = [float(v) for v in point]
     r_cnt = None if ribs in (None, "") else int(ribs)
-    edit = press_fit_edit(s.mesh, point, up, kind, float(diameter), float(length), r_cnt, p,
-                          edit_id=_hand_id("press-fit", [round(v, 2) for v in point], kind,
-                                           round(float(diameter), 2), round(float(length), 2), r_cnt))
+    eid = _hand_id("press-fit", [round(v, 2) for v in point], kind,
+                   round(float(diameter), 2), round(float(length), 2), r_cnt, pattern)
+    edit = apply_pattern(s.mesh, point, up, pattern,
+                         lambda pt, sub_id: press_fit_edit(s.mesh, pt, up, kind, float(diameter), float(length),
+                                                           r_cnt, p, edit_id=sub_id),
+                         eid)
     return _hand(edit)
 
 

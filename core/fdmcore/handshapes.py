@@ -3458,3 +3458,71 @@ def pip_hinge_edit(mesh: Mesh, point, up, knuckles: int = 3, diameter: float | N
     edit["warnings"] = warnings
     edit.update(extra)
     return edit
+
+
+# ---------------------------------------------------------------- T-686 pattern combiner
+
+
+def apply_pattern(mesh: Mesh, point, up, pattern: dict | None, builder, edit_id: str) -> dict:
+    """Run single-point tool ``builder(pt, sub_id)`` over every position of ``pattern`` (row, grid, 4 corners or
+    circle of N; T-686) and return one combined design edit with all N exact CAD shapes, so Undo removes the lot and
+    the STEP write-back applies every shape exactly. Passes straight through when ``pattern`` is empty or "single"."""
+    from .faceframe import pattern_points_3d
+
+    if not pattern or pattern.get("kind") in (None, "", "single", "none"):
+        return builder([float(v) for v in point], edit_id)
+
+    pts3d, summary = pattern_points_3d(mesh, point, up, pattern)
+    edits = [builder(pt, f"{edit_id}-{i}") for i, pt in enumerate(pts3d)]
+    if len(edits) == 1:
+        return edits[0]
+
+    first = edits[0]
+    mesh_bytes = b"".join(e["mesh"] for e in edits)
+    pieces = [int(n) for e in edits for n in e["pieces"]]
+    mixed_ops = any("piece_ops" in e for e in edits) or len({e["op"] for e in edits}) > 1
+    piece_ops = (
+        [op for e in edits for op in (e.get("piece_ops") or [e["op"]] * len(e["pieces"]))]
+        if mixed_ops else None
+    )
+
+    intent = None
+    if first.get("intent"):
+        shapes = [sh for e in edits for sh in (e.get("intent") or {}).get("shapes", [])]
+        params = {**(first["intent"].get("params") or {}), "pattern": summary["kind"], "count": len(edits)}
+        intent = {**first["intent"], "params": params, "shapes": shapes}
+
+    warnings: list[str] = []
+    for e in edits:
+        for w in e.get("warnings") or ():
+            if w not in warnings:
+                warnings.append(w)
+
+    out = dict(first)
+    out["id"] = edit_id
+    out["title"] = f"{len(edits)} × {first['title']}"
+    out["description"] = f"{first['description']} Placed as {summary['label']}."
+    out["mesh"] = mesh_bytes
+    out["pieces"] = pieces
+    if piece_ops is not None:
+        out["piece_ops"] = piece_ops
+    else:
+        out.pop("piece_ops", None)
+    out["intent"] = intent
+    out["warnings"] = warnings
+    out["pattern"] = summary
+    out["pattern_points"] = [[round(float(v), 4) for v in pt] for pt in pts3d]
+
+    walls = [float(e["wall_left_mm"]) for e in edits if e.get("wall_left_mm") is not None]
+    if walls:
+        out["wall_left_mm"] = round(min(walls), 2)
+    grows = [float(e["grows_mm"]) for e in edits if e.get("grows_mm") is not None]
+    if grows:
+        out["grows_mm"] = round(max(grows), 3)
+    pauses = [int(e["pause_layer"]) for e in edits if e.get("pause_layer") is not None]
+    if pauses:
+        out["pause_layer"] = min(pauses)
+        if len(set(pauses)) > 1:
+            warnings.append(f"This face is tilted, so the pockets close across layers {min(pauses)}–{max(pauses)}")
+
+    return out

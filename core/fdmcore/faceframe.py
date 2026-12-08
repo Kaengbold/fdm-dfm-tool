@@ -306,3 +306,116 @@ def face_frame(mesh: Mesh, point, up, features: list[dict] | None = None) -> dic
         "center": center,
         "snaps": snaps,
     }
+
+
+PATTERN_KINDS = ("row", "grid", "corners", "circle")
+
+
+def pattern_points(frame: dict, pattern: dict | None, uv: list[float] | None = None) -> tuple[list[list[float]], dict]:
+    """Expand ``pattern`` on a planar ``frame`` (from ``face_frame``) into 2D UV points ``[[u, v], ...]`` plus a
+    normalised summary dict (T-686). Supported kinds:
+      - ``"row"``: ``count`` (2–32), ``spacing`` mm, ``axis`` ("u"|"v") or ``angle`` deg, ``centered`` (default True)
+      - ``"grid"``: ``cols`` × ``rows`` (2–64 total), ``spacing_u`` / ``spacing_v`` mm, ``centered`` (default True)
+      - ``"corners"``: four corners with the same ``inset`` mm from each edge of the face
+      - ``"circle"``: ``count`` (2–36) points at ``radius`` mm around ``uv``, starting at ``angle`` deg
+    Raises ValueError in plain language when parameters don't fit on the face.
+    """
+    base = [float(uv[0]), float(uv[1])] if uv is not None else [float(frame["point"][0]), float(frame["point"][1])]
+    if not pattern or pattern.get("kind") in (None, "", "single", "none"):
+        return [base], {"kind": "single", "count": 1, "label": "1 spot"}
+
+    kind = str(pattern.get("kind")).lower()
+    if kind not in PATTERN_KINDS:
+        raise ValueError(f"Pattern kind must be one of {PATTERN_KINDS}")
+
+    W, H = float(frame["size"][0]), float(frame["size"][1])
+    u0, v0 = base
+
+    if kind == "row":
+        count = int(pattern.get("count", 3))
+        if count < 2 or count > 32:
+            raise ValueError("A row pattern needs between 2 and 32 copies")
+        spacing = float(pattern.get("spacing", 12.0))
+        if spacing < 0.5:
+            raise ValueError("Row spacing must be at least 0.5 mm")
+        axis = str(pattern.get("axis", "u")).lower()
+        ang_deg = float(pattern["angle"]) if pattern.get("angle") is not None else (90.0 if axis == "v" else 0.0)
+        rad = np.radians(ang_deg)
+        du, dv = float(np.cos(rad)), float(np.sin(rad))
+        centered = bool(pattern.get("centered", True))
+        pts = []
+        for k in range(count):
+            off = (k - (count - 1) / 2.0) * spacing if centered else k * spacing
+            pts.append([u0 + off * du, v0 + off * dv])
+        summary = {"kind": "row", "count": count, "spacing": round(spacing, 2), "axis": axis,
+                   "label": f"a row of {count} ({spacing:g} mm apart)"}
+    elif kind == "grid":
+        cols = int(pattern.get("cols", 2))
+        rows = int(pattern.get("rows", 2))
+        if cols < 1 or rows < 1 or cols * rows < 2 or cols * rows > 64:
+            raise ValueError("A grid pattern needs between 2 and 64 copies")
+        su = float(pattern.get("spacing_u", pattern.get("spacing", 12.0)))
+        sv = float(pattern.get("spacing_v", pattern.get("spacing", su)))
+        if su < 0.5 or sv < 0.5:
+            raise ValueError("Grid spacing must be at least 0.5 mm")
+        centered = bool(pattern.get("centered", True))
+        pts = []
+        for r in range(rows):
+            ov = (r - (rows - 1) / 2.0) * sv if centered else r * sv
+            for c in range(cols):
+                ou = (c - (cols - 1) / 2.0) * su if centered else c * su
+                pts.append([u0 + ou, v0 + ov])
+        summary = {"kind": "grid", "count": cols * rows, "cols": cols, "rows": rows,
+                   "spacing_u": round(su, 2), "spacing_v": round(sv, 2),
+                   "label": f"a {cols} × {rows} grid ({su:g} × {sv:g} mm)"}
+    elif kind == "corners":
+        inset = float(pattern.get("inset", min(6.0, min(W, H) * 0.2)))
+        if inset <= 0.0 or 2.0 * inset >= min(W, H) - 1e-6:
+            raise ValueError(f"Inset {inset:g} mm is too big for a {W:.1f} × {H:.1f} mm face: "
+                             f"use less than {min(W, H) / 2:.1f} mm")
+        pts = [[inset, inset], [W - inset, inset], [W - inset, H - inset], [inset, H - inset]]
+        summary = {"kind": "corners", "count": 4, "inset": round(inset, 2),
+                   "label": f"4 corners ({inset:g} mm from each edge)"}
+    else:  # circle
+        count = int(pattern.get("count", 6))
+        if count < 2 or count > 36:
+            raise ValueError("A circle pattern needs between 2 and 36 copies")
+        radius = float(pattern.get("radius", 10.0))
+        if radius < 0.5:
+            raise ValueError("Circle radius must be at least 0.5 mm")
+        ang0 = float(pattern.get("angle", 0.0))
+        pts = []
+        for k in range(count):
+            rad = np.radians(ang0) + 2.0 * np.pi * k / count
+            pts.append([u0 + radius * float(np.cos(rad)), v0 + radius * float(np.sin(rad))])
+        summary = {"kind": "circle", "count": count, "radius": round(radius, 2), "angle": round(ang0, 1),
+                   "label": f"a circle of {count} (R {radius:g} mm)"}
+
+    outline = frame.get("outline")
+    if outline and len(outline) >= 3:
+        face_poly = Polygon(outline).buffer(0.05)
+        outside = sum(1 for pt in pts if not face_poly.covers(Point(pt[0], pt[1])))
+        if outside:
+            if kind == "corners":
+                raise ValueError(f"{outside} of the 4 corners fall outside this face: "
+                                 "try a smaller or larger inset on a flat rectangular face")
+            if kind == "circle":
+                raise ValueError(f"{outside} of the {len(pts)} positions fall outside this face: "
+                                 "reduce the radius or move the centre inward")
+            raise ValueError(f"{outside} of the {len(pts)} positions fall outside this face: "
+                             "reduce the spacing or count, or move closer to the centre")
+
+    return [[round(float(p[0]), 4), round(float(p[1]), 4)] for p in pts], summary
+
+
+def pattern_points_3d(mesh: Mesh, point, up, pattern: dict | None) -> tuple[list[list[float]], dict]:
+    """Expand ``pattern`` on the flat face clicked at ``point`` (part coordinates) into 3D part coordinates."""
+    if not pattern or pattern.get("kind") in (None, "", "single", "none"):
+        return [[float(v) for v in point]], {"kind": "single", "count": 1, "label": "1 spot"}
+    fr = face_frame(mesh, point, up)
+    pts2d, summary = pattern_points(fr, pattern)
+    origin = np.asarray(fr["origin"], float)
+    u = np.asarray(fr["u"], float)
+    v = np.asarray(fr["v"], float)
+    pts3d = [(origin + pu * u + pv * v).tolist() for pu, pv in pts2d]
+    return pts3d, summary
