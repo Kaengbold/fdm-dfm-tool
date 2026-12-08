@@ -1691,6 +1691,25 @@ def add_cable_channel(points: list[list[float]], output_path: str, up: list[floa
 
 
 @server.tool()
+def add_thread(point: list[float], output_path: str, up: list[float], kind: str = "external", diameter: float = 10.0,
+               pitch: float | None = None, length: float = 10.0, clearance: float | None = None,
+               printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4",
+               pattern: dict | None = None) -> dict:
+    """The app's Tools mode Modelled coarse threads (T-715): adds an external 45°-flank threaded stud
+    (``kind="external"``) or cuts an internal threaded hole (``kind="internal"``) at ``point`` (part coordinates)
+    from M8 (Ø8 mm) upwards for large fasteners and caps (refuses < 8 mm and recommends heat-set inserts or
+    captive nuts). Uses printable 45° flanks, blunted crests, and mating ``clearance`` (default 0.3 mm). Saved
+    as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_thread(point, up, kind, diameter, pitch, length, clearance,
+                           _profile(printer, material, nozzle), pattern)
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "kind": edit.get("kind", kind), "diameter_mm": edit.get("diameter_mm", diameter),
+            "pitch_mm": edit.get("pitch_mm"), "length_mm": edit.get("length_mm", length),
+            "clearance_mm": edit.get("clearance_mm"), "turns": edit.get("turns"),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1813,6 +1832,7 @@ API_TOOLS = {
     "hand_align_peg": "add_align_peg",
     "hand_dovetail": "add_dovetail",
     "hand_cable_channel": "add_cable_channel",
+    "hand_thread": "add_thread",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }

@@ -1672,7 +1672,7 @@ def _tools_open(page, site: str, sample: str, name: str) -> None:
 
 INSIDE_GHOST_COLOR = {"gaps": "red", "hole": "red", "roof": "red", "magnet": "red", "hinge": "red", "bridge": "green", "hollow": "red",
                       "nutslot": "red", "footrecess": "red", "keyhole": "red", "ziptie": "red", "pressfit": "red", "vent": "red",
-                      "holeplug": "green", "alignpeg": "red", "dovetail": "red", "cable": "red"}
+                      "holeplug": "green", "alignpeg": "red", "dovetail": "red", "cable": "red", "thread": "red"}
 
 
 def _decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
@@ -2620,6 +2620,31 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"cable channel not exact in STEP: {notes}"
         done.append(f"{title_cc} −{removed_cc:.0f} mm³, exact in the STEP")
+        # T-715: Modelled coarse 45°-flank external M10 stud + matching internal M10 threaded bore on a fresh
+        # solid_block.step, exact helical B-rep sweep in STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "solid_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'solid_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=thread]").click()
+        page.wait_for_selector("[data-role=hand-thread]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-8, 0, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_the = page.locator("[data-role=hand-preview] b").inner_text()
+        assert "External thread (Ø10" in title_the, title_the
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        title_thi = _tools_place(page, "thread", [8, 0, 20], lambda: page.get_by_role("radio", name="Internal hole").click())
+        assert "Internal thread (Ø10" in title_thi, title_thi
+        net_th = _tools_apply(page)
+        # External stud (+630) minus internal threaded bore (−690) ≈ −60 mm³
+        assert -150 < net_th < 50, net_th
+        notes = _tools_step(page)
+        assert not notes, f"helical threads not exact in STEP: {notes}"
+        done.append(f"coarse M10 threads (ext + int) {net_th:+.0f} mm³, exact helix in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:
