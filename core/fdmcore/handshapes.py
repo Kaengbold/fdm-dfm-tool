@@ -4027,3 +4027,144 @@ def support_walls_edit(mesh: Mesh, point, up, z_gap: float | None = None, spacin
         warnings=warnings,
     )
     return edit
+
+
+# ---------------------------------------------------------------- T-690 snap-off bed anchor (lily-pad tab)
+
+
+BED_ANCHOR_DIAM_RANGE = (8.0, 25.0)
+BED_ANCHOR_PAD_LAYERS = (1, 3)
+BED_ANCHOR_GAP_RANGE = (0.8, 2.5)
+BED_ANCHOR_TAB_WIDTH_RANGE = (0.8, 2.5)
+BED_ANCHOR_COUNT_RANGE = (2, 6)
+BED_ANCHOR_SIDES = 48
+BED_ANCHOR_REACH_MM = 15.0
+
+
+def _ring_outward_at(ring, s_dist: float, footprint) -> tuple[np.ndarray, np.ndarray]:
+    """Point and outward unit 2D normal at arc distance ``s_dist`` along a CCW polygon exterior ring."""
+    L = max(ring.length, 1e-6)
+    eps = min(0.25, L / 20.0)
+    pt = ring.interpolate(s_dist % L)
+    p0 = ring.interpolate((s_dist - eps) % L)
+    p1 = ring.interpolate((s_dist + eps) % L)
+    edge = np.array([pt.x, pt.y], float)
+    tang = np.array([p1.x - p0.x, p1.y - p0.y], float)
+    tn = float(np.linalg.norm(tang))
+    if tn < 1e-9:
+        c = footprint.centroid
+        n_out = edge - np.array([c.x, c.y], float)
+        n_out /= max(float(np.linalg.norm(n_out)), 1e-9)
+        return edge, n_out
+    tang /= tn
+    n_out = np.array([tang[1], -tang[0]], float)
+    # Confirm n_out points out of the footprint (flip if numerical degeneracy inverted it).
+    if footprint.contains(Point(edge + 0.15 * n_out)) and not footprint.contains(Point(edge - 0.15 * n_out)):
+        n_out = -n_out
+    return edge, n_out
+
+
+def bed_anchor_edit(mesh: Mesh, point, up, diameter: float | None = None, pad_layers: int | None = None,
+                    gap: float | None = None, tab_width: float | None = None, around: bool = False,
+                    count: int = 3, profile=None, edit_id: str = "hand-bed-anchor") -> dict:
+    """Snap-off bed anchor / lily-pad tab (T-690, research/designed_supports.md §5 Rank 3): places a flat
+    round hold-down pad on the bed outside a curved or narrow base edge, linked by a 1-layer breakaway tab
+    that twists off cleanly by hand — works on round or tiny bases where corner mouse ears refuse.
+    Exact ``ring`` + ``prism`` shapes for STEP write-back; tagged ``role: "designed_support"``."""
+    from .features import _axis_prism, _edit, _intent, _ring_shape
+    from .slicer import parts, section
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up)
+    lh = float(profile.layer_height) if profile else 0.2
+    DS = _ds_thresholds()["bed_anchor"]
+
+    d = round(float(np.clip(diameter if diameter is not None else DS["diameter_mm"], *BED_ANCHOR_DIAM_RANGE)), 2)
+    r = d / 2.0
+    n_pad = int(np.clip(pad_layers if pad_layers is not None else DS["pad_layers"], *BED_ANCHOR_PAD_LAYERS))
+    pad_h = round(n_pad * lh, 4)
+    tab_h = _snap_layers(DS["tab_layers"] * lh, lh, min_layers=1)
+    g = round(float(np.clip(gap if gap is not None else DS["gap_mm"], *BED_ANCHOR_GAP_RANGE)), 2)
+    tw = round(float(np.clip(tab_width if tab_width is not None else DS["tab_width_mm"], *BED_ANCHOR_TAB_WIDTH_RANGE)), 2)
+    want_count = int(np.clip(count, *BED_ANCHOR_COUNT_RANGE))
+
+    base = parts(section(fr.mesh.triangles, min(0.5 * lh, 0.1)), min_area=0.2)
+    if not base:
+        raise ValueError("Nothing of the part sits on the bed in this build direction")
+    footprint = shapely.union_all(base)
+    bed_check = section(fr.mesh.triangles, min(pad_h + 0.1, max(0.3, pad_h)))
+    obstacle = shapely.union_all([footprint, bed_check]) if not bed_check.is_empty else footprint
+
+    sites: list[tuple[np.ndarray, np.ndarray]] = []
+    if around:
+        main = shapely.geometry.polygon.orient(max(base, key=lambda poly: poly.area), 1.0)
+        ring = main.exterior
+        s0 = ring.project(Point(fr.to_print(point)[:2])) if point is not None else 0.0
+        L = ring.length
+        for i in range(want_count):
+            sites.append(_ring_outward_at(ring, s0 + i * L / want_count, footprint))
+    else:
+        p = fr.to_print(point)
+        p2 = Point(p[0], p[1])
+        best = None
+        for poly in base:
+            ring = shapely.geometry.polygon.orient(poly, 1.0).exterior
+            s_proj = ring.project(p2)
+            dist = ring.interpolate(s_proj).distance(p2)
+            if best is None or dist < best[0]:
+                best = (dist, ring, s_proj)
+        if best is None or best[0] > BED_ANCHOR_REACH_MM:
+            raise ValueError("Click near a bottom edge touching the bed to place a snap-off bed anchor")
+        sites.append(_ring_outward_at(best[1], best[2], footprint))
+
+    pieces, shapes = [], []
+    placed = 0
+    for edge_pt, n_out in sites:
+        center_xy = edge_pt + n_out * (g + r)
+        pad_disc = Point(center_xy).buffer(max(r - 0.05, 0.5), 16)
+        if pad_disc.intersects(obstacle):
+            continue
+        f = {"center": fr.to_part([center_xy[0], center_xy[1], 0.0]), "axis": up}
+        pieces.append(_axis_prism(f, Point(0, 0).buffer(r, BED_ANCHOR_SIDES // 4), 0.0, pad_h))
+        shapes.append(_ring_shape(f, 0.0, r, 0.0, pad_h, True))
+
+        d3 = np.array([n_out[0], n_out[1], 0.0], float)
+        t3 = np.array([-n_out[1], n_out[0], 0.0], float)
+        tab_tri, tab_sh = _rect_box_piece(
+            fr, edge_pt, d3, t3,
+            -0.35, g + min(0.6, r * 0.5),
+            -tw / 2.0, tw / 2.0,
+            0.0, tab_h,
+        )
+        pieces.append(tab_tri)
+        shapes.append(tab_sh)
+        placed += 1
+
+    if placed == 0:
+        raise ValueError("Not enough open space outside this bottom edge for the bed anchor pad")
+
+    warnings: list[str] = []
+    if _is_tpu(profile):
+        warnings.append("Flexible filament stretches instead of snapping — plan to snip the tab off with flush cutters")
+    if around and placed < want_count:
+        warnings.append(f"Only {placed} of {want_count} anchors had clear room around the base")
+
+    title = (f"Snap-off bed anchor ({placed} pads, Ø{d:g} mm)" if placed > 1
+             else f"Snap-off bed anchor (Ø{d:g} mm)")
+    desc = (f"Adds {'flat hold-down pads' if placed > 1 else 'a flat hold-down pad'} (Ø{d:g} mm, {n_pad} layer"
+            f"{'s' if n_pad != 1 else ''} / {pad_h:.2f} mm thick) {g:g} mm outside the base, linked by a 1-layer "
+            f"({tab_h:.2f} × {tw:g} mm) tab you can twist off cleanly by hand.")
+    edit = _edit(
+        edit_id, "hand_bed_anchor", title, desc, pieces, op="add", param=None,
+        intent=_intent("slab", {
+            "diameter_mm": d, "pad_height_mm": pad_h, "gap_mm": g,
+            "tab_width_mm": tw, "tab_height_mm": tab_h, "count": placed,
+        }, shapes),
+        role="designed_support",
+        support_meta={"kind": "bed_anchor", "count": placed, "gap_mm": g, "tab_height_mm": tab_h},
+    )
+    edit.update(
+        diameter_mm=d, pad_height_mm=pad_h, gap_mm=g, tab_width_mm=tw, tab_height_mm=tab_h,
+        count=placed, warnings=warnings,
+    )
+    return edit
