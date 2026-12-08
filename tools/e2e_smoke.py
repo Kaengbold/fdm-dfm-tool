@@ -1672,7 +1672,7 @@ def _tools_open(page, site: str, sample: str, name: str) -> None:
 
 INSIDE_GHOST_COLOR = {"gaps": "red", "hole": "red", "roof": "red", "magnet": "red", "hinge": "red", "bridge": "green", "hollow": "red",
                       "nutslot": "red", "footrecess": "red", "keyhole": "red", "ziptie": "red", "pressfit": "red", "vent": "red",
-                      "holeplug": "green", "alignpeg": "red", "dovetail": "red"}
+                      "holeplug": "green", "alignpeg": "red", "dovetail": "red", "cable": "red"}
 
 
 def _decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
@@ -2594,6 +2594,32 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"dovetail rail/slot not exact in STEP: {notes}"
         done.append(f"dovetail rail + slot {net_dt:+.0f} mm³, exact in the STEP")
+        # T-714: 3-point L-bend snap-in cable channel (prisms + revolved corner) on a fresh solid_block.step, exact STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "solid_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'solid_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=cable]").click()
+        page.wait_for_selector("[data-role=hand-cable]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        for pt in [[-14, -6, 20], [4, -6, 20], [4, 8, 20]]:
+            page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", pt)
+            page.wait_for_timeout(150)
+        page.wait_for_function(
+            "() => !document.querySelector('[data-role=hand-cable] .sim-running') && document.querySelector('[data-role=hand-preview] b')?.textContent?.includes('32 mm')",
+            timeout=120_000,
+        )
+        title_cc = page.locator("[data-role=hand-preview] b").inner_text()
+        assert "Snap-in cable groove" in title_cc, title_cc
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        removed_cc = -_tools_apply(page)
+        assert 450 < removed_cc < 750, removed_cc
+        notes = _tools_step(page)
+        assert not notes, f"cable channel not exact in STEP: {notes}"
+        done.append(f"{title_cc} −{removed_cc:.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

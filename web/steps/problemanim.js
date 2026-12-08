@@ -184,6 +184,7 @@ export const TOOL_ICONS = {
   footrecess: ["M4 18h16", "M6 18V9h12v9", "M9 18v-4h6v4"],
   keyhole: ["M12 6a2.5 2.5 0 0 1 2.5 2.5V12a4.5 4.5 0 1 1-5 0V8.5A2.5 2.5 0 0 1 12 6z"],
   ziptie: ["M4 10h16v4H4z", "M9 6h6v12H9z"],
+  cable: ["M4 7h10a3 3 0 0 1 0 6h-4a3 3 0 0 0 0 6h10", "M4 7v0", "M20 19v0"],
   pressfit: ["M12 12m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0", "M12 5v2", "M12 17v2", "M5 12h2", "M17 12h2"],
   alignpeg: ["M5 16h14v4H5z", "M8 16V9l1-2h2l1 2v7", "M15 11a2 2 0 1 0 4 0a2 2 0 1 0-4 0", "M5 6h5a2 2 0 0 1 0 4H5a2 2 0 0 1 0-4z"],
   dovetail: ["M4 18h16", "M7 18l2-6H5l-1 6", "M17 18l-2-6h4l1 6", "M9 12l-3-6h12l-3 6z"],
@@ -432,6 +433,12 @@ function drawToolScene(id) {
         s("path", { d: "M52 42 L40 18 L90 18 L78 42 Z", class: "pa-fix-add" }),
         s("rect", { x: 118, y: 20, width: 74, height: 44, rx: 2, class: "pa-part" }),
         s("path", { d: "M142 20 L130 46 L180 46 L168 20 Z", class: "pa-fix-cut" }));
+    case "cable":
+      return svg(base,
+        s("line", { x1: 16, y1: 64, x2: 204, y2: 64, class: "pa-bed" }),
+        s("rect", { x: 38, y: 18, width: 144, height: 46, rx: 3, class: "pa-part" }),
+        s("path", { d: "M90 18 L96 24 L96 28 L86 38 L86 52 L134 52 L134 38 L124 28 L124 24 L130 18 Z", class: "pa-fix-cut" }),
+        s("circle", { cx: 110, cy: 40, r: 10, class: "tp-drop-piece" }));
     default:
       return null;
   }
@@ -685,6 +692,15 @@ export function ghostLabels(toolId, edit, translate = t) {
         push(translate("hand.label.clearance", { mm: fmt2(edit.clearance_mm) }), "info");
       } else if (edit.flank_deg != null) {
         push(translate("hand.label.slope", { deg: Math.round(edit.flank_deg) }), "info");
+      }
+      wallLeft();
+      break;
+    case "cable":
+      if (edit.cable_mm != null && edit.length_mm != null) {
+        push(translate("hand.label.diamDepth", { d: fmt1(edit.cable_mm), h: fmt1(edit.length_mm) }), "main");
+      }
+      if (edit.profile_kind === "snap" && edit.mouth_mm != null) {
+        push(translate("hand.label.snapMouth", { mm: fmt1(edit.mouth_mm) }), "info");
       }
       wallLeft();
       break;

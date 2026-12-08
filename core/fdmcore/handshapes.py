@@ -5219,3 +5219,209 @@ def dovetail_edit(
                 depth_mm=slot_d, flank_deg=round(flank, 1), clearance_mm=clr, end_stop=bool(end_stop),
                 wall_left_mm=wall_behind, warnings=warnings)
     return edit
+
+
+# ---------------------------------------------------------------- T-714 cable channel / snap-in wire groove
+
+CABLE_PROFILES = ("snap", "open")
+CABLE_DIAMETER_RANGE = (1.5, 15.0)
+CABLE_MAX_POINTS = 12
+CABLE_CLEARANCE_FACTOR = 1.12  # +12% clearance over cable OD (research/tools_round3.md §C.8, unverified)
+CABLE_SNAP_MOUTH_RATIO = 0.84  # mouth opening ~84% of cable OD for snap retention (research/tools_round3.md §C.8, unverified)
+
+
+def _cable_profile_2d(half_rz: list[tuple[float, float]]) -> np.ndarray:
+    """Mirror a half-profile ``[(0, z0), (r1, z1), ..., (0, z_end)]`` into a full CCW cross-section ``(v, z)``."""
+    right = [(r, z) for r, z in half_rz if r > 1e-9]
+    left = [(-r, z) for r, z in reversed(right)]
+    ring = np.array(right + left, float)
+    from .handedits import _signed_area
+    return ring if _signed_area(ring) > 0 else ring[::-1]
+
+
+def cable_channel_edit(
+    mesh: Mesh,
+    points,
+    up,
+    diameter: float = 4.0,
+    profile_kind: str = "snap",
+    depth: float | None = None,
+    profile=None,
+    edit_id: str = "hand-cable-channel",
+) -> dict:
+    """Cable routing channel or snap-in wire groove along a multi-point path on a flat face (T-714).
+    - ``profile_kind="snap"``: groove with 45° printable snap-in retention lips (narrowed mouth ~84% of cable OD,
+      45° lead-in chamfer and 45° internal flare so it prints without support when facing up).
+    - ``profile_kind="open"``: open chamfered U-trough (+12% cable clearance), automatically adding a 45° roof
+      slope on horizontal segments cut into vertical walls.
+    Interior path bends use revolved solid joints (``revol``) matching the straight ``prism`` segments for exact
+    STEP write-back."""
+    from .features import _edit, _intent, _prism_shape
+    from .handedits import _ear_clip, _ring_prism, _signed_area
+    from .profile import Profile
+
+    if profile_kind not in CABLE_PROFILES:
+        raise ValueError(f"profile_kind must be one of {CABLE_PROFILES}")
+    raw_pts = [np.asarray(pt, float) for pt in (points or [])][:CABLE_MAX_POINTS]
+    if len(raw_pts) < 2:
+        raise ValueError("Click at least two points on a flat face to trace the cable channel")
+
+    D = float(np.clip(diameter, *CABLE_DIAMETER_RANGE))
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+    p0, n = clicked_face(mesh, raw_pts[0], "cable channel")
+    axis = -n
+    up_v = np.asarray(up, float)
+    up_v = up_v / max(float(np.linalg.norm(up_v)), 1e-12)
+
+    # Project all clicks onto the first face plane and deduplicate closely spaced points.
+    path: list[np.ndarray] = [p0]
+    for pt in raw_pts[1:]:
+        off = float((pt - p0) @ n)
+        if abs(off) > 0.8:
+            raise ValueError("Click every point of the cable path on the same flat face")
+        proj = pt - off * n
+        if float(np.linalg.norm(proj - path[-1])) >= 0.5:
+            path.append(proj)
+    if len(path) < 2:
+        raise ValueError("Pick points at least 1 mm apart along the face for the cable channel")
+    total_len = sum(float(np.linalg.norm(b - a)) for a, b in zip(path[:-1], path[1:]))
+    if total_len < 1.5:
+        raise ValueError("Trace a cable path at least 1.5 mm long")
+
+    W = round(max(D * CABLE_CLEARANCE_FACTOR, D + 0.3), 2)
+    r_ch = W / 2.0
+    if profile_kind == "snap":
+        w_mouth = round(max(min(D * CABLE_SNAP_MOUTH_RATIO, W - 0.5), max(1.0, D - 1.2)), 2)
+        r_mouth = w_mouth / 2.0
+        lip_h = round(max(r_ch - r_mouth, 0.2), 2)
+        lead = round(min(0.4, lip_h * 0.8), 2)
+        throat = 0.4
+        min_dep = round(lead + throat + lip_h + 0.65 * W, 2)
+        dep = round(lead + throat + lip_h + 0.75 * W, 2) if depth in (None, "") else round(float(np.clip(depth, min_dep, 25.0)), 2)
+        half_rz = [
+            (0.0, -OUT_MM),
+            (r_mouth + lead + OUT_MM, -OUT_MM),
+            (r_mouth + lead, 0.0),
+            (r_mouth, lead),
+            (r_mouth, lead + throat),
+            (r_ch, lead + throat + lip_h),
+            (r_ch, dep),
+            (0.0, dep),
+        ]
+    else:
+        w_mouth = W
+        dep = round(W, 2) if depth in (None, "") else round(float(np.clip(depth, max(1.5, 0.75 * W), 25.0)), 2)
+        cham = round(min(0.25 * W, dep * 0.35), 2)
+        half_rz = [
+            (0.0, -OUT_MM),
+            (r_ch, -OUT_MM),
+            (r_ch, dep - cham),
+            (r_ch - cham, dep),
+            (0.0, dep),
+        ]
+
+    # Check wall thickness along every vertex and segment midpoint.
+    samples = list(path) + [0.5 * (a + b) for a, b in zip(path[:-1], path[1:])]
+    min_back = max(1.0, 2.0 * lw)
+    thicks = [thickness_at(mesh, q, axis) for q in samples]
+    min_t = min(thicks) if thicks else 0.0
+    if min_t < dep + min_back - 1e-6:
+        raise ValueError(
+            f"The wall is only {min_t:.1f} mm thick along this path: a {dep:.1f} mm deep channel needs at least "
+            f"{dep + min_back:.1f} mm of plastic — pick a thicker face or a smaller cable size"
+        )
+
+    sym_ring = _cable_profile_2d(half_rz)
+    pieces: list[np.ndarray] = []
+    shapes: list[dict] = []
+    nd = float(n @ up_v)
+    side_roof_added = False
+
+    for a, b in zip(path[:-1], path[1:]):
+        seg = b - a
+        seg_len = float(np.linalg.norm(seg))
+        if seg_len < 1e-3:
+            continue
+        t_dir = seg / seg_len
+        v_dir = np.cross(axis, t_dir)
+        v_len = float(np.linalg.norm(v_dir))
+        if v_len < 1e-9:
+            continue
+        v_dir /= v_len
+
+        ring2d = sym_ring
+        # On a vertical side wall with an open horizontal segment, add a 45° upper roof so the ceiling doesn't droop.
+        if profile_kind == "open" and abs(nd) < 0.3 and abs(float(t_dir @ up_v)) < 0.5:
+            up_sign = 1.0 if float(v_dir @ up_v) >= 0.0 else -1.0
+            cham = round(min(0.25 * W, dep * 0.35), 2)
+            # Upper roof slopes outward from (r_ch, dep) to (r_ch + dep, 0) at 45° so it prints support-free.
+            if up_sign > 0:
+                roof_pts = [
+                    (r_ch + dep + OUT_MM, -OUT_MM),
+                    (r_ch + dep, 0.0),
+                    (r_ch, dep),
+                    (-r_ch + cham, dep),
+                    (-r_ch, dep - cham),
+                    (-r_ch, -OUT_MM),
+                ]
+            else:
+                roof_pts = [
+                    (r_ch, -OUT_MM),
+                    (r_ch, dep - cham),
+                    (r_ch - cham, dep),
+                    (-r_ch, dep),
+                    (-(r_ch + dep), 0.0),
+                    (-(r_ch + dep + OUT_MM), -OUT_MM),
+                ]
+            cand = np.array(roof_pts, float)
+            ring2d = cand if _signed_area(cand) > 0 else cand[::-1]
+            side_roof_added = True
+
+        caps = _ear_clip(ring2d)
+        if caps is None:
+            raise ValueError("Could not build the cable channel cross-section")
+        to_part = lambda pts, a0=a, vd=v_dir, td=t_dir: a0 + pts[..., :1] * vd + pts[..., 1:2] * axis + pts[..., 2:3] * td
+        tri = to_part(_ring_prism(ring2d, caps, 0.0, seg_len))
+        pieces.append(tri if Mesh(tri).volume() > 0 else tri[:, ::-1])
+        bot_pts = [a + v_dir * q[0] + axis * q[1] for q in ring2d]
+        shapes.append(_prism_shape(bot_pts, t_dir * seg_len, add=False))
+
+    # Revolved smooth corner joint at every interior path vertex so turns join cleanly with no wedge gap.
+    for mid_pt in path[1:-1]:
+        f_bend = {"center": mid_pt, "axis": axis, "radius": r_ch}
+        pieces.append(_revol_mesh(f_bend, half_rz, sides=32))
+        shapes.append(_revol_shape(f_bend, half_rz, add=False))
+
+    warnings: list[str] = []
+    mat_id = prof.material_id
+    base_mat = prof.material.get("based_on") or mat_id
+    if profile_kind == "snap" and (mat_id in ("pla", "pla_plus", "pa_cf") or base_mat in ("pla", "pla_plus", "pa_cf")):
+        warnings.append("PLA is stiff and brittle, so tight snap-in lips can crack or wear fast: PETG or TPU flexes better, or switch to an open channel")
+    if nd < -0.7:
+        warnings.append("This channel opens downward toward the bed: its floor bridges across the opening — print it facing up if possible")
+    if profile_kind == "snap" and abs(nd) <= 0.7:
+        warnings.append("Snap-in lips on a side wall have overhangs inside the groove — place them on a top face or use an open channel on side walls")
+
+    segs = len(path) - 1
+    kind_word = "Snap-in cable groove" if profile_kind == "snap" else "Open cable channel"
+    title = f"{kind_word} (Ø{D:g} mm, {total_len:.0f} mm)"
+    desc = (f"Cuts a {W:.1f} × {dep:.1f} mm {'snap-in wire groove' if profile_kind == 'snap' else 'cable channel'} "
+            f"along {segs} segment{'s' if segs != 1 else ''} ({total_len:.1f} mm total) for a Ø{D:g} mm cable"
+            + (f", with {w_mouth:.1f} mm 45° support-free snap lips." if profile_kind == "snap"
+               else (", with a 45° printable roof on the vertical wall." if side_roof_added else ".")))
+    edit = _edit(
+        edit_id, "hand_cable_channel", title, desc, pieces, op="cut", param=None,
+        intent=_intent("cable_channel", {
+            "profile_kind": profile_kind, "cable_mm": round(D, 2), "width_mm": W,
+            "mouth_mm": w_mouth, "depth_mm": dep, "length_mm": round(total_len, 1),
+            "segments": segs,
+        }, shapes),
+    )
+    edit.update(
+        profile_kind=profile_kind, cable_mm=round(D, 2), width_mm=W, mouth_mm=w_mouth,
+        depth_mm=dep, length_mm=round(total_len, 1), segments=segs,
+        wall_left_mm=round(max(0.0, float(min_t - dep)), 2),
+        side_roof=side_roof_added, warnings=warnings,
+    )
+    return edit
