@@ -1037,4 +1037,42 @@ const threadPlace = createPlacement(threadTool, { pattern: true });
 threadTool.fresh = () => ({ point: null });
 threadTool.onPick = (hit, store, services) => threadPlace.pick(hit, store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool, labelplate: labelPlateTool, alignpeg: alignPegTool, dovetail: dovetailTool, cable: cableTool, thread: threadTool };
+// ---------- Diamond knurling & grip flutes (T-716) ----------
+
+const knurlState = { pattern: "diamond", pitch: 2.5, depth: 0.7, margin: null, point: null, edit: null, error: null, busy: false };
+export const knurlTool = makeTool("knurl", knurlState,
+  (s, services) => call(services, "hand_knurl", {
+    point: knurlState.point, up: TOOLS_UP, pattern: knurlState.pattern, pitch: knurlState.pitch,
+    depth: knurlState.depth, margin: knurlState.margin, profile: toolsProfile(s),
+  }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const num = (key, label, opts) => NumberField({
+      label, value: st[key], units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) set({ [key]: v }); },
+    });
+    const optNum = (key, label, opts) => NumberField({
+      label, value: st[key] ?? "", units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null)) set({ [key]: v }); },
+    });
+    body.append(
+      h("p", { class: "ui-hint" }, t("hand.knurl.how")),
+      SegmentedControl({
+        label: t("hand.knurl.pattern"), size: "small", value: st.pattern,
+        options: ["diamond", "flutes"].map((v) => ({ value: v, label: t(`hand.knurl.${v}`) })),
+        onChange: (v) => set({ pattern: v }),
+      }),
+      h("p", { class: "ui-hint" }, t(`hand.knurl.${st.pattern}.line`)),
+      h("div", { class: "shop-fields" },
+        num("pitch", t("hand.knurl.pitch"), { min: 1.5, max: 8 }),
+        num("depth", t("hand.knurl.depth"), { min: 0.3, max: 1.8 }),
+        optNum("margin", t("hand.knurl.margin"), { min: 0, max: 5 })),
+      h("p", { class: "ui-hint" }, t("hand.knurl.marginHint")),
+    );
+    status(tool, body, store, services, st.point ? null : t("hand.knurl.pick"));
+  });
+knurlTool.fresh = () => ({ point: null });
+knurlTool.onPick = pickAt(knurlTool);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool, labelplate: labelPlateTool, alignpeg: alignPegTool, dovetail: dovetailTool, cable: cableTool, thread: threadTool, knurl: knurlTool };

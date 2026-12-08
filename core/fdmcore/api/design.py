@@ -744,6 +744,28 @@ def hand_thread(point, up, kind: str = "external", diameter: float = 10.0, pitch
     return _hand(edit)
 
 
+def hand_knurl(point, up, pattern: str = "diamond", pitch: float = 2.5, depth: float = 0.7,
+               margin: float | None = None, profile: dict | None = None) -> dict:
+    """The Tools mode's Diamond knurling & vertical grip flutes (T-716): cuts support-free 45° diamond knurling
+    (mesh-only for STL/3MF) or vertical grip flutes (exact in STEP) around the upright cylindrical knob face
+    clicked at ``point`` (part coordinates) for build direction ``up``."""
+    from ..handshapes import knurl_edit
+    from ..regions import find_regions
+
+    s = _S._require()
+    if s.regions is None:
+        s.regions = find_regions(s.mesh)
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    mg = None if margin in (None, "") else float(margin)
+    edit = knurl_edit(
+        s.mesh, _load._features(), point, up, pattern, float(pitch), float(depth), mg, p,
+        edit_id=_hand_id("knurl", [round(v, 2) for v in point], pattern, round(float(pitch), 2),
+                         round(float(depth), 2), mg),
+    )
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while
