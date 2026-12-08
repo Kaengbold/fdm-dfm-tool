@@ -1657,6 +1657,24 @@ def add_align_peg(point: list[float], output_path: str, up: list[float], kind: s
 
 
 @server.tool()
+def add_dovetail(point: list[float], output_path: str, up: list[float], kind: str = "rail", width: float = 16.0,
+                 length: float = 24.0, depth: float = 4.5, flank_deg: float = 45.0, clearance: float | None = None,
+                 end_stop: bool = False, angle: float = 0.0, printer: str = "bambu_p1s", material: str = "pla",
+                 nozzle: str = "0.4", pattern: dict | None = None) -> dict:
+    """The app's Tools mode Sliding dovetail (T-713): adds a male dovetail rail (``kind="rail"``) or cuts a
+    matching female dovetail slot (``kind="slot"``) at ``point`` (part coordinates) for detachable mounts, with
+    printable ``flank_deg`` (45°–65°) flanks, per-face sliding ``clearance`` (default 0.25 mm), inner-corner
+    reliefs on female slots and optional ``end_stop``. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_dovetail(point, up, kind, width, length, depth, flank_deg, clearance, end_stop, angle,
+                             _profile(printer, material, nozzle), pattern)
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "kind": edit.get("kind", kind), "width_mm": edit.get("width_mm", width),
+            "length_mm": edit.get("length_mm", length), "depth_mm": edit.get("depth_mm", depth),
+            "clearance_mm": edit.get("clearance_mm"),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1777,6 +1795,7 @@ API_TOOLS = {
     "hand_hole_plug": "add_hole_plug",
     "hand_label_plate": "add_label_plate",
     "hand_align_peg": "add_align_peg",
+    "hand_dovetail": "add_dovetail",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }
