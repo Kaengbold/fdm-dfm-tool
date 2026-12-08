@@ -12,3 +12,7 @@ e2e-output/
 vendor/
 # OrcaSlicer's log when it is run from this folder (our own calls run it in a temp folder)
 00000.log
+# Profiler dumps (they hold local file paths)
+*.out
+*.prof
+*.pstats
