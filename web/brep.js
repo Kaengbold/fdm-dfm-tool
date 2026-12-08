@@ -441,13 +441,25 @@ const CORNER_OPS = ["fillet", "chamfer"];
 // pieces, took a minute and 1.8 GB on a small knob and still came out wrong (T-535). Leave such a change out instead.
 const MAX_FACET_PIECES = 8;
 
+/** ``shape`` turned about the origin by ``rotation`` (3 × 3 rows, new point = rotation · old point): the Tools mode's
+ * "Which way up?" (T-729) turns the part itself, so the edits made after it are in the turned part's coordinates. */
+export function turnedSolid(oc, shape, rotation) {
+  const [a, b, c] = rotation;
+  const trsf = new oc.gp_Trsf();
+  trsf.SetValues(a[0], a[1], a[2], 0, b[0], b[1], b[2], 0, c[0], c[1], c[2], 0);
+  return new oc.BRepBuilderAPI_Transform(shape, trsf, true, false).Shape();
+}
+
 /**
  * ``edits`` ([{id, title, op, mesh, pieces, piece_ops?, intent?}], part coordinates) applied to ``solid``: rounds
  * and chamfers first (they name faces of the solid as read), then every addition, then every cut. Returns
  * {shape, notes: [{id, title, how: "exact" | "mesh" | "skipped", why?, scale?}]} (``scale``: a round or chamfer made
- * smaller than planned, as a fraction). ``exact: false`` forces the mesh path.
+ * smaller than planned, as a fraction). ``exact: false`` forces the mesh path. A ``{op: "turn", rotation}`` entry
+ * (first, T-729) turns the solid before anything else and gets no note.
  */
 export function applyEdits(oc, solid, edits, { exact = true } = {}) {
+  for (const e of edits) if (e.op === "turn") solid = turnedSolid(oc, solid, e.rotation);
+  edits = edits.filter((e) => e.op !== "turn");
   const notes = new Map(edits.map((e) => [e, { id: e.id, title: e.title, how: exact && e.intent ? "exact" : "mesh" }]));
   for (const e of edits) {
     if (e.mesh_only) {

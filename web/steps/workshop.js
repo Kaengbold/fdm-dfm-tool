@@ -1,7 +1,8 @@
 // The Tools mode's step (T-661): feedback on a design made for another process (often injection moulding) so it prints
-// well and holds. Design changes only, placed by hand; nothing here touches slicer settings. The part is checked as it
-// lies in the file, for the printer and material picked at the top (the ones from before, else a common printer and
-// PLA): its problems with their design fixes, and the rounds and chamfers worth adding. The tools open from cards
+// well and holds. Design changes only, placed by hand; nothing here touches slicer settings. The part is checked lying
+// the way it will print ("Which way up?" turns the part itself first, T-729; else as it lies in the file), for the
+// printer and material picked at the top (the ones from before, else a common printer and PLA): its problems with
+// their design fixes, and the rounds and chamfers worth adding. The tools open from cards
 // (Tolerances & fits as its own step; the hand tools here in the panel: handtools.js, T-662 / T-663, and handmore.js,
 // T-666 …), grouped by what they're for. Every change waits in one batch, shown as ghosts on the part,
 // until Apply changes makes it real (web/geometry.js, the same safety checks as Problems); then the next tool works on
@@ -25,6 +26,7 @@ import { MORE_TOOLS } from "./handmore.js";
 import { splitTool } from "./tools/split.js";
 import { stepNoteLines } from "./done.js";
 import { ghostLabels, toolDemo, toolIcon, toolPicture } from "./problemanim.js";
+import { IDENTITY, QUICK_TURNS, faceDown, isIdentity, mul, tidy, transpose, turnSoup } from "./tools/turn.js";
 
 const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
 
@@ -90,6 +92,9 @@ const partKey = (p) => (p ? `${p.name}|${p.volume}` : "");
 let ghostKey = null;
 let framed = false;
 let stepNotes = null; // {count, lines}: what the last STEP download couldn't make exactly, for that many changes
+let turnPick = false; // "Put a face on the bed" waits for a click on a flat face (T-729)
+let turnNote = null; // why the last such click didn't turn the part
+let turnOpts = null; // {key, list}: the engine's best ways up for this part, printer and material
 
 const keyOf = (store) => JSON.stringify([store.deps("model", "profile"), toolsProfile(store.get())]);
 const designItems = (s) => s.pending.filter((p) => p.kind === "design");
@@ -254,6 +259,111 @@ function showGhosts(store, services, hoverFix = null) {
   } else {
     services.stage.clearGhostLabels();
   }
+}
+
+/** Turning is for the part before it's changed: applied and waiting changes are placed in the coordinates they were
+ * made in (and a STEP part's edits replay on its turned solid), so they'd land in the wrong place after a turn. */
+function canTurn(s, services) {
+  const src = services.getPart?.();
+  return !s.design.length && !designItems(s).length && !(src?.stepEdits ?? []).some((e) => e.op !== "turn");
+}
+
+/** Turn the part itself by ``rotation`` (T-729): the turned triangles go in the engine and on the stage like an applied
+ * change, so the check, the tools and every pick see the part as it prints, with up = +Z as before. The total turn
+ * from the file rides on the part (``turn``); a STEP part carries it as a first ``turn`` edit for the write-back. */
+async function turnPart(rotation, name, store, services) {
+  const s = store.get();
+  if (work || !canTurn(s, services)) return;
+  turnPick = false;
+  turnNote = null;
+  work = t("workshop.turn.turning");
+  error = null;
+  services.rerender();
+  try {
+    const src = services.getPart?.() ?? {};
+    const turn = tidy(mul(rotation, s.part.turn ?? IDENTITY));
+    const turned = !isIdentity(turn);
+    const step = src.stepBytes ? { stepEdits: turned ? [{ id: "turn", op: "turn", title: "turn", rotation: turn }] : [] } : {};
+    const fileName = /\.stl$/i.test(s.part.name) ? s.part.name : `${(s.part.original ?? s.part.name).replace(/\.(stl|3mf|step|stp)$/i, "")}.stl`;
+    const part = await loadSoup(turnSoup(services.stage.partTriangles(), rotation), fileName, { ...src, ...step }, s, services);
+    Object.assign(part, { turn: turned ? turn : null, turnName: turned ? name : null });
+    ownPart = partKey(part);
+    turnOpts = null;
+    store.set({ part }, { undoable: false });
+  } catch (e) {
+    if (!(e instanceof Cancelled)) error = e.message;
+  } finally {
+    work = null;
+    services.rerender();
+  }
+}
+
+/** A click while "Put a face on the bed" waits: a flat face goes down onto the bed. */
+function pickBedFace(hit, store, services) {
+  const normal = hit.kind === "face" && hit.info?.kind === "flat" ? hit.info.normal : null;
+  if (!normal) {
+    turnNote = t("workshop.turn.notFlat");
+    services.rerender();
+    return;
+  }
+  turnPart(faceDown(normal), null, store, services);
+}
+
+async function suggestTurns(store, services) {
+  if (work) return;
+  const key = keyOf(store);
+  work = t("workshop.turn.finding");
+  error = null;
+  services.rerender();
+  try {
+    const r = await services.engine.call("orientations", { profile: toolsProfile(store.get()), top: 3 });
+    turnOpts = { key, list: (r.orientations ?? []).map((o) => ({ name: o.label, up: o.up, rotation: o.rotation, support: o.support_summary })) };
+  } catch (e) {
+    if (!(e instanceof Cancelled)) error = e.message;
+  } finally {
+    work = null;
+    services.rerender();
+  }
+}
+
+/** "Which way up?" (T-729): turn the part the way it prints before using the tools, by a face to put on the bed, a
+ * quarter turn, or one of the engine's best ways up (shown on the bed while pointed at). */
+function turnBox(store, services) {
+  const s = store.get();
+  const now = s.part.turnName ? t("workshop.turn.nowNamed", { name: s.part.turnName }) : t(s.part.turn ? "workshop.turn.nowTurned" : "workshop.turn.nowFile");
+  const sec = h("section", { class: "shop-sec shop-turn", dataset: { role: "shop-turn" } }, h("h3", {}, t("workshop.turn.title")),
+    h("p", { class: "ui-hint" }, t("workshop.turn.hint")), h("p", { class: "shop-turn__now", dataset: { role: "shop-turn-now" } }, now));
+  if (!canTurn(s, services)) {
+    sec.append(h("p", { class: "ui-hint", dataset: { role: "shop-turn-locked" } }, t("workshop.turn.locked")));
+    return sec;
+  }
+  const busy = Boolean(work);
+  const button = (role, label, onClick, variant = "secondary") => {
+    const b = Button({ label, size: "small", variant, disabled: busy, onClick });
+    b.dataset.role = role;
+    b.dataset.focusKey = role;
+    return b;
+  };
+  const quick = (k) => button(`shop-turn-${k}`, t(`workshop.turn.${k}`), () => turnPart(QUICK_TURNS[k], null, store, services));
+  sec.append(h("div", { class: "shop-turn__buttons" },
+    button("shop-turn-face", t(turnPick ? "workshop.turn.stopFace" : "workshop.turn.face"), () => { turnPick = !turnPick; turnNote = null; services.rerender(); }, turnPick ? "primary" : "secondary"),
+    quick("forward"), quick("side"), quick("flip")));
+  if (turnPick) sec.append(h("p", { class: turnNote ? "is-warn" : "ui-hint", role: "status", dataset: { role: "shop-turn-pick" } }, turnNote ?? t("workshop.turn.faceHint")));
+  const opts = turnOpts?.key === keyOf(store) ? turnOpts.list : null;
+  if (opts?.length) {
+    sec.append(h("p", { class: "ui-hint" }, t("workshop.turn.optionsHint")), h("div", { class: "shop-turn__opts", dataset: { role: "shop-turn-options" } }, opts.map((o) => {
+      const b = button("shop-turn-option", o.support ? t("workshop.turn.option", { name: o.name, support: o.support }) : o.name, () => turnPart(o.rotation, o.name, store, services));
+      b.addEventListener("mouseenter", () => services.stage.orient(o.up));
+      b.addEventListener("focus", () => services.stage.orient(o.up));
+      b.addEventListener("mouseleave", () => services.stage.orient(null));
+      b.addEventListener("blur", () => services.stage.orient(null));
+      return b;
+    })));
+  } else {
+    sec.append(h("div", { class: "shop-turn__buttons" }, button("shop-turn-best", t("workshop.turn.best"), () => suggestTurns(store, services), "ghost")));
+  }
+  if (s.part.turn) sec.append(h("div", { class: "shop-turn__buttons" }, button("shop-turn-reset", t("workshop.turn.reset"), () => turnPart(transpose(s.part.turn), null, store, services), "ghost")));
+  return sec;
 }
 
 function frameFinding(f, services) {
@@ -526,7 +636,9 @@ function wire(store, services) {
   if (wired || !services.picker) return;
   wired = true;
   services.picker.on("pick", (hit) => {
-    if (store.get().step !== "workshop" || !active || !hit?.point || TOOLS[active].state.busy) return;
+    if (store.get().step !== "workshop" || !hit?.point) return;
+    if (!active && turnPick && !work) { pickBedFace(hit, store, services); return; }
+    if (!active || TOOLS[active].state.busy) return;
     lastPick = { point: hit.point, normal: hit.info?.normal ?? services.stage.surfaceNormalAt(hit.point) };
     TOOLS[active].onPick?.(hit, store, services);
   });
@@ -568,7 +680,7 @@ registerStep("workshop", {
       stage.append(viewBar(services));
       return;
     }
-    body.append(h("p", { class: "ui-hint" }, t("workshop.intro")), setupRow(store));
+    body.append(h("p", { class: "ui-hint" }, t("workshop.intro")), setupRow(store), turnBox(store, services));
     workLine();
     const batch = batchBox(store, services);
     if (batch) body.append(batch);
@@ -587,6 +699,9 @@ registerStep("workshop", {
   leave({ services }) {
     if (active) TOOLS[active].reset(services);
     active = null;
+    turnPick = false;
+    turnNote = null;
+    services.stage.orient(null);
     lastPick = null;
     cutAnchorKey = null;
     services.stage.onViewChange = null;

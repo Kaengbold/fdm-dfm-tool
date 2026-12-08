@@ -46,6 +46,12 @@
 .shop-batch { display: grid; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--accent); border-radius: var(--r); background: var(--surface-raised); }
 .shop-batch p { margin: 0; }
 .shop-downloads { flex-wrap: wrap; }
+/* Which way up? (T-729): turn buttons wrap; the engine's best ways up stack, one per line. */
+.shop-turn p { margin: 0; }
+.shop-turn__now { font-size: var(--fs-sm); font-weight: var(--fw-bold); }
+.shop-turn__buttons { display: flex; flex-wrap: wrap; gap: var(--s-1); }
+.shop-turn__opts { display: grid; gap: var(--s-1); }
+.shop-turn__opts .ui-btn { justify-content: flex-start; text-align: left; }
 .shop-hand { padding: var(--s-3); border: 1px solid var(--line-strong); border-radius: var(--r); }
 .shop-hand__head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
 .shop-pick { margin: 0; padding: var(--s-2) var(--s-3); border-radius: var(--r); background: var(--accent-soft); font-size: var(--fs-sm); }
