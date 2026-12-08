@@ -195,6 +195,7 @@ export const TOOL_ICONS = {
   split: ["M4 6h6v12H4z", "M14 6h6v12h-6z", "M12 3v18"],
   text: ["M5 6h14", "M12 6v13", "M9 19h6"],
   labelplate: ["M4 6l2-2h12l2 2v12l-2 2H6l-2-2z", "M8 10h8", "M8 14h6"],
+  knurl: ["M6 5h12v14H6z", "M6 9l4-4", "M6 15l10-10", "M10 19l8-8", "M6 15l4 4", "M6 9l10 10", "M10 5l8 8"],
 };
 
 /** Small inline SVG icon for a tool card in TOOL_CARDS. */
@@ -445,6 +446,11 @@ function drawToolScene(id) {
         s("line", { x1: 16, y1: 64, x2: 204, y2: 64, class: "pa-bed" }),
         s("rect", { x: 36, y: 48, width: 148, height: 16, rx: 2, class: "pa-part" }),
         s("path", { d: "M82 48 L82 42 L76 38 L82 34 L76 30 L82 26 L76 22 L82 18 L88 12 L132 12 L138 18 L144 22 L138 26 L144 30 L138 34 L144 38 L138 42 L138 48 Z", class: "pa-fix-add" }));
+    case "knurl":
+      return svg(base,
+        s("line", { x1: 16, y1: 64, x2: 204, y2: 64, class: "pa-bed" }),
+        s("rect", { x: 64, y: 12, width: 92, height: 52, rx: 4, class: "pa-part" }),
+        s("path", { d: "M72 20 L112 56 M92 20 L132 56 M112 20 L148 52 M148 20 L108 56 M128 20 L88 56 M108 20 L72 52", class: "pa-fix-cut", style: "fill:none;stroke-width:2.5" }));
     default:
       return null;
   }
@@ -718,6 +724,14 @@ export function ghostLabels(toolId, edit, translate = t) {
         push(translate("hand.label.clearance", { mm: fmt2(edit.clearance_mm) }), "info");
       }
       wallLeft();
+      break;
+    case "knurl":
+      if (edit.diameter_mm != null && edit.teeth != null) {
+        push(translate("hand.label.knurlTeeth", { d: fmt1(edit.diameter_mm), count: edit.teeth }), "main");
+      }
+      if (edit.depth_mm != null) {
+        push(translate("hand.label.depth", { mm: fmt2(edit.depth_mm) }), "info");
+      }
       break;
     default:
       break;

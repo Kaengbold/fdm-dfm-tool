@@ -449,7 +449,13 @@ const MAX_FACET_PIECES = 8;
  */
 export function applyEdits(oc, solid, edits, { exact = true } = {}) {
   const notes = new Map(edits.map((e) => [e, { id: e.id, title: e.title, how: exact && e.intent ? "exact" : "mesh" }]));
-  for (const e of edits) if (!e.intent) notes.get(e).why = "no exact description of this change";
+  for (const e of edits) {
+    if (e.mesh_only) {
+      Object.assign(notes.get(e), { how: "skipped", why: e.mesh_only_reason ?? "mesh-only texture (exports cleanly as STL/3MF; too many small faces for STEP)" });
+    } else if (!e.intent) {
+      notes.get(e).why = "no exact description of this change";
+    }
+  }
   const toMesh = (e, err) => Object.assign(notes.get(e), { how: "mesh", why: err?.message ?? String(err) });
   const isFaceCorner = (e) => CORNER_OPS.includes(e.intent?.op) && Boolean(e.intent.refs?.edges?.some((x) => x.faces));
   let shape = solid;
