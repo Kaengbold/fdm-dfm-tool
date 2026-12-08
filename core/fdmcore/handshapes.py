@@ -5003,3 +5003,219 @@ def align_peg_edit(
     if wall is not None:
         edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
     return edit
+
+
+# ---------------------------------------------------------------- T-713 sliding dovetail rail and slot
+
+DOVETAIL_KINDS = ("rail", "slot")
+DOVETAIL_WIDTH_RANGE = (8.0, 60.0)
+DOVETAIL_LENGTH_RANGE = (6.0, 150.0)
+DOVETAIL_DEPTH_RANGE = (2.5, 15.0)
+DOVETAIL_ANGLE_RANGE = (45.0, 65.0)  # flank angle from face plane: 45°–65° keeps overhang ≤ 45° from vertical
+DOVETAIL_CLEARANCE_RANGE = (0.1, 0.6)  # per-face sliding clearance (mm)
+DOVETAIL_DEFAULT_CLEARANCE_MM = 0.25  # per-face sliding clearance (research/tools_round3.md §C.17, unverified)
+DOVETAIL_RELIEF_MM = 0.4  # inner-corner relief pocket depth so nozzle corner rounding never jams the male rail
+
+
+def dovetail_edit(
+    mesh: Mesh,
+    point,
+    up,
+    kind: str = "rail",
+    width: float = 16.0,
+    length: float = 24.0,
+    depth: float = 4.5,
+    flank_deg: float = 45.0,
+    clearance: float | None = None,
+    end_stop: bool = False,
+    angle: float = 0.0,
+    profile=None,
+    edit_id: str = "hand-dovetail",
+) -> dict:
+    """Sliding dovetail mount on a clicked flat face (T-713):
+    - ``kind="rail"``: adds a male trapezoidal dovetail rail (wide top ``width``, height ``depth``, printable
+      ``flank_deg`` flanks from 45°–65° so overhang stays ≤ 45°) with optional positive end stop.
+    - ``kind="slot"``: cuts a matching female dovetail groove with ``clearance`` mm per-face sliding gap (default
+      from calibrated sliding fit or 0.25 mm), inner-corner relief pockets so nozzle corner rounding never jams,
+      and optional closed end stop.
+    Exact prisms for the STEP write-back."""
+    from .features import _edit, _intent, _prism, _prism_shape
+    from .handedits import _ear_clip, _face_frame, _ring_prism
+    from .profile import Profile, load_data
+
+    if kind not in DOVETAIL_KINDS:
+        raise ValueError(f"kind must be one of {DOVETAIL_KINDS}")
+    W = float(np.clip(width, *DOVETAIL_WIDTH_RANGE))
+    L = float(np.clip(length, *DOVETAIL_LENGTH_RANGE))
+    H = float(np.clip(depth, *DOVETAIL_DEPTH_RANGE))
+    flank = float(np.clip(flank_deg, *DOVETAIL_ANGLE_RANGE))
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+    max_oh = float(prof.material.get("max_overhang_deg", 45.0))
+
+    if clearance in (None, ""):
+        # Derive per-face sliding clearance from calibrated sliding fit when set, else 0.25 mm (research/tools_round3.md §C.17).
+        user_gaps = prof.material.get("fit_gap_mm") or {}
+        if "sliding" in user_gaps:
+            clr = float(np.clip(float(user_gaps["sliding"]) * 0.65, *DOVETAIL_CLEARANCE_RANGE))
+        else:
+            clr = DOVETAIL_DEFAULT_CLEARANCE_MM
+    else:
+        clr = float(np.clip(float(clearance), *DOVETAIL_CLEARANCE_RANGE))
+    clr = round(clr, 2)
+
+    rad_f = np.radians(flank)
+    w_neck = W - 2.0 * H / float(np.tan(rad_f))
+    if w_neck < 3.0:
+        max_h = round((W - 3.0) * float(np.tan(rad_f)) / 2.0, 1)
+        raise ValueError(
+            f"A {H:g} mm deep {flank:g}° dovetail leaves almost no neck on a {W:g} mm width: "
+            f"use depth ≤ {max_h:g} mm or make it wider"
+        )
+
+    p, n = clicked_face(mesh, point, "dovetail rail" if kind == "rail" else "dovetail slot")
+    up_v = np.asarray(up, float)
+    up_v = up_v / max(float(np.linalg.norm(up_v)), 1e-12)
+    u, v = _face_frame(n, up_v, float(angle))
+    # Cross-section lies in (v, n); slide axis is u.
+    stop_t = round(max(2.0, 4.0 * lw), 2)
+    warnings: list[str] = []
+
+    if kind == "rail":
+        t_back = thickness_at(mesh, p, -n)
+        if t_back < 0.6:
+            raise ValueError("The wall is too thin here to anchor a dovetail rail")
+        ring2d = np.array([
+            [-w_neck / 2.0, -OUT_MM],
+            [w_neck / 2.0, -OUT_MM],
+            [w_neck / 2.0, 0.0],
+            [W / 2.0, H],
+            [-W / 2.0, H],
+            [-w_neck / 2.0, 0.0],
+        ], float)
+        caps = _ear_clip(ring2d)
+        if caps is None:
+            raise ValueError("Could not build the dovetail rail profile")
+        to_part = lambda pts: p + pts[..., :1] * v + pts[..., 1:2] * n + pts[..., 2:3] * u
+        tri = to_part(_ring_prism(ring2d, caps, -L / 2.0, L / 2.0))
+        pieces: list[np.ndarray] = [tri if Mesh(tri).volume() > 0 else tri[:, ::-1]]
+        bot_pts = [p + v * q[0] + n * q[1] - u * (L / 2.0) for q in ring2d]
+        shapes: list[dict] = [_prism_shape(bot_pts, u * L, add=True)]
+
+        if end_stop:
+            stop_ring = np.array([
+                [-W / 2.0, -OUT_MM],
+                [W / 2.0, -OUT_MM],
+                [W / 2.0, H],
+                [-W / 2.0, H],
+            ], float)
+            scaps = _ear_clip(stop_ring)
+            s_lo, s_hi = -L / 2.0 - stop_t, -L / 2.0 + 0.1
+            stri = to_part(_ring_prism(stop_ring, scaps, s_lo, s_hi))
+            pieces.append(stri if Mesh(stri).volume() > 0 else stri[:, ::-1])
+            sbot = [p + v * q[0] + n * q[1] + u * s_lo for q in stop_ring]
+            shapes.append(_prism_shape(sbot, u * (s_hi - s_lo), add=True))
+
+        # Printability orientation warnings
+        overhang_from_v = 90.0 - flank
+        nd = float(n @ up_v)
+        if nd < -0.7:
+            warnings.append("This dovetail rail faces down toward the bed and will overhang in mid-air: put it on a top or side face")
+        elif nd > 0.7 and overhang_from_v > max_oh + 1.0:
+            warnings.append(f"The {flank:g}° flanks overhang {overhang_from_v:.0f}° from vertical (above {max_oh:g}° for this material): raise the flank angle")
+        elif abs(nd) <= 0.7 and abs(float(u @ up_v)) < 0.5:
+            # Sliding horizontally along a vertical wall: the lower flank overhangs at flank_deg from vertical.
+            if flank > max_oh + 1.0:
+                warnings.append(f"Sliding horizontally on a side wall puts a {flank:g}° overhang under the rail: turn it 90° to slide vertically for zero overhang")
+
+        title = f"Dovetail rail ({W:g} × {L:g} mm, {flank:g}°)"
+        desc = (f"Adds a male {W:g} mm wide × {H:g} mm tall × {L:g} mm long sliding dovetail rail ({w_neck:.1f} mm neck, "
+                f"{flank:g}° flanks{', with end stop' if end_stop else ''}). Pair with a matching {W:g} × {H:g} mm "
+                f"dovetail slot on the mating part.")
+        edit = _edit(
+            edit_id, "hand_dovetail", title, desc, pieces, op="add", param=None,
+            intent=_intent("dovetail", {
+                "kind": "rail", "width_mm": round(W, 2), "neck_mm": round(w_neck, 2),
+                "length_mm": round(L, 2), "depth_mm": round(H, 2), "flank_deg": round(flank, 1),
+                "clearance_mm": clr, "end_stop": bool(end_stop), "angle_deg": round(float(angle), 1),
+            }, shapes),
+        )
+        edit.update(kind="rail", width_mm=round(W, 2), neck_mm=round(w_neck, 2), length_mm=round(L, 2),
+                    depth_mm=round(H, 2), flank_deg=round(flank, 1), clearance_mm=clr, end_stop=bool(end_stop),
+                    warnings=warnings)
+        return edit
+
+    # Female dovetail slot (op="cut")
+    axis = -n
+    t_back = thickness_at(mesh, p, axis)
+    slot_d = round(H + clr, 2)
+    relief = DOVETAIL_RELIEF_MM
+    min_back = max(1.2, 3.0 * lw)
+    if t_back < slot_d + relief + min_back - 1e-6:
+        raise ValueError(
+            f"The wall is only {t_back:.1f} mm thick here: a {H:g} mm dovetail slot needs at least "
+            f"{slot_d + relief + min_back:.1f} mm of plastic behind it — make it shallower or pick a thicker face"
+        )
+    # Perpendicular clearance offset along the angled flanks: horizontal shift = clr / sin(flank).
+    off_v = clr / float(np.sin(rad_f))
+    hw_mouth = w_neck / 2.0 + off_v
+    hw_floor = W / 2.0 + off_v
+    rel_w = min(0.8, hw_floor * 0.25)
+
+    # 12-point CCW cross-section in (v, z_in): trapezoid + twin corner relief notches at the acute floor corners.
+    ring2d = np.array([
+        [-hw_mouth, -OUT_MM],
+        [hw_mouth, -OUT_MM],
+        [hw_mouth, 0.0],
+        [hw_floor, slot_d],
+        [hw_floor, slot_d + relief],
+        [hw_floor - rel_w, slot_d + relief],
+        [hw_floor - rel_w, slot_d],
+        [-hw_floor + rel_w, slot_d],
+        [-hw_floor + rel_w, slot_d + relief],
+        [-hw_floor, slot_d + relief],
+        [-hw_floor, slot_d],
+        [-hw_mouth, 0.0],
+    ], float)
+    caps = _ear_clip(ring2d)
+    if caps is None:
+        raise ValueError("Could not build the dovetail slot profile")
+    s_lo = (-L / 2.0 + stop_t) if end_stop else (-L / 2.0)
+    s_hi = L / 2.0
+    if s_hi - s_lo < 2.0:
+        raise ValueError("The dovetail slot is too short for an end stop: increase its length")
+
+    to_part = lambda pts: p + pts[..., :1] * v + pts[..., 1:2] * axis + pts[..., 2:3] * u
+    tri = to_part(_ring_prism(ring2d, caps, s_lo, s_hi))
+    pieces = [tri if Mesh(tri).volume() > 0 else tri[:, ::-1]]
+    bot_pts = [p + v * q[0] + axis * q[1] + u * s_lo for q in ring2d]
+    shapes = [_prism_shape(bot_pts, u * (s_hi - s_lo), add=False)]
+
+    # Printability & thickness checks
+    wall_behind = round(t_back - (slot_d + relief), 2)
+    overhang_from_v = 90.0 - flank
+    nd = float(n @ up_v)
+    if nd < -0.7:
+        warnings.append("This dovetail slot opens downward: its wide floor bridges across the opening — print it facing up or vertically")
+    elif nd > 0.7 and overhang_from_v > max_oh + 1.0:
+        warnings.append(f"The {flank:g}° slot walls lean {overhang_from_v:.0f}° from vertical (above {max_oh:g}° for this material): raise the flank angle")
+    elif abs(nd) <= 0.7 and abs(float(u @ up_v)) < 0.5:
+        if flank > max_oh + 1.0:
+            warnings.append(f"A horizontal dovetail slot on a side wall has a {flank:g}° ceiling overhang: turn it 90° to slide vertically for zero overhang")
+
+    title = f"Dovetail slot ({W:g} × {L:g} mm, {clr:g} mm gap)"
+    desc = (f"Cuts a female {W:g} × {H:g} mm sliding dovetail groove ({slot_d:g} mm deep with {clr:g} mm per-face "
+            f"sliding clearance, {flank:g}° printable flanks, {relief:g} mm inner-corner relief pockets"
+            f"{', closed end stop' if end_stop else ''}).")
+    edit = _edit(
+        edit_id, "hand_dovetail", title, desc, pieces, op="cut", param=None,
+        intent=_intent("dovetail", {
+            "kind": "slot", "width_mm": round(W, 2), "neck_mm": round(w_neck, 2),
+            "length_mm": round(L, 2), "depth_mm": slot_d, "flank_deg": round(flank, 1),
+            "clearance_mm": clr, "end_stop": bool(end_stop), "angle_deg": round(float(angle), 1),
+        }, shapes),
+    )
+    edit.update(kind="slot", width_mm=round(W, 2), neck_mm=round(w_neck, 2), length_mm=round(L, 2),
+                depth_mm=slot_d, flank_deg=round(flank, 1), clearance_mm=clr, end_stop=bool(end_stop),
+                wall_left_mm=wall_behind, warnings=warnings)
+    return edit

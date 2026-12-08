@@ -1672,7 +1672,7 @@ def _tools_open(page, site: str, sample: str, name: str) -> None:
 
 INSIDE_GHOST_COLOR = {"gaps": "red", "hole": "red", "roof": "red", "magnet": "red", "hinge": "red", "bridge": "green", "hollow": "red",
                       "nutslot": "red", "footrecess": "red", "keyhole": "red", "ziptie": "red", "pressfit": "red", "vent": "red",
-                      "holeplug": "green", "alignpeg": "red"}
+                      "holeplug": "green", "alignpeg": "red", "dovetail": "red"}
 
 
 def _decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
@@ -2569,6 +2569,31 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"alignment pegs/sockets not exact in STEP: {notes}"
         done.append(f"align peg + round & oval sockets {net_ap:+.0f} mm³, exact in the STEP")
+        # T-713: Sliding dovetail rail (top face) + matching female slot with clearance & corner reliefs (bottom face)
+        # on a fresh solid_block.step, exact in STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "solid_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'solid_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=dovetail]").click()
+        page.wait_for_selector("[data-role=hand-dovetail]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [0, 0, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_dtr = page.locator("[data-role=hand-preview] b").inner_text()
+        assert title_dtr == "Dovetail rail (16 × 24 mm, 45°)", title_dtr
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        title_dts = _tools_place(page, "dovetail", [0, 0, 0], lambda: page.get_by_role("radio", name="Female slot").click())
+        assert "Dovetail slot" in title_dts, title_dts
+        net_dt = _tools_apply(page)
+        # Rail (+1242) minus slot with clearance & corner reliefs (−1460) ≈ −220 mm³
+        assert -400 < net_dt < -50, net_dt
+        notes = _tools_step(page)
+        assert not notes, f"dovetail rail/slot not exact in STEP: {notes}"
+        done.append(f"dovetail rail + slot {net_dt:+.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:
