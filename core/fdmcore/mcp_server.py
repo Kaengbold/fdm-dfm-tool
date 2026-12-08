@@ -1457,10 +1457,10 @@ def face_frame(point: list[float], up: list[float]) -> dict:
     return api.face_frame(point, up)
 
 
-def _save_and_load(mesh, output_path: str) -> dict:
+def _save_and_load(mesh, output_path: str, designed_supports: list[dict] | None = None) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
-    return {"saved": str(out), **_clean(api.load(out.read_bytes(), out.name, keep_together=True))}
+    return {"saved": str(out), **_clean(api.load(out.read_bytes(), out.name, keep_together=True, designed_supports=designed_supports))}
 
 
 def _save_and_load_edits(part, edits: list[dict], output_path: str) -> dict:
@@ -1468,8 +1468,12 @@ def _save_and_load_edits(part, edits: list[dict], output_path: str) -> dict:
     says which edits were refused and why, in words to pass on to the user."""
     from .booleans import apply_edits
 
+    existing = list(api._require().designed_supports) if api._session is not None else []
     refused: list[dict] = []
-    result = _save_and_load(apply_edits(part, edits, refused), output_path)
+    mesh = apply_edits(part, edits, refused)
+    refused_ids = {r["id"] for r in refused}
+    added_ds = [e["support"] for e in edits if e.get("role") == "designed_support" and e.get("support") and e.get("id") not in refused_ids]
+    result = _save_and_load(mesh, output_path, designed_supports=existing + added_ds)
     if refused:
         result["left_out"] = [f"Left out \"{r['title']}\": {r['reason']}." for r in refused]
     return result

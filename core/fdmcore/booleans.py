@@ -66,7 +66,7 @@ def _apply(part: Mesh, edits: list[dict], check: bool):
     """(result, None), or (None, (edit id, reason)) for the first edit that fails a check."""
     from manifold3d import Error
 
-    original = result = _to_manifold(part.triangles)
+    original = keep_base = result = _to_manifold(part.triangles)
     if original.status() != Error.NoError:
         raise ValueError(f"The part is not a closed (watertight) mesh: {original.status()}")
     pieces_before = _solids(original)
@@ -88,7 +88,13 @@ def _apply(part: Mesh, edits: list[dict], check: bool):
                 # Evaluate now: left to evaluate as one batch, manifold3d got 16 overlapping chamfer
                 # pieces wrong (the union lost 224 mm3 instead of adding 148, T-434).
                 step.status()
-            step = _drop_loose(step, original)
+            separate = op == "add" and e.get("role") == "designed_support"
+            if separate:
+                # A designed support can be a separate solid under a 1-layer Z gap (T-687): keep it.
+                for s in shapes:
+                    keep_base = keep_base + s
+            else:
+                step = _drop_loose(step, keep_base)
             if check:
                 reason = _step_problem(result, step, shapes, op, e, pieces_before)
                 if reason:
@@ -110,7 +116,7 @@ def _step_problem(before, after, shapes: list, op: str, edit: dict, pieces_befor
         return "it would add plastic instead of taking it away"
     if abs(change) > VOLUME_SLACK * sum(s.volume() for s in shapes) + VOLUME_TOL_MM3:
         return "it would change much more of the part than the change itself"
-    if edit.get("placed_by_user"):
+    if edit.get("placed_by_user") or edit.get("role") == "designed_support":
         return None
     lo0, hi0 = np.reshape(before.bounding_box(), (2, 3))
     lo1, hi1 = np.reshape(after.bounding_box(), (2, 3))

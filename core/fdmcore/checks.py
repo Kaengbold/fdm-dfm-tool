@@ -153,28 +153,138 @@ def orient(mesh: Mesh, rotation: np.ndarray) -> Mesh:
     return mesh.moved(t - [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
 
 
+def orient_designed_supports(mesh: Mesh, rotation: np.ndarray, supports: list[dict] | None) -> list[dict]:
+    """Transform part-frame designed-support metadata (``bbox`` / ``boxes``) into ``orient(mesh, rotation)``'s
+    print frame so ``run_checks`` and 3MF support-blocker export match the oriented part (T-687)."""
+    if not supports:
+        return []
+    rot = np.asarray(rotation, float)
+    t = mesh.triangles @ rot.T
+    lo, hi = t.reshape(-1, 3).min(axis=0), t.reshape(-1, 3).max(axis=0)
+    shift = np.array([-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -lo[2]])
+
+    def xform(box):
+        b0, b1 = np.asarray(box[0], float), np.asarray(box[1], float)
+        corners = np.array([[x, y, z] for x in (b0[0], b1[0]) for y in (b0[1], b1[1]) for z in (b0[2], b1[2])])
+        pts = corners @ rot.T + shift
+        return [pts.min(axis=0).tolist(), pts.max(axis=0).tolist()]
+
+    out = []
+    for ds in supports:
+        item = dict(ds)
+        if ds.get("bbox"):
+            item["bbox"] = xform(ds["bbox"])
+        if ds.get("boxes"):
+            item["boxes"] = [xform(b) for b in ds["boxes"]]
+        out.append(item)
+    return out
+
+
+def _ds_boxes(ds: dict) -> list:
+    boxes = ds.get("boxes")
+    if boxes:
+        return boxes
+    return [ds["bbox"]] if ds.get("bbox") else []
+
+
+def _center_in_box(box, outer, tol_xy: float, tol_z: float) -> bool:
+    c = (np.asarray(box[0], float) + np.asarray(box[1], float)) / 2
+    lo, hi = np.asarray(outer[0], float), np.asarray(outer[1], float)
+    tol = np.array([tol_xy, tol_xy, tol_z], float)
+    return bool(np.all(c >= lo - tol) and np.all(c <= hi + tol))
+
+
+def _designed_support_pad_at(z: float, dz: float, lh: float, designed_supports: list[dict], reach: float, DS: dict):
+    """2D XY zone supported at slice height ``z`` by designed supports whose top stops 1-2 layers below."""
+    max_gap_z = DS["support_gap_layers_max"] * lh + dz / 2 + 0.08
+    pads = []
+    for ds in designed_supports:
+        xy_pad = float(ds.get("xy_pad_mm", DS["overhang_xy_pad_mm"]))
+        for b in _ds_boxes(ds):
+            z0, z1 = float(b[0][2]), float(b[1][2])
+            if z0 < z and z1 <= z + 0.05 and (z - z1) <= max_gap_z:
+                pads.append(shapely.box(b[0][0], b[0][1], b[1][0], b[1][1]).buffer(reach + xy_pad, quad_segs=QUAD))
+    return shapely.union_all(pads) if pads else None
+
+
+def _in_designed_support(box, designed_supports: list[dict], tol_xy: float, tol_z: float, *, use_overall: bool = False) -> bool:
+    if not box or not designed_supports:
+        return False
+    for ds in designed_supports:
+        boxes = ([ds["bbox"]] if (use_overall and ds.get("bbox")) else _ds_boxes(ds))
+        if any(_center_in_box(box, b, tol_xy, tol_z) for b in boxes):
+            return True
+    return False
+
+
+def _braced_by_side_brace(box, designed_supports: list[dict]) -> bool:
+    """Whether a tall thin feature sits right beside a breakaway side brace covering at least 40% of its height."""
+    if not box or not designed_supports:
+        return False
+    a0, a1 = np.asarray(box[0], float), np.asarray(box[1], float)
+    ah = max(a1[2] - a0[2], 1e-6)
+    for ds in designed_supports:
+        if ds.get("kind") != "side_brace" or not ds.get("bbox"):
+            continue
+        b0, b1 = np.asarray(ds["bbox"][0], float), np.asarray(ds["bbox"][1], float)
+        xy_near = (a1[0] >= b0[0] - 1.0 and a0[0] <= b1[0] + 1.0 and a1[1] >= b0[1] - 1.0 and a0[1] <= b1[1] + 1.0)
+        z_overlap = min(a1[2], b1[2]) - max(a0[2], b0[2])
+        if xy_near and z_overlap >= 0.4 * ah:
+            return True
+    return False
+
+
+_DS_GAP_RULES = {"gap_fuses", "flat_gap_fuses"}
+_DS_THIN_RULES = {"too_thin_to_print", "fine_detail_rough", "single_line_wall", "weak_upright_pin", "tall_thin_feature"}
+
+
+def _filter_designed_support_findings(findings: list[dict], designed_supports: list[dict], profile: Profile, T: dict) -> list[dict]:
+    """Drop deliberate gap and thin-wall findings inside designed supports (T-687)."""
+    if not designed_supports:
+        return findings
+    DS = T["designed_supports"]
+    gap_xy = float(DS["gap_skip_xy_mm"])
+    gap_z = max(gap_xy, DS["support_gap_layers_max"] * profile.layer_height + 0.15)
+    wall_tol = float(DS["wall_skip_tol_mm"])
+    out = []
+    for f in findings:
+        rule, box = f["rule"], f.get("bbox")
+        if rule in _DS_GAP_RULES and _in_designed_support(box, designed_supports, gap_xy, gap_z, use_overall=True):
+            continue
+        if rule in _DS_THIN_RULES and _in_designed_support(box, designed_supports, wall_tol, wall_tol):
+            continue
+        if rule == "tall_thin_feature" and _braced_by_side_brace(box, designed_supports):
+            continue
+        out.append(f)
+    return out
+
+
 def run_checks(mesh: Mesh, profile: Profile, max_layers: int = 160, sliced: dict | None = None,
                *, cad_checks: bool = True, coarse: bool = False,
-               layers: list[Layer] | None = None) -> dict:
+               layers: list[Layer] | None = None,
+               designed_supports: list[dict] | None = None) -> dict:
     """Slice an oriented mesh and run all checks. Returns findings + stats. ``sliced``: real layer
-    times and plastic from the G-code (gcode.layer_times) for the heat check."""
+    times and plastic from the G-code (gcode.layer_times) for the heat check.
+    ``designed_supports``: print-frame metadata dicts for applied ``role: "designed_support"`` edits
+    (T-687); gaps and thin walls inside them are skipped and overhangs 1-2 layers above them count as supported."""
     T = load_data("thresholds")
+    ds_list = list(designed_supports or [])
     if layers is None:
         layers = slice_mesh(mesh, profile.layer_height, max_layers)
     tracker = Tracker(link=2 * profile.line_width)
-    _scan_layers(layers, profile, tracker, T, cad_checks=cad_checks, coarse=coarse)
+    _scan_layers(layers, profile, tracker, T, cad_checks=cad_checks, coarse=coarse, designed_supports=ds_list)
 
     findings: list[dict] = []
     findings += _support_findings(layers, tracker, profile, T)
     findings += _feature_findings(tracker, profile, T)
     findings += _hole_findings(tracker, profile, T)
     findings += _fastener_findings(tracker, profile, T)
-    findings = _sideways_hole_findings(mesh, profile, T, findings)
+    findings = _sideways_hole_findings(mesh, profile, T, findings, designed_supports=ds_list)
     above = section(mesh.triangles, layers[0].z + FOOT_PROBE_MM)
     bed_findings = _bed_findings(layers, profile, T, above)
     # A thin sliver touching the bed can look like fine detail.
     if not any(f["rule"] == "small_bed_contact" for f in bed_findings):
-        findings += _first_layer_findings(layers, profile, T)
+        findings += _first_layer_findings(layers, profile, T, designed_supports=ds_list)
     findings += bed_findings
     findings += _weak_findings(layers, tracker, profile, T)
     findings += _flex_findings(layers, profile, T)
@@ -189,11 +299,13 @@ def run_checks(mesh: Mesh, profile: Profile, max_layers: int = 160, sliced: dict
     visible = normals[:, 2] >= -S["normal_tolerance"]
     plain = (np.abs(normals[:, 2]) <= S["normal_tolerance"]) | (normals[:, 2] >= 1 - S["normal_tolerance"])
     area = float(areas[visible].sum())
+    wall_tol = float(T["designed_supports"]["wall_skip_tol_mm"])
     stats.update(visible_surface_mm2=area, plain_surface_share=float(areas[visible & plain].sum() / area) if area else 0.0,
                  height_mm=float(z.max()),
                  # Two long sides of a thin strip, estimated from its tracked volume / width.
                  fine_detail_surface_mm2=float(sum(2 * r.volume / r.metrics["width"] for r in tracker.of("rough")
-                                                  if r.volume >= 1 and r.z1 - r.z0 >= 2 * profile.layer_height and r.metrics["width"] > 0)))
+                                                  if r.volume >= 1 and r.z1 - r.z0 >= 2 * profile.layer_height and r.metrics["width"] > 0
+                                                  and not _in_designed_support(r.bbox(profile.layer_height), ds_list, wall_tol, wall_tol))))
     heat = _layer_heat(layers, profile, sliced)
     findings += _cooling_findings(layers, heat, profile, T, sliced)
     findings += _profile_findings(layers, profile)
@@ -208,6 +320,7 @@ def run_checks(mesh: Mesh, profile: Profile, max_layers: int = 160, sliced: dict
     if cad_checks:
         findings += _side_relief_findings(mesh, profile, T)
     findings += _use_heat_findings(profile, T)
+    findings = _filter_designed_support_findings(findings, ds_list, profile, T)
     plan, _ = shape_plan(profile, stats, findings)
     stats.update(_estimate(layers, profile, plan))
 
@@ -224,6 +337,7 @@ def run_checks(mesh: Mesh, profile: Profile, max_layers: int = 160, sliced: dict
         height_mm=float(mesh.triangles[..., 2].max()),
         support_area_mm2=float(sum(r.metrics.get("area", 0) for r in tracker.of("overhang"))),
         needs_support=any(r.volume >= 2.0 for r in tracker.of("overhang")),
+        designed_supports=len(ds_list),
     )
     return {"findings": findings, "stats": stats, "z_strength_factor": profile.z_strength_factor, "material": profile.material["name"]}
 
@@ -578,12 +692,15 @@ OVERHANG_MIN_PIECE_MM2 = 0.25
 
 
 def _scan_layers(layers: list[Layer], profile: Profile, tracker: Tracker, T: dict,
-                 *, cad_checks: bool = True, coarse: bool = False, nozzle_only: bool = False):
+                 *, cad_checks: bool = True, coarse: bool = False, nozzle_only: bool = False,
+                 designed_supports: list[dict] | None = None):
     lw, nozzle = profile.line_width, float(profile.nozzle)
     tan_lim = np.tan(np.radians(profile.material["max_overhang_deg"]))
     max_bridge = profile.material["max_bridge_mm"]
     min_piece = max(1.0, 4 * lw * lw)
     F, G, H = T["features"], T["gaps"], T["holes"]
+    DS = T["designed_supports"]
+    ds_list = list(designed_supports or [])
     vanish, rough = F["vanish_below_nozzle"] * nozzle, F["rough_below_nozzle"] * nozzle
     single = F["single_wall_below_nozzle"] * nozzle
     prev = cached = None
@@ -603,11 +720,15 @@ def _scan_layers(layers: list[Layer], profile: Profile, tracker: Tracker, T: dic
         if not nozzle_only and prev is not None and not prev.is_empty and not (same and prev is cached[2]):
             reach = layer.dz * tan_lim + OVERHANG_TOL_MM
             supported = prev.buffer(reach, quad_segs=QUAD)
+            ds_pad = _designed_support_pad_at(layer.z, layer.dz, profile.layer_height, ds_list, reach, DS) if ds_list else None
+            if ds_pad is not None:
+                supported = _safe_overlay(shapely.union, supported, ds_pad)
             unsupported = ([] if coarse and supported.covers(g)
                            else parts(_safe_diff(g, supported), OVERHANG_MIN_PIECE_MM2))
             if unsupported:
-                anchor_zone = prev.buffer(reach + lw, quad_segs=QUAD)  # must reach past the supported zone
-                held_zone = prev.buffer(reach + OVERHANG_TOL_MM, quad_segs=QUAD)
+                base_zone = _safe_overlay(shapely.union, prev, ds_pad) if ds_pad is not None else prev
+                anchor_zone = base_zone.buffer(reach + lw, quad_segs=QUAD)  # must reach past the supported zone
+                held_zone = base_zone.buffer(reach + OVERHANG_TOL_MM, quad_segs=QUAD)
             for piece in unsupported:
                 span, anchors = _bridge_span(piece, anchor_zone, max_bridge, held_zone)
                 holes = _open_holes(piece, g)
@@ -1381,13 +1502,34 @@ def fastener_advice(d: float, T: dict) -> str:
             f"to screw into the plastic, Ø{f['pilot_mm']} mm; for a heat-set insert, Ø{f['insert_hole_mm']} mm")
 
 
-def _sideways_hole_findings(mesh: Mesh, profile: Profile, T: dict, findings: list[dict]) -> list[dict]:
+def _hole_supported_by_plug(h_bbox, designed_supports: list[dict], lh: float, DS: dict) -> bool:
+    """Whether a designed support (e.g. a pull-out hole plug) sits inside this sideways hole under its crown."""
+    if not designed_supports or not h_bbox:
+        return False
+    h0, h1 = np.asarray(h_bbox[0], float), np.asarray(h_bbox[1], float)
+    max_gap_z = DS["support_gap_layers_max"] * lh + 0.25
+    for ds in designed_supports:
+        for b in _ds_boxes(ds):
+            b0, b1 = np.asarray(b[0], float), np.asarray(b[1], float)
+            xy_overlap = (b1[0] >= h0[0] and b0[0] <= h1[0] and b1[1] >= h0[1] and b0[1] <= h1[1])
+            if not xy_overlap:
+                continue
+            if ds.get("kind") == "hole_plug" and b1[2] >= h0[2] and b0[2] <= h1[2]:
+                return True
+            if b0[2] >= h0[2] - 0.5 and b1[2] <= h1[2] + 0.1 and (h1[2] - b1[2]) <= max_gap_z:
+                return True
+    return False
+
+
+def _sideways_hole_findings(mesh: Mesh, profile: Profile, T: dict, findings: list[dict],
+                            designed_supports: list[dict] | None = None) -> list[dict]:
     """Holes lying sideways: the bottom half prints like a vertical hole, the top is a bridge that sags.
     A sag finding for the hole replaces the generic bridge-sag finding at the same spot."""
-    H, B = T["holes"], T["bridges"]
+    H, B, DS = T["holes"], T["bridges"], T["designed_supports"]
     nozzle = float(profile.nozzle)
     min_d = max(H["vertical_min_mm"] * nozzle / 0.4, H["vertical_min_nozzle"] * nozzle)
     out = []
+    supported_holes = []
     for h in horizontal_holes(mesh):
         d, (cx, cy, cz) = h["diameter"], h["center"]
         where = f"at {cz:.1f} mm height"
@@ -1401,6 +1543,8 @@ def _sideways_hole_findings(mesh: Mesh, profile: Profile, T: dict, findings: lis
             out.append(_finding("small_hole_undersized", "warn",
                                 f"Sideways Ø{d:.1f} mm hole {where} prints about {lo}–{hi} mm too small — a screw or pin of that size won't fit without drilling"
                                 + fastener_advice(d, T), bbox=h["bbox"], **metrics, **_fastener(d, T)))
+        elif _hole_supported_by_plug(h["bbox"], designed_supports or [], profile.layer_height, DS):
+            supported_holes.append(h["bbox"])
         else:
             lo, hi = B["sag_mm"] if d < B["large_sag_from_mm"] else (0.4, 1.0)
             out.append(_finding("sideways_hole_oval", "warn",
@@ -1414,7 +1558,7 @@ def _sideways_hole_findings(mesh: Mesh, profile: Profile, T: dict, findings: lis
             out.append(_finding("trapped_support", "warn",
                                 f"Sideways Ø{d:.0f} mm hole {where} ({kind}, ~{h['length']:.0f} mm deep) needs support inside, "
                                 f"and it can't be reached to pull it out", bbox=h["bbox"], **metrics))
-    holes = [f["bbox"] for f in out if f["rule"] == "sideways_hole_oval"]
+    holes = [f["bbox"] for f in out if f["rule"] == "sideways_hole_oval"] + supported_holes
     kept = [f for f in findings if not (f["rule"] == "bridge_sag" and f["bbox"] and any(_inside(f["bbox"], b) for b in holes))]
     return kept + out
 
@@ -1737,10 +1881,19 @@ def _shrinkage_findings(mesh: Mesh, profile: Profile, T: dict) -> list[dict]:
                      shrinkage_pct=pct, length_mm=round(length, 1), short_mm=round(short, 2))]
 
 
-def _first_layer_findings(layers: list[Layer], profile: Profile, T: dict) -> list[dict]:
+def _first_layer_findings(layers: list[Layer], profile: Profile, T: dict,
+                          designed_supports: list[dict] | None = None) -> list[dict]:
     """Fine detail on the bed side (text, logos, small gaps) gets squashed by the first layers."""
     FL = T["first_layer"]
     r = FL["detail_min_mm"] / 2
+    ds_zone = None
+    if designed_supports:
+        pad = float(T["designed_supports"]["gap_skip_xy_mm"])
+        ds_boxes = [shapely.box(b[0][0], b[0][1], b[1][0], b[1][1]).buffer(pad, quad_segs=QUAD)
+                    for ds in designed_supports for b in ([ds["bbox"]] if ds.get("bbox") else _ds_boxes(ds))
+                    if b[0][2] <= FL["zone_mm"] + 0.1]
+        if ds_boxes:
+            ds_zone = shapely.union_all(ds_boxes)
     pieces = []
     for layer in layers:
         if layer.z > FL["zone_mm"]:
@@ -1750,6 +1903,8 @@ def _first_layer_findings(layers: list[Layer], profile: Profile, T: dict) -> lis
             continue
         pieces += parts(_safe_diff(g, _opening(g, r)), 0.3)  # thin strokes
         pieces += parts(_safe_diff(_closing(g, r), g), 0.3)  # narrow engraved lines / gaps
+    if ds_zone is not None:
+        pieces = [p for p in pieces if not ds_zone.covers(p.representative_point())]
     if not pieces:
         return []
     u = shapely.union_all(pieces)

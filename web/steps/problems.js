@@ -14,7 +14,7 @@ import { openModal } from "../ui/overlay.js";
 import { registerStep } from "../shell.js";
 import { Cancelled } from "../engine.js";
 import { t } from "../i18n.js";
-import { holdToEngine, loadToEngine, markedFaces, printShells } from "./args.js";
+import { designedSupportsOf, holdToEngine, loadToEngine, markedFaces, printShells } from "./args.js";
 import { setupLine, simProfile } from "./simulate.js";
 import { trianglesOf } from "./part.js";
 import * as F from "./fixes.js";
@@ -156,15 +156,20 @@ async function confirmBatch(store, services, recheck) {
         const original = s.part.original ?? s.part.name;
         const name = `${original.replace(/\.(stl|3mf|step|stp)$/i, "")}_dfm.stl`;
         const bytes = stlBytes(soup);
-        const info = await engine.call("load", { name, keep_together: true }, bytes);
+        const madeEdits = edits.filter((e) => !refused.some((r) => r.id === e.id));
+        patch.design = [...s.design, ...applied.map((p) => {
+          const itemEdits = editsOf(p, res).filter((e) => madeEdits.includes(e));
+          const supports = itemEdits.filter((e) => e.role === "designed_support" && e.support).map((e) => e.support);
+          return { id: p.id, title: p.title, findingId: p.findingId, ...(supports.length ? { role: "designed_support", supports } : {}) };
+        })];
+        const info = await engine.call("load", { name, keep_together: true, designed_supports: designedSupportsOf(patch.design) }, bytes);
         // A STEP part keeps its original file and every edit made so far, for the changed STEP on Done (T-637).
         const src = undo.source;
         const step = src?.stepBytes ? { stepBytes: src.stepBytes, stepVolume: src.stepVolume,
-          stepEdits: [...(src.stepEdits ?? []), ...edits.filter((e) => !refused.some((r) => r.id === e.id))] } : {};
+          stepEdits: [...(src.stepEdits ?? []), ...madeEdits] } : {};
         services.setPart?.({ name, bytes, kind: "stl", ...step });
         stage.showPart(trianglesOf(info));
         patch.part = { ...s.part, name, kind: "stl", original, size: info.size_mm, faces: info.faces, volume: info.volume_mm3 };
-        patch.design = [...s.design, ...applied.map((p) => ({ id: p.id, title: p.title, findingId: p.findingId }))];
         if (carry) {
           const regionsAfter = await engine.call("regions");
           const holds = F.carryOver(s.holds, regionsBefore, regionsAfter);
@@ -245,7 +250,7 @@ async function undoBatch(store, services) {
   // The engine may hold the changed model before the store does (a declined strength drop, a failure mid-way).
   if ((store.get().part !== u.part || services.getPart?.() !== u.source) && u.soup) {
     const { stlBytes } = await import("../geometry.js");
-    const info = await engine.call("load", { name: u.part.name, keep_together: true }, stlBytes(u.soup));
+    const info = await engine.call("load", { name: u.part.name, keep_together: true, designed_supports: designedSupportsOf(u.design) }, stlBytes(u.soup));
     if (u.source) services.setPart?.(u.source);
     stage.showPart(trianglesOf(info));
   }

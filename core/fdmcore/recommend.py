@@ -304,10 +304,12 @@ def recommend_settings(profile: Profile, findings: list[dict], stats: dict | Non
     put("bottom_shell_layers", plan["bottom"], "Bottom layers", shape_reasons.get("bottom", from_goal))
 
     overhang = stats.get("support_area_mm2", 0)
+    has_designed_supports = bool(stats.get("designed_supports"))
     if stats.get("needs_support") or "long_bridge" in rules:
         sup_fixes = ("long_bridge", "support_marks")
-        put("enable_support", 1, "Supports", f"{overhang:,.0f} mm² hang in the air in this orientation" if overhang >= 1
-            else f"Holds up a long bridge: {part_fact(findings, 'long_bridge')}", fixes=sup_fixes)
+        extra = " (your built-in designed supports are blocked in the 3MF so slicer supports stay off them)" if has_designed_supports else ""
+        put("enable_support", 1, "Supports", (f"{overhang:,.0f} mm² hang in the air in this orientation" if overhang >= 1
+            else f"Holds up a long bridge: {part_fact(findings, 'long_bridge')}") + extra, fixes=sup_fixes)
         put("support_type", "tree(auto)", "Support type", "Tree supports use less material and break off easily", fixes=sup_fixes)
         # Orca's threshold is measured from the horizontal; ours from vertical.
         put("support_threshold_angle", round(90 - mat["max_overhang_deg"]), "Support threshold",
@@ -319,6 +321,8 @@ def recommend_settings(profile: Profile, findings: list[dict], stats: dict | Non
             put("support_interface_pattern", "rectilinear_interlaced", "Support interface",
                 "Dense interface; print it in a material that doesn't bond to the part (e.g. PETG for PLA) for clean undersides",
                 fixes=sup_fixes)
+    elif has_designed_supports:
+        put("enable_support", 0, "Supports", "Leave the slicer's supports off — this part already has built-in designed supports")
     else:
         put("enable_support", 0, "Supports", f"Only {overhang:,.0f} mm² overhang, little enough to print without" if overhang >= 1
             else "Nothing hangs in the air in this orientation")
@@ -359,6 +363,9 @@ def recommend_settings(profile: Profile, findings: list[dict], stats: dict | Non
         put("wall_generator", "arachne", "Wall generator", "Arachne varies line width so thin details still print: "
             + part_fact(findings, "too_thin_to_print", "fine_detail_rough", "single_line_wall"),
             fixes=("too_thin_to_print", "fine_detail_rough", "single_line_wall"))
+    elif has_designed_supports:
+        put("wall_generator", "arachne", "Wall generator",
+            "Arachne varies line width so thin breakaway support tabs and tips slice cleanly instead of disappearing")
     # Measured on the user's own prints (My materials): corrects every hole / outline, measured beats the default.
     hole_err, outer_err = mat.get("hole_error_mm"), mat.get("outer_error_mm")
     if hole_err is not None and abs(hole_err) >= T["holes"]["measured_min_mm"]:
