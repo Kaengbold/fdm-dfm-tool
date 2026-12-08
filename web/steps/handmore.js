@@ -798,4 +798,55 @@ labelPlateTool.onPick = (hit, store, services) => {
   labelPlatePlace.pick(hit, store, services);
 };
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool, labelplate: labelPlateTool };
+// ---------- Alignment pegs & matching sockets (T-712) ----------
+
+const alignPegState = { kind: "peg", diameter: 4, length: 5, fit: "snug", slotExtra: 1.5, angle: 0, point: null, edit: null, error: null, busy: false };
+export const alignPegTool = makeTool("alignpeg", alignPegState,
+  (s, services) => call(services, "hand_align_peg", {
+    point: alignPegState.point, up: TOOLS_UP, kind: alignPegState.kind, diameter: alignPegState.diameter,
+    length: alignPegState.length, fit: alignPegState.fit, slot_extra: alignPegState.slotExtra,
+    angle: alignPegState.angle, profile: toolsProfile(s), pattern: alignPegPlace.pattern(),
+  }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const num = (key, label, opts) => NumberField({
+      label, value: st[key], units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) set({ [key]: v }); },
+    });
+    body.append(
+      h("p", { class: "ui-hint" }, t("hand.alignpeg.how")),
+      SegmentedControl({
+        label: t("hand.alignpeg.kind"), size: "small", value: st.kind,
+        options: ["peg", "socket", "oval"].map((v) => ({ value: v, label: t(`hand.alignpeg.${v}`) })),
+        onChange: (v) => set({ kind: v }),
+      }),
+      h("p", { class: "ui-hint" }, t(`hand.alignpeg.${st.kind}.line`)),
+      h("div", { class: "shop-fields" },
+        num("diameter", t("hand.alignpeg.diameter"), { min: 2, max: 16 }),
+        num("length", t(st.kind === "peg" ? "hand.alignpeg.pegHeight" : "hand.alignpeg.pegLength"), { min: 1.5, max: 30 })),
+      ...(st.kind !== "peg" ? [
+        SegmentedControl({
+          label: t("hand.alignpeg.fit"), size: "small", value: st.fit,
+          options: ["press", "snug", "sliding", "loose"].map((v) => ({ value: v, label: t(`hand.alignpeg.fit.${v}`) })),
+          onChange: (v) => set({ fit: v }),
+        }),
+      ] : []),
+      ...(st.kind === "oval" ? [
+        h("div", { class: "shop-fields" },
+          num("slotExtra", t("hand.alignpeg.slotExtra"), { min: 0.5, max: 8 }),
+          SegmentedControl({
+            label: t("hand.alignpeg.turn"), size: "small", value: String(st.angle),
+            options: [0, 90].map((v) => ({ value: String(v), label: `${v}°` })),
+            onChange: (v) => set({ angle: Number(v) }),
+          })),
+      ] : []),
+    );
+    alignPegPlace.render({ body, store, services });
+    status(tool, body, store, services, st.point ? null : t("hand.alignpeg.pick"));
+  });
+const alignPegPlace = createPlacement(alignPegTool, { pattern: true });
+alignPegTool.fresh = () => ({ point: null });
+alignPegTool.onPick = (hit, store, services) => alignPegPlace.pick(hit, store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool, labelplate: labelPlateTool, alignpeg: alignPegTool };

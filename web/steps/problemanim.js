@@ -185,6 +185,7 @@ export const TOOL_ICONS = {
   keyhole: ["M12 6a2.5 2.5 0 0 1 2.5 2.5V12a4.5 4.5 0 1 1-5 0V8.5A2.5 2.5 0 0 1 12 6z"],
   ziptie: ["M4 10h16v4H4z", "M9 6h6v12H9z"],
   pressfit: ["M12 12m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0", "M12 5v2", "M12 17v2", "M5 12h2", "M17 12h2"],
+  alignpeg: ["M5 16h14v4H5z", "M8 16V9l1-2h2l1 2v7", "M15 11a2 2 0 1 0 4 0a2 2 0 1 0-4 0", "M5 6h5a2 2 0 0 1 0 4H5a2 2 0 0 1 0-4z"],
   clip: ["M4 18h16", "M6 18V8h10l3 3-3 2H9v5"],
   hinge: ["M3 18h18", "M3 18V9h7v6h4V9h7v9"],
   piphinge: ["M4 8h16v8H4z", "M9 8l3 4-3 4", "M15 8l-3 4 3 4"],
@@ -414,6 +415,15 @@ function drawToolScene(id) {
         s("rect", { x: 76, y: 12, width: 22, height: 10, class: "tp-drop-piece" }),
         s("rect", { x: 110, y: 12, width: 32, height: 10, class: "tp-drop-piece" }),
         s("rect", { x: 156, y: 12, width: 8, height: 10, class: "tp-drop-piece" }));
+    case "alignpeg":
+      return svg(base,
+        s("line", { x1: 16, y1: 64, x2: 204, y2: 64, class: "pa-bed" }),
+        s("rect", { x: 26, y: 42, width: 168, height: 22, rx: 2, class: "pa-part" }),
+        s("path", { d: "M54 42 L58 38 L58 24 L62 20 L68 20 L72 24 L72 38 L76 42 Z", class: "pa-fix-add" }),
+        s("path", { d: "M144 42 L148 38 L148 24 L152 20 L158 20 L162 24 L162 38 L166 42 Z", class: "pa-fix-add" }),
+        s("rect", { x: 26, y: 6, width: 168, height: 18, rx: 2, class: "pa-part", style: "opacity:0.55" }),
+        s("rect", { x: 56, y: 10, width: 18, height: 14, rx: 2, class: "pa-fix-cut" }),
+        s("rect", { x: 140, y: 10, width: 30, height: 14, rx: 4, class: "pa-fix-cut" }));
     default:
       return null;
   }
@@ -646,6 +656,19 @@ export function ghostLabels(toolId, edit, translate = t) {
         push(translate(p.style === "recessed" ? "hand.label.depth" : "hand.label.raise", { mm: fmt1(p.depth_mm) }), "info");
       }
       break;
+    case "alignpeg": {
+      const k = edit.kind ?? p.kind;
+      if (k === "oval" && edit.bore_mm != null && edit.slot_length_mm != null) {
+        push(translate("hand.label.slotSize", { w: fmt1(edit.bore_mm), h: fmt1(edit.slot_length_mm) }), "main");
+      } else {
+        const d = edit.bore_mm ?? edit.diameter_mm ?? p.diameter_mm;
+        const len = edit.depth_mm ?? edit.length_mm ?? p.length_mm;
+        if (d != null && len != null) push(translate("hand.label.diamDepth", { d: fmt1(d), h: fmt1(len) }), "main");
+      }
+      if (edit.gap_mm != null && edit.gap_mm > 0) push(translate("hand.label.clearance", { mm: fmt2(edit.gap_mm) }), "info");
+      wallLeft();
+      break;
+    }
     default:
       break;
   }

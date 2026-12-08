@@ -1638,6 +1638,25 @@ def add_label_plate(point: list[float], text: str, output_path: str, up: list[fl
 
 
 @server.tool()
+def add_align_peg(point: list[float], output_path: str, up: list[float], kind: str = "peg", diameter: float = 4.0,
+                  length: float = 5.0, fit: str = "snug", slot_extra: float = 1.5, angle: float = 0.0,
+                  printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4",
+                  pattern: dict | None = None) -> dict:
+    """The app's Tools mode Alignment pegs & sockets (T-712): places a chamfered alignment peg (``kind="peg"``),
+    matching round socket (``kind="socket"``) or elongated anti-bind oval socket (``kind="oval"``, with
+    ``slot_extra`` mm play along ``angle`` degrees) at ``point`` (part coordinates) using ``thresholds.yaml["fits"]``
+    and calibrated ``fit_gap_mm`` for ``fit`` ("press", "snug", "sliding", "loose"). Optional ``pattern`` places
+    multiple copies in one edit. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_align_peg(point, up, kind, diameter, length, fit, slot_extra, angle,
+                              _profile(printer, material, nozzle), pattern)
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "kind": edit.get("kind", kind), "diameter_mm": edit.get("diameter_mm", diameter),
+            "bore_mm": edit.get("bore_mm"), "gap_mm": edit.get("gap_mm"),
+            "slot_length_mm": edit.get("slot_length_mm"),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1757,6 +1776,7 @@ API_TOOLS = {
     "hand_support_pillar": "add_support_pillar",
     "hand_hole_plug": "add_hole_plug",
     "hand_label_plate": "add_label_plate",
+    "hand_align_peg": "add_align_peg",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }

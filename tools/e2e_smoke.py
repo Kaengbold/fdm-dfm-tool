@@ -1672,7 +1672,7 @@ def _tools_open(page, site: str, sample: str, name: str) -> None:
 
 INSIDE_GHOST_COLOR = {"gaps": "red", "hole": "red", "roof": "red", "magnet": "red", "hinge": "red", "bridge": "green", "hollow": "red",
                       "nutslot": "red", "footrecess": "red", "keyhole": "red", "ziptie": "red", "pressfit": "red", "vent": "red",
-                      "holeplug": "green"}
+                      "holeplug": "green", "alignpeg": "red"}
 
 
 def _decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
@@ -2543,6 +2543,32 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"label plate not exact in STEP: {notes}"
         done.append(f"label plate +{added_lp:.0f} mm³ (swap layer 32), exact in the STEP")
+        # T-712: Alignment peg + round socket + oval anti-bind socket on a fresh solid_block.step, exact in STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "solid_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'solid_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=alignpeg]").click()
+        page.wait_for_selector("[data-role=hand-alignpeg]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-12, 0, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_ap1 = page.locator("[data-role=hand-preview] b").inner_text()
+        assert title_ap1 == "Alignment peg (Ø4 × 5 mm)", title_ap1
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        title_ap2 = _tools_place(page, "alignpeg", [0, 0, 20], lambda: page.get_by_role("radio", name="Round socket").click())
+        assert title_ap2 == "Alignment socket (Ø4 mm, snug)", title_ap2
+        title_ap3 = _tools_place(page, "alignpeg", [12, 0, 20], lambda: page.get_by_role("radio", name="Oval socket").click())
+        assert "Oval alignment socket" in title_ap3, title_ap3
+        net_ap = _tools_apply(page)
+        # +64 (peg) − 79 (round socket) − 112 (oval socket) ≈ −127 mm³
+        assert -160 < net_ap < -95, net_ap
+        notes = _tools_step(page)
+        assert not notes, f"alignment pegs/sockets not exact in STEP: {notes}"
+        done.append(f"align peg + round & oval sockets {net_ap:+.0f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

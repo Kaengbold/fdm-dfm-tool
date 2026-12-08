@@ -153,3 +153,96 @@ def test_label_plate_step_exact(tmp_path):
     assert res["edits"]["lp-rec"]["exact"]["notes"][0]["how"] == "exact"
     assert res["edits"]["lp-rec"]["exact"]["valid"] and res["edits"]["lp-rec"]["exact"]["dV"] < -20.0
     assert res["written"]["valid"]
+
+
+# ---------------------------------------------------------------- T-712 alignment pegs & sockets
+
+
+def test_align_peg_socket_oval_and_calibrated_fit():
+    from fdmcore.booleans import apply_edits
+    from fdmcore.profile import Profile
+
+    m = _box(50.0, 40.0, 12.0)
+
+    # 1. Peg with tip & foot chamfers
+    peg = handshapes.align_peg_edit(m, [-10.0, 0.0, 12.0], [0, 0, 1], kind="peg", diameter=4.0, length=5.0)
+    assert peg["op"] == "add"
+    assert peg["diameter_mm"] == 4.0 and peg["length_mm"] == 5.0
+    assert not peg["warnings"]
+    peg["placed_by_user"] = True
+    refused = []
+    out_p = apply_edits(m, [peg], refused)
+    assert not refused
+    # Cylinder Ø4 × 5 ≈ 62.8 mm³, minus tip chamfer + foot collar -> ~60..70 mm³
+    assert 55.0 < out_p.volume() - m.volume() < 75.0
+
+    # Tall upright peg warns about layer-line shear
+    tall_peg = handshapes.align_peg_edit(m, [0.0, 0.0, 12.0], [0, 0, 1], kind="peg", diameter=3.0, length=10.0)
+    assert any("layer lines" in w.lower() for w in tall_peg["warnings"])
+
+    # 2. Round socket using default snug gap (0.2 mm -> Ø4.20) + 0.5 mm bottom clearance (5.5 mm deep)
+    sock = handshapes.align_peg_edit(m, [0.0, 0.0, 12.0], [0, 0, 1], kind="socket", diameter=4.0, length=5.0, fit="snug")
+    assert sock["op"] == "cut"
+    assert sock["bore_mm"] == pytest.approx(4.2, abs=0.02)
+    assert sock["gap_mm"] == pytest.approx(0.2, abs=0.02)
+    assert sock["depth_mm"] == pytest.approx(5.5, abs=0.02)
+    assert sock["wall_left_mm"] > 15.0
+    sock["placed_by_user"] = True
+    refused = []
+    out_s = apply_edits(m, [sock], refused)
+    assert not refused
+    assert 70.0 < m.volume() - out_s.volume() < 90.0
+
+    # 3. Calibrated user fit_gap_mm overrides default thresholds.yaml gap
+    api.custom_presets(materials={"cal_pla": {"based_on": "pla", "fit_gap_mm": {"snug": 0.32}}})
+    try:
+        cal_prof = Profile.from_dict({"material": "my_cal_pla"})
+        sock_cal = handshapes.align_peg_edit(
+            m, [0.0, 0.0, 12.0], [0, 0, 1], kind="socket", diameter=4.0, length=5.0, fit="snug", profile=cal_prof,
+        )
+        assert sock_cal["bore_mm"] == pytest.approx(4.32, abs=0.02)
+        assert sock_cal["gap_mm"] == pytest.approx(0.32, abs=0.02)
+    finally:
+        api.custom_presets()
+
+    # 4. Oval anti-bind socket (width = bore, length = bore + slot_extra)
+    oval = handshapes.align_peg_edit(
+        m, [10.0, 0.0, 12.0], [0, 0, 1], kind="oval", diameter=4.0, length=5.0, fit="snug", slot_extra=2.0,
+    )
+    assert oval["op"] == "cut"
+    assert oval["bore_mm"] == pytest.approx(4.2, abs=0.02)
+    assert oval["slot_length_mm"] == pytest.approx(6.2, abs=0.02)
+    oval["placed_by_user"] = True
+    refused = []
+    out_o = apply_edits(m, [oval], refused)
+    assert not refused
+    # Stadium area = pi*r^2 + 2*r*extra = 13.85 + 8.40 = 22.25 mm² × 5.5 mm = 122.4 mm³
+    assert 112.0 < m.volume() - out_o.volume() < 132.0
+
+
+def test_align_peg_step_exact_and_mcp(tmp_path):
+    pytest.importorskip("mcp")
+    pytest.importorskip("manifold3d")
+    from fdmcore import mcp_server as mcp
+
+    mcp.load_part(str(SAMPLES / "l_bracket.stl"))
+    out_stl = tmp_path / "pegs.stl"
+    r = mcp.add_align_peg(
+        [0.0, 0.0, 5.0], str(out_stl), [0, 0, 1], kind="peg", diameter=4.0, length=5.0,
+        pattern={"kind": "row", "count": 2, "spacing": 14.0, "axis": "u"},
+    )
+    assert "2 ×" in r["made"]
+    assert load_stl(out_stl.read_bytes()).face_count > 0
+
+    solid_box = _box(40.0, 30.0, 20.0)
+    peg = handshapes.align_peg_edit(solid_box, [-10.0, 0.0, 20.0], [0, 0, 1], kind="peg", diameter=4.0, length=5.0, edit_id="ap-peg")
+    sock = handshapes.align_peg_edit(solid_box, [0.0, 0.0, 20.0], [0, 0, 1], kind="socket", diameter=4.0, length=5.0, edit_id="ap-sock")
+    oval = handshapes.align_peg_edit(solid_box, [10.0, 0.0, 20.0], [0, 0, 1], kind="oval", diameter=4.0, length=5.0, slot_extra=1.5, edit_id="ap-oval")
+    res = _run_brep_step(FIXTURES / "solid_block.step", [peg, sock, oval], tmp_path)
+    for eid in ("ap-peg", "ap-sock", "ap-oval"):
+        assert res["edits"][eid]["exact"]["notes"][0]["how"] == "exact", eid
+        assert res["edits"][eid]["exact"]["valid"], eid
+    assert res["edits"]["ap-peg"]["exact"]["dV"] > 55.0
+    assert res["edits"]["ap-sock"]["exact"]["dV"] < -70.0
+    assert res["edits"]["ap-oval"]["exact"]["dV"] < -100.0
+    assert res["written"]["valid"]

@@ -57,6 +57,7 @@ export const TOOL_CARDS = [
   { id: "keyhole", group: "fit", hand: "keyhole", inside: true },
   { id: "ziptie", group: "fit", hand: "ziptie", inside: true },
   { id: "pressfit", group: "fit", hand: "pressfit", inside: true },
+  { id: "alignpeg", group: "fit", hand: "alignpeg", inside: true },
   { id: "clip", group: "fit", hand: "clip" },
   { id: "hinge", group: "fit", hand: "hinge", inside: true },
   { id: "piphinge", group: "fit", hand: "piphinge", inside: true },
