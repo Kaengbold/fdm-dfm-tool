@@ -197,6 +197,40 @@ if (stepFile && editsFile) {
     results.connected_brace = { ok: true, solids: 1, impBodies: impBodies.length, addedVol: Number((afterVol - origVol).toFixed(2)) };
   }
 
+  // 4. Exact 45°-flank helical thread (T-715: external stud + internal threaded bore on solid_block.step)
+  {
+    const blockSolid = B.solids(oc, readStep(new Uint8Array(fs.readFileSync(path.join(here, "fixtures", "solid_block.step")))))[0];
+    const blockVol = B.volume(oc, blockSolid);
+    const studEdit = {
+      id: "th-ext-1", title: "External thread", op: "add", mesh: new Float32Array(0), pieces: [],
+      intent: {
+        op: "thread", params: {}, refs: {},
+        shapes: [
+          { kind: "ring", center: [-8, 0, 20], axis: [0, 0, 1], inner: 0, outer: 4.24, from: -0.2, to: 9.4, add: true },
+          { kind: "cone", center: [-8, 0, 20], axis: [0, 0, 1], r1: 4.24, r2: 3.64, from: 9.38, to: 10.0, add: true },
+          { kind: "helix", center: [-8, 0, 20], axis: [0, 0, 1], r_in: 4.09, r_core: 4.24, r_crest: 4.925, pitch: 2.0, z_start: 1.0, z_end: 9.0, crest_flat: 0.36, base_half: 0.865, add: true },
+        ],
+      },
+    };
+    const holeEdit = {
+      id: "th-int-1", title: "Internal thread", op: "cut", mesh: new Float32Array(0), pieces: [],
+      intent: {
+        op: "thread", params: {}, refs: {},
+        shapes: [
+          { kind: "ring", center: [8, 0, 20], axis: [0, 0, -1], inner: 0, outer: 4.39, from: -0.2, to: 10.0, add: false },
+          { kind: "helix", center: [8, 0, 20], axis: [0, 0, -1], r_in: 4.24, r_core: 4.39, r_crest: 5.075, pitch: 2.0, z_start: 1.0, z_end: 9.0, crest_flat: 0.36, base_half: 0.865, add: false },
+        ],
+      },
+    };
+    const { shape, notes } = B.applyEdits(oc, blockSolid, [studEdit, holeEdit]);
+    assert(notes.every((n) => n.how === "exact"), `helix thread notes: ${JSON.stringify(notes)}`);
+    assert(B.isValid(oc, shape) && B.solids(oc, shape).length === 1, "helix thread shape must be 1 valid solid");
+    const stepOut = writeStep(shape);
+    const reread = B.solids(oc, readStep(stepOut));
+    assert(reread.length === 1 && B.isValid(oc, reread[0]), "helix STEP re-import must be valid");
+    results.helix_threads = { ok: true, solids: 1, netDelta: Number((B.volume(oc, shape) - blockVol).toFixed(2)) };
+  }
+
   fs.rmSync(tmpDir, { recursive: true, force: true });
   console.log(JSON.stringify({ ok: true, results }));
 }

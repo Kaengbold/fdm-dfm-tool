@@ -60,6 +60,7 @@ export const TOOL_CARDS = [
   { id: "pressfit", group: "fit", hand: "pressfit", inside: true },
   { id: "alignpeg", group: "fit", hand: "alignpeg", inside: true },
   { id: "dovetail", group: "fit", hand: "dovetail", inside: true },
+  { id: "thread", group: "fit", hand: "thread", inside: true },
   { id: "clip", group: "fit", hand: "clip" },
   { id: "hinge", group: "fit", hand: "hinge", inside: true },
   { id: "piphinge", group: "fit", hand: "piphinge", inside: true },

@@ -720,6 +720,30 @@ def hand_cable_channel(points, up, diameter: float = 4.0, profile_kind: str = "s
     return _hand(edit)
 
 
+def hand_thread(point, up, kind: str = "external", diameter: float = 10.0, pitch: float | None = None,
+                length: float = 10.0, clearance: float | None = None, profile: dict | None = None,
+                pattern: dict | None = None) -> dict:
+    """The Tools mode's Modelled coarse threads (T-715, T-686): adds an external 45°-flank threaded stud
+    (``kind="external"``) or cuts an internal threaded hole (``kind="internal"``) from M8 (Ø8 mm) upwards for
+    large fasteners and caps (refuses < 8 mm and recommends inserts/nuts). Exact helical B-rep sweep in STEP.
+    Optional ``pattern`` returns one edit with N exact shapes."""
+    from ..handshapes import apply_pattern, thread_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    pit = None if pitch in (None, "") else float(pitch)
+    clr = None if clearance in (None, "") else float(clearance)
+    eid = _hand_id("thread", [round(v, 2) for v in point], kind, round(float(diameter), 2), pit,
+                   round(float(length), 2), clr, pattern)
+    edit = apply_pattern(
+        s.mesh, point, up, pattern,
+        lambda pt, sub_id: thread_edit(s.mesh, pt, up, kind, float(diameter), pit, float(length), clr, p, edit_id=sub_id),
+        eid,
+    )
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

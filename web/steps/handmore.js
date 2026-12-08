@@ -974,4 +974,67 @@ cableTool.onPick = (hit, store, services) => {
   cablePlace.pick(hit, store, services);
 };
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool, labelplate: labelPlateTool, alignpeg: alignPegTool, dovetail: dovetailTool, cable: cableTool };
+// ---------- Modelled coarse 45°-flank threads (T-715) ----------
+
+const THREAD_PRESETS = {
+  M8: { diameter: 8, pitch: 1.5 },
+  M10: { diameter: 10, pitch: 2.0 },
+  M12: { diameter: 12, pitch: 2.0 },
+  M16: { diameter: 16, pitch: 2.5 },
+  Cap24: { diameter: 24, pitch: 3.0 },
+};
+const threadState = { kind: "external", preset: "M10", diameter: 10, pitch: 2.0, length: 10, clearance: null, point: null, edit: null, error: null, busy: false };
+export const threadTool = makeTool("thread", threadState,
+  (s, services) => call(services, "hand_thread", {
+    point: threadState.point, up: TOOLS_UP, kind: threadState.kind, diameter: threadState.diameter,
+    pitch: threadState.pitch, length: threadState.length, clearance: threadState.clearance,
+    profile: toolsProfile(s), pattern: threadPlace.pattern(),
+  }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (st.point) tool.ask(store, services); else services.rerender(); };
+    const num = (key, label, opts) => NumberField({
+      label, value: st[key], units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v != null && v !== st[key]) set({ [key]: v, ...(key === "diameter" || key === "pitch" ? { preset: "custom" } : {}) }); },
+    });
+    const optNum = (key, label, opts) => NumberField({
+      label, value: st[key] ?? "", units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null)) set({ [key]: v }); },
+    });
+    body.append(
+      h("p", { class: "ui-hint" }, t("hand.thread.how")),
+      SegmentedControl({
+        label: t("hand.thread.kind"), size: "small", value: st.kind,
+        options: ["external", "internal"].map((v) => ({ value: v, label: t(`hand.thread.${v}`) })),
+        onChange: (v) => set({ kind: v }),
+      }),
+      h("p", { class: "ui-hint" }, t(`hand.thread.${st.kind}.line`)),
+      SegmentedControl({
+        label: t("hand.thread.preset"), size: "small", value: st.preset,
+        options: [
+          { value: "M8", label: "M8" },
+          { value: "M10", label: "M10" },
+          { value: "M12", label: "M12" },
+          { value: "M16", label: "M16" },
+          { value: "Cap24", label: t("hand.thread.cap24") },
+        ],
+        onChange: (v) => {
+          const p = THREAD_PRESETS[v];
+          if (p) set({ preset: v, diameter: p.diameter, pitch: p.pitch });
+        },
+      }),
+      h("div", { class: "shop-fields" },
+        num("diameter", t("hand.thread.diameter"), { min: 8, max: 80 }),
+        num("pitch", t("hand.thread.pitch"), { min: 1.25, max: 5 }),
+        num("length", t("hand.thread.length"), { min: 4, max: 60 })),
+      optNum("clearance", t("hand.thread.clearance"), { min: 0.15, max: 0.6 }),
+      h("p", { class: "ui-hint" }, t("hand.thread.clearanceHint")),
+    );
+    threadPlace.render({ body, store, services });
+    status(tool, body, store, services, st.point ? null : t("hand.thread.pick"));
+  });
+const threadPlace = createPlacement(threadTool, { pattern: true });
+threadTool.fresh = () => ({ point: null });
+threadTool.onPick = (hit, store, services) => threadPlace.pick(hit, store, services);
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool, labelplate: labelPlateTool, alignpeg: alignPegTool, dovetail: dovetailTool, cable: cableTool, thread: threadTool };
