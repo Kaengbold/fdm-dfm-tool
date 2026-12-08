@@ -287,6 +287,13 @@ def diagnose(
     )
 
 
+def audit_gcode(data: bytes | str, profile: dict | None = None, z_mm: float | None = None) -> dict:
+    """Audit a sliced ``.gcode``, ``.bgcode``, or ``.gcode.3mf`` for common failure slip-ups (T-695)."""
+    from ..diagnose import audit_gcode as run_audit
+
+    return run_audit(data, Profile.from_dict(profile), z_mm=z_mm)
+
+
 CLEARANCE_MAP_MM = 1.0  # the heat map's range: touching (red) to this far apart (cool)
 
 
