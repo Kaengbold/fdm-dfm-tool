@@ -2468,6 +2468,19 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.wait_for_function("() => fdmUI.store.get().design.length === 1", timeout=120_000)
         assert abs(page.evaluate("() => fdmUI.store.get().part.volume") - vol_before_6m) < 1
         done.append(f"patterns: 4 corner M3 holes −{removed_4h:.0f} mm³ + circle of 6 magnets −{removed_6m:.0f} mm³ (1-step undo), exact in the STEP")
+        # Breakaway side brace (T-688) on hook.step: tipping_risk before -> drops after applying, exact in STEP.
+        _tools_open(page, site, "Wall hook", "hook.step")
+        assert "base" in page.locator("[data-role=shop-problems]").inner_text().lower() or "tall" in page.locator("[data-role=shop-problems]").inner_text().lower()
+        title = _tools_place(page, "sidebrace", [0, -2, 25])
+        assert "side brace" in title.lower(), title
+        added_brace = _tools_apply(page)
+        assert added_brace > 500, added_brace
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.wait_for_selector("[data-role=shop-ds-hint]", timeout=30_000)
+        assert "base only 4 mm" not in page.locator("[data-role=shop-problems]").inner_text().lower()
+        notes = _tools_step(page)
+        assert not notes, f"side brace not exact in STEP: {notes}"
+        done.append(f"{title} +{added_brace:.0f} mm³ (tipping dropped), exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

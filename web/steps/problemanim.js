@@ -170,6 +170,7 @@ export const TOOL_ICONS = {
   ears: ["M5 19h14", "M7 19V9h10v10", "M4 19a3 3 0 1 1 6 0", "M14 19a3 3 0 1 1 6 0"],
   footchamfer: ["M4 19h16", "M7 19l-2-2V6h14v11l-2 2z"],
   bridge: ["M4 6h16v13H4z", "M8 19v-6h8v6", "M10 13V6h4v7", "M8 13h8"],
+  sidebrace: ["M6 19V5h4v14z", "M12 19V7l7 12z", "M10 10h2", "M10 14h2", "M4 19h16"],
   vent: ["M4 6l16 0", "M5 10l4-2 4 2v4l-4 2-4-2z", "M13 10l4-2 2 1v6l-2 1-4-2z"],
   tolerances: ["M8 5v14", "M16 5v14", "M8 12h8", "M10 9l-2 3 2 3", "M14 9l2 3-2 3"],
   hole: ["M4 5h16v14H4z", "M9 5v9h6V5", "M9 14l3 2 3-2"],
@@ -264,6 +265,14 @@ function drawToolScene(id) {
         s("rect", { x: 96, y: 12, width: 28, height: 26, class: "pa-void" }),
         s("rect", { x: 74, y: 34, width: 72, height: 4, class: "pa-fix-add" }),
         s("rect", { x: 86, y: 30, width: 48, height: 4, class: "pa-fix-add" }));
+    case "sidebrace":
+      return svg(base,
+        s("line", { x1: 16, y1: 64, x2: 204, y2: 64, class: "pa-bed" }),
+        s("rect", { x: 80, y: 12, width: 14, height: 52, rx: 1, class: "pa-part" }),
+        s("path", { d: "M100 64 L100 16 L108 16 L146 64 Z", class: "pa-fix-add" }),
+        s("rect", { x: 92, y: 24, width: 10, height: 3, class: "pa-fix-add" }),
+        s("rect", { x: 92, y: 38, width: 10, height: 3, class: "pa-fix-add" }),
+        s("rect", { x: 92, y: 52, width: 10, height: 3, class: "pa-fix-add" }));
     case "vent":
       return svg(base,
         s("rect", { x: 34, y: 12, width: 152, height: 52, rx: 4, class: "pa-part" }),
@@ -540,6 +549,14 @@ export function ghostLabels(toolId, edit, translate = t) {
         push(translate("hand.label.pipKnuckles", { count: edit.knuckles, d: fmt1(edit.diameter_mm) }), "main");
       }
       if (edit.clearance_mm != null) push(translate("hand.label.clearance", { mm: fmt2(edit.clearance_mm) }), "info");
+      break;
+    case "sidebrace":
+      if (edit.thickness_mm != null && edit.reach_mm != null) {
+        push(translate("hand.label.finSize", { thick: fmt1(edit.thickness_mm), reach: fmt1(edit.reach_mm) }), "main");
+      }
+      if (edit.xy_gap_mm != null && edit.tines != null) {
+        push(translate("hand.label.gapTabs", { gap: fmt2(edit.xy_gap_mm), count: edit.tines }), "info");
+      }
       break;
     default:
       break;

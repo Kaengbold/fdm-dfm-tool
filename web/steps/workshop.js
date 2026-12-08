@@ -42,6 +42,7 @@ export const TOOL_CARDS = [
   { id: "ears", group: "print", hand: "ears" },
   { id: "footchamfer", group: "print", hand: "footchamfer" },
   { id: "bridge", group: "print", hand: "bridge", inside: true },
+  { id: "sidebrace", group: "print", hand: "sidebrace" },
   { id: "vent", group: "print", hand: "vent", inside: true },
   { id: "tolerances", group: "fit", open: (go) => go("tolerances") },
   { id: "hole", group: "fit", hand: "hole", inside: true },
@@ -451,6 +452,9 @@ function batchBox(store, services) {
   for (const r of refused) box.append(h("p", { class: "is-warn" }, t("problems.refused", { title: r.title, reason: r.reason })));
   if (s.design.length) {
     box.append(h("p", { class: "ui-hint" }, t("workshop.made", { count: s.design.length, list: s.design.map((d) => d.title) })));
+    if (designedSupportsOf(s.design).length) {
+      box.append(h("p", { class: "ui-hint", dataset: { role: "shop-ds-hint" } }, t("workshop.designedSupportHint")));
+    }
     if (undos.length) box.append(h("div", {}, Button({ label: t("workshop.undo"), size: "small", variant: "ghost", disabled: Boolean(work), onClick: () => undoLast(store, services) })));
   }
   return box.childNodes.length ? box : null;
@@ -483,7 +487,6 @@ function downloads(store, services) {
     } }));
   }
   return h("section", { class: "shop-sec", dataset: { role: "shop-download" } }, h("h3", {}, t("workshop.download")), row,
-    designedSupportsOf(s.design).length ? h("p", { class: "ui-hint" }, t("workshop.designedSupportHint")) : null,
     src?.stepBytes ? null : h("p", { class: "ui-hint" }, t("workshop.noStep")),
     ...(src?.stepBytes && stepNotes?.count === s.design.length ? stepNotes.lines.map((line) => h("p", { class: "ui-hint" }, line)) : []));
 }

@@ -1449,6 +1449,23 @@ def add_pip_hinge(point: list[float], output_path: str, up: list[float], knuckle
 
 
 @server.tool()
+def add_side_brace(point: list[float], output_path: str, up: list[float], thickness: float | None = None,
+                   reach: float | None = None, xy_gap: float | None = None, tine_spacing: float = 5.0,
+                   top_only: bool = False, both_sides: bool = False, printer: str = "bambu_p1s",
+                   material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Breakaway side brace (T-688): adds a thin triangular fin beside a tall thin wall or
+    tilted face at ``point`` (part coordinates) for build direction ``up``, held on by tiny snap-off tabs every
+    ``tine_spacing`` mm (or ``top_only`` near the top) so the nozzle can't push the part over. ``both_sides`` adds
+    a mirrored fin on the opposite side when clear. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_side_brace(point, up, thickness, reach, xy_gap, tine_spacing, top_only, both_sides,
+                               _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "reach_mm": edit["reach_mm"], "height_mm": edit["height_mm"], "xy_gap_mm": edit["xy_gap_mm"],
+            "tines": edit["tines"], "sides": edit["sides"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1560,6 +1577,7 @@ API_TOOLS = {
     "hand_vent": "add_vent_grille",
     "hand_thicken_wall": "thicken_wall",
     "hand_pip_hinge": "add_pip_hinge",
+    "hand_side_brace": "add_side_brace",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }
