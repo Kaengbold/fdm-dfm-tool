@@ -18,6 +18,7 @@ import { t } from "../i18n.js";
 import { TOOLS_UP, toolsProfile } from "./args.js";
 import { call, makeTool, status } from "./handtools.js";
 import { createPlacement } from "./placeface.js";
+import { createLayerView } from "./layerview.js";
 
 /** A tool that asks again with the same click when a number changes. */
 const again = (tool, store, services) => { if (tool.state.point) tool.ask(store, services); };
@@ -140,7 +141,11 @@ export const bridgeTool = makeTool("bridge", bridgeState,
         onChange: (v) => { st.kind = v; again(tool, store, services); services.rerender(); } }),
       h("p", { class: "ui-hint" }, t(`hand.bridge.${st.kind}.line`)));
     status(tool, body, store, services, st.point ? null : t("hand.bridge.pick"));
+    bridgeLayers.render({ body, store, services });
   });
+const bridgeLayers = createLayerView(bridgeTool, "bridge", {
+  meta: (edit, st) => ({ kind: edit.intent?.params?.kind ?? st.kind }),
+});
 bridgeTool.fresh = () => ({ point: null });
 bridgeTool.onPick = pickAt(bridgeTool);
 
@@ -162,8 +167,17 @@ export const magnetTool = makeTool("magnet", magnetState,
         num("height", t("hand.magnet.height"), { min: 0.5, max: 25, units: [{ value: "mm", label: "mm" }] })));
     magnetPlace.render({ body, store, services });
     status(tool, body, store, services, st.point ? null : t("hand.magnet.pick"));
+    magnetLayers.render({ body, store, services });
   });
 const magnetPlace = createPlacement(magnetTool);
+const magnetLayers = createLayerView(magnetTool, "magnet", {
+  enabled: (st, edit) => (edit?.intent?.params?.kind ?? st.kind) === "closed",
+  meta: (edit) => ({
+    pause_layer: edit.pause_layer,
+    pause_z_mm: edit.pause_z_mm,
+    top_z_mm: edit.top_z_mm,
+  }),
+});
 magnetTool.fresh = () => ({ point: null });
 magnetTool.onPick = (hit, store, services) => magnetPlace.pick(hit, store, services);
 

@@ -37,6 +37,7 @@
  "holes.py",
  "importance.py",
  "kinematics.py",
+ "layerview.py",
  "mesh.py",
  "messages.py",
  "optimizer.py",

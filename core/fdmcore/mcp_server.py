@@ -1545,7 +1545,8 @@ API_TOOLS = {
 # server's engine never restarts under the agent, so there is nothing to hand back.
 APP_ONLY = {"session_state", "restore_state", "holes_state", "restore_holes",  # agents: save_project / open_project
             "print_mesh",  # the browser slicer's input; agents slice with export + optimize_print_cooling / local OrcaSlicer
-            "clearance_map"}  # the gap painted on the part, for the 3D view; agents use check_clearance's numbers
+            "clearance_map",  # the gap painted on the part, for the 3D view; agents use check_clearance's numbers
+            "hand_layer_view"}  # 2D layer scrubber for a pending browser ghost; agents read pause_layer/metadata from the tool
 
 
 def main():

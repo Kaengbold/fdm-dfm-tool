@@ -179,6 +179,7 @@ export class Stage {
     this.cutState = null;
     this._cutPart = null;
     this._cutGhosts = [];
+    this._ghostLabels = null;
     this._w = 0;
     this._h = 0;
     this.bedSize = [256, 256];
@@ -195,6 +196,7 @@ export class Stage {
       this.resizeObserver.disconnect();
       this.el = el;
       el.prepend(this.canvas);
+      if (this._ghostLabels?.el) el.append(this._ghostLabels.el);
       this.resizeObserver.observe(el);
     }
     this.el.dataset.view = this.viewMode;
@@ -214,7 +216,10 @@ export class Stage {
     this.render();
   }
 
-  render() { this.renderer.render(this.scene, this.camera); }
+  render() {
+    this.renderer.render(this.scene, this.camera);
+    this._layoutGhostLabels();
+  }
 
   /** Square PNG data URL from the existing renderer (avoids a second WebGL context and rebuilding the mesh). */
   snapshot(size = 112) {
@@ -251,6 +256,7 @@ export class Stage {
   showPart(triangles) {
     this.hideField();
     this.clearGhosts();
+    this.clearGhostLabels();
     this.clearMarker();
     this._clearPartCut();
     if (this.part) { this.scene.remove(this.part.group); disposeGroup(this.part.group); }
@@ -744,6 +750,63 @@ export class Stage {
     for (const g of this.ghosts ?? []) { g.removeFromParent(); disposeGroup(g); }
     this.ghosts = [];
     this.render();
+  }
+
+  /** Pin 1–3 compact size callouts to ``anchor`` (part coordinates [x, y, z]) on the stage overlay (T-683).
+   * Positions update automatically inside ``render()`` whenever the camera orbits, zooms or switches views. */
+  showGhostLabels(anchor, items) {
+    this.clearGhostLabels();
+    if (!this.part || !anchor || !items?.length) return;
+    const wrap = document.createElement("div");
+    wrap.className = "ghost-labels";
+    wrap.dataset.role = "ghost-labels";
+    const dot = document.createElement("span");
+    dot.className = "ghost-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const stack = document.createElement("div");
+    stack.className = "ghost-labels__stack";
+    for (const item of items) {
+      const pill = document.createElement("span");
+      pill.className = `ghost-label${item.tone ? ` is-${item.tone}` : ""}`;
+      pill.dataset.role = "ghost-label";
+      pill.textContent = item.text;
+      stack.append(pill);
+    }
+    wrap.append(stack, dot);
+    this.el.append(wrap);
+    this._ghostLabels = { anchor: [...anchor], el: wrap };
+    this._layoutGhostLabels();
+  }
+
+  clearGhostLabels() {
+    if (!this._ghostLabels) return;
+    this._ghostLabels.el.remove();
+    this._ghostLabels = null;
+  }
+
+  _layoutGhostLabels() {
+    const gl = this._ghostLabels;
+    if (!gl || !this.part || !this.el) return;
+    const { x, y, z } = this.part.offset;
+    const v = new THREE.Vector3(gl.anchor[0] + x, gl.anchor[1] + y, gl.anchor[2] + z);
+    this.part.group.updateMatrixWorld(true);
+    v.applyMatrix4(this.part.group.matrixWorld);
+    this.camera.updateMatrixWorld(true);
+    v.project(this.camera);
+    if (v.z > 1 || !Number.isFinite(v.x) || !Number.isFinite(v.y)) {
+      gl.el.hidden = true;
+      return;
+    }
+    const r = this.canvas.getBoundingClientRect();
+    const host = this.el.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const sx = ((v.x + 1) / 2) * r.width + (r.left - host.left);
+    const sy = ((1 - v.y) / 2) * r.height + (r.top - host.top);
+    gl.el.hidden = false;
+    gl.el.style.left = `${sx.toFixed(1)}px`;
+    gl.el.style.top = `${sy.toFixed(1)}px`;
+    gl.el.dataset.x = sx.toFixed(1);
+    gl.el.dataset.y = sy.toFixed(1);
   }
 
   /** Highlight one problem's bounding box on the part (T-613): ``corners`` in part coordinates, ``severity`` bad|warn|info. */
