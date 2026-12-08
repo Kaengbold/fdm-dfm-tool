@@ -39,3 +39,8 @@ save(block, "counterbore_block.step");
 
 // 40 × 30 × 20 mm solid block for shelling / hollowing tests (T-677).
 save(box(-20, -15, 0, 40, 30, 20), "solid_block.step");
+
+// Ø24 × 14 mm rotary knob with Ø6 × 10 mm shaft bore for diamond knurling / flutes tests (T-716).
+let knob = cylinder([0, 0, 0], [0, 0, 1], 12, 14);
+knob = new oc.BRepAlgoAPI_Cut(knob, cylinder([0, 0, -1], [0, 0, 1], 3, 11), range()).Shape();
+save(knob, "knob.step");

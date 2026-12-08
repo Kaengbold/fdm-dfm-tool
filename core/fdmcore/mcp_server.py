@@ -51,7 +51,7 @@ def _profile(printer: str, material: str, nozzle: str, goal: str = "balanced", u
 # The agent passes paths; these keep it to part / G-code / project files and, when the user asks
 # for it, to one folder, and stop it from silently replacing a file the user already had.
 PARTS = (".stl", ".3mf")
-GCODE = (".gcode", ".gco", ".g", ".3mf")
+GCODE = (".gcode", ".bgcode", ".gco", ".g", ".3mf")
 PROJECT = (".json",)
 _written: set[Path] = set()  # files this server wrote: replacing those again is the normal loop
 
@@ -851,13 +851,105 @@ def add_pause_to_gcode(path: str, output_path: str, pause_heights: list[float]) 
 
 
 @server.tool()
-def diagnose_failed_print(symptom: str | None = None, up: list[float] | None = None, printer: str = "bambu_p1s",
-                          material: str = "pla", nozzle: str = "0.4") -> dict:
-    """"My print failed": what went wrong (``symptom``: warped_corner, layer_split, stringing, sagging_hole,
-    elephant_foot, rough_overhang, came_loose, holes_wrong_size, missing_detail, seam_blobs, broke_in_use; None
-    lists them with labels). Returns the usual causes and fixes, and with ``up`` (the orientation it was printed
-    in) ``on_your_part``: the findings on the loaded part that predicted it - start the answer with those."""
-    return _clean(api.diagnose(symptom, up, _profile(printer, material, nozzle) if up is not None else None))
+def audit_gcode_file(
+    path: str,
+    printer: str = "bambu_p1s",
+    material: str = "pla",
+    nozzle: str = "0.4",
+    z_mm: float | None = None,
+) -> dict:
+    """Audit a sliced ``.gcode``, ``.bgcode``, or ``.gcode.3mf`` at ``path`` for common failure slip-ups:
+    fan on layer 1, nozzle or bed temperature out of range, fast first layer, flow above hotend melt limit,
+    excessive direct-drive retraction, crossing infill, zero support gap, very short layer times, and too
+    few top layers. Works even without load_part. Optional ``z_mm`` inspects that layer height."""
+    raw = _in(path, GCODE, "G-code file").read_bytes()
+    return _clean(api.audit_gcode(raw, _profile(printer, material, nozzle), z_mm=z_mm))
+
+
+@server.tool()
+def inspect_failure_spot(
+    up: list[float],
+    point: list[float] | None = None,
+    z_mm: float | None = None,
+    printer: str = "bambu_p1s",
+    material: str = "pla",
+    nozzle: str = "0.4",
+) -> dict:
+    """Inspect a failure spot (``point`` in part coordinates [x, y, z]) or print height (``z_mm`` above bed)
+    on the loaded part printed with ``up`` as build direction. Returns layer number, local overhang/bridge
+    angle, sideways holes, sharp base corners, sudden area jumps, thin walls, nearby check findings and
+    signals that feed into diagnose_failed_print."""
+    return _clean(api.inspect_spot(up, point=point, z_mm=z_mm, profile=_profile(printer, material, nozzle)))
+
+
+@server.tool()
+def diagnose_failed_print(
+    symptom: str | None = None,
+    up: list[float] | None = None,
+    printer: str = "bambu_p1s",
+    material: str = "pla",
+    nozzle: str = "0.4",
+    answers: dict[str, str] | None = None,
+    point: list[float] | None = None,
+    z_mm: float | None = None,
+    gcode_path: str | None = None,
+    render_views: bool = False,
+    width: int = 640,
+    height: int = 480,
+) -> dict | list:
+    """"My print failed": rank likely causes for ``symptom`` (None lists all 18 symptoms with their questions)
+    using the printer/material setup, optional user ``answers``, optional loaded part (in orientation ``up``),
+    optional failure ``point`` (part coords) or height ``z_mm`` (mm above bed), and optional sliced ``gcode_path``
+    (.gcode / .bgcode / .gcode.3mf). Set ``render_views=True`` (when a part is loaded) to also receive PNG
+    reference pictures of the part (on the bed, overhangs, and warping) with the failure spot/height marked
+    so you can visually compare them against the user's smartphone photo."""
+    import json
+
+    prof = _profile(printer, material, nozzle)
+    gcode_audit = None
+    gcode_flags = None
+    if gcode_path:
+        gcode_audit = _clean(api.audit_gcode(_in(gcode_path, GCODE, "G-code file").read_bytes(), prof, z_mm=z_mm))
+        gcode_flags = gcode_audit.get("flags")
+
+    if symptom is None:
+        return _clean(api.diagnose(None, up, prof, gcode_flags=gcode_flags))
+
+    spot_res = None
+    has_part = api._session is not None
+    use_up = up if up is not None else ([0.0, 0.0, 1.0] if has_part else None)
+    if has_part and (point is not None or z_mm is not None):
+        spot_res = _clean(api.inspect_spot(use_up, point=point, z_mm=z_mm, profile=prof))
+
+    result = _clean(api.diagnose(
+        symptom,
+        use_up,
+        prof,
+        answers=answers,
+        spot=spot_res,
+        gcode_flags=gcode_flags,
+    ))
+    if gcode_audit is not None:
+        result["gcode_audit"] = gcode_audit
+
+    if not render_views or not has_part or use_up is None:
+        return result
+
+    from . import render
+
+    spot_pt = spot_res.get("point_print") if spot_res else None
+    spot_h = spot_res.get("z_mm") if (spot_res and spot_pt is None) else (float(z_mm) if (z_mm is not None and spot_pt is None) else None)
+    images = []
+    rendered_names = []
+    for view in ("bed", "overhangs", "warp"):
+        try:
+            data = render.picture(view, use_up, prof, width=width, height=height, spot_point=spot_pt, spot_z=spot_h)
+            images.append(Image(data=data, format="png"))
+            rendered_names.append(view)
+        except Exception:
+            continue
+    result["rendered_views"] = rendered_names
+    return [json.dumps(result, ensure_ascii=False), *images]
 
 
 @server.tool()
@@ -1168,16 +1260,19 @@ def fill_under_ledge(point: list[float], output_path: str, up: list[float], angl
 @server.tool()
 def add_fastener_hole(point: list[float], output_path: str, up: list[float], size: str = "M3", kind: str = "insert",
                       depth: float | None = None, boss: bool = True, printer: str = "bambu_p1s", material: str = "pla",
-                      nozzle: str = "0.4") -> dict:
+                      nozzle: str = "0.4", pattern: dict | None = None) -> dict:
     """The app's Tools mode screw hole: a hole for a fastener at ``point`` (part coordinates, on a flat face), straight
     into the part. ``kind``: "screw" (pilot hole the screw cuts its thread in), "insert" (heat-set insert), "bolt"
     (clearance hole through) or "nut" (bolt hole through with a hexagonal nut pocket at this face); ``size`` M2, M2.5,
     M3, M4, M5 or M6. ``depth`` (screw / insert) overrides the depth they need; ``boss`` adds a round boss on the back
-    where the part is too thin. ``warnings`` in plain words: pass them on. Saved as STL at ``output_path`` and loaded
-    as the part."""
-    edit = api.hand_hole(point, up, size, kind, depth, boss, _profile(printer, material, nozzle))
-    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
-            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    where the part is too thin. Optional ``pattern`` (row, grid, corners, circle) places N copies in one edit.
+    ``warnings`` in plain words: pass them on. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_hole(point, up, size, kind, depth, boss, _profile(printer, material, nozzle), pattern=pattern)
+    out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+           **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    if "pattern_points" in edit:
+        out["pattern_points"] = edit["pattern_points"]
+    return out
 
 
 @server.tool()
@@ -1232,16 +1327,18 @@ def add_counterbore_bridge(point: list[float], output_path: str, up: list[float]
 
 @server.tool()
 def add_magnet_pocket(point: list[float], output_path: str, up: list[float], diameter: float = 6.0, height: float = 2.0,
-                      kind: str = "open", printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+                      kind: str = "open", printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4",
+                      pattern: dict | None = None) -> dict:
     """The app's Tools mode Magnet pocket: cuts a pocket for a disc magnet (``diameter`` × ``height`` mm, with press-fit
     clearance) at the flat face ``point`` (part coordinates) for build direction ``up``. ``kind`` is "open" (open to
     that face), "closed" (hidden inside the part below a few roof layers; returns ``pause_layer`` and ``pause_z_mm`` for
     dropping the magnet in mid-print) or "slot" (a rectangular-ended slot from the nearest side with two small retention
-    bumps). ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded as the part."""
-    edit = api.hand_magnet(point, up, diameter, height, kind, _profile(printer, material, nozzle))
+    bumps). Optional ``pattern`` (row, grid, corners, circle) places N copies in one edit. Saved as STL at
+    ``output_path`` and loaded as the part."""
+    edit = api.hand_magnet(point, up, diameter, height, kind, _profile(printer, material, nozzle), pattern=pattern)
     out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
-    for k in ("pause_layer", "pause_z_mm", "top_z_mm", "slot_length_mm"):
+    for k in ("pause_layer", "pause_z_mm", "top_z_mm", "slot_length_mm", "pattern_points"):
         if k in edit:
             out[k] = edit[k]
     return out
@@ -1250,14 +1347,18 @@ def add_magnet_pocket(point: list[float], output_path: str, up: list[float], dia
 @server.tool()
 def add_snap_clip(point: list[float], output_path: str, up: list[float], kind: str = "clip", length: float = 12.0,
                   thickness: float = 1.5, width: float = 6.0, hook: float = 1.0,
-                  printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+                  printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4",
+                  pattern: dict | None = None) -> dict:
     """The app's Tools mode Snap-fit clip: adds a cantilever clip lying flat along the bed (``kind="clip"``) or cuts
     the matching catch window/notch with 0.5 mm clearance (``kind="catch"``) on the vertical side face at ``point``
-    (part coordinates) for build direction ``up``. Layers run along the arm's length so it bends without snapping
-    between layers; warns for brittle PLA. Saved as STL at ``output_path`` and loaded as the part."""
-    edit = api.hand_clip(point, up, kind, length, thickness, width, hook, _profile(printer, material, nozzle))
-    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
-            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    (part coordinates) for build direction ``up``. Optional ``pattern`` places N copies in one edit. Saved as STL at
+    ``output_path`` and loaded as the part."""
+    edit = api.hand_clip(point, up, kind, length, thickness, width, hook, _profile(printer, material, nozzle), pattern=pattern)
+    out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+           **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    if "pattern_points" in edit:
+        out["pattern_points"] = edit["pattern_points"]
+    return out
 
 
 @server.tool()
@@ -1276,16 +1377,19 @@ def add_living_hinge(point: list[float], output_path: str, up: list[float], gap:
 
 @server.tool()
 def add_nut_slot(point: list[float], output_path: str, up: list[float], size: str = "M3", depth: float | None = None,
-                 printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+                 printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4",
+                 pattern: dict | None = None) -> dict:
     """The app's Tools mode Side nut slot: cuts a bolt clearance through-hole at ``point`` (part coordinates, on a
-    flat face) and a captive hex nut slot entering from the nearest side edge partway down the bolt axis (``depth``
-    mm from the clicked face, or centred in the wall when None), for ``size`` M2, M2.5, M3, M4, M5 or M6.
-    ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded as the part."""
-    edit = api.hand_nut_slot(point, up, size, depth, _profile(printer, material, nozzle))
-    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
-            "slot_width_mm": edit["slot_width_mm"], "slot_height_mm": edit["slot_height_mm"],
-            "depth_mm": edit["depth_mm"], "reach_mm": edit["reach_mm"],
-            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    flat face) and a captive hex nut slot entering from the nearest side edge partway down the bolt axis. Optional
+    ``pattern`` places N copies in one edit. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_nut_slot(point, up, size, depth, _profile(printer, material, nozzle), pattern=pattern)
+    out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+           "slot_width_mm": edit["slot_width_mm"], "slot_height_mm": edit["slot_height_mm"],
+           "depth_mm": edit["depth_mm"], "reach_mm": edit["reach_mm"],
+           **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    if "pattern_points" in edit:
+        out["pattern_points"] = edit["pattern_points"]
+    return out
 
 
 @server.tool()
@@ -1304,65 +1408,73 @@ def add_foot_chamfer(output_path: str, up: list[float], size: float = 0.5, holes
 @server.tool()
 def add_mounting_boss(point: list[float], output_path: str, up: list[float], size: str = "M3", kind: str = "insert",
                       height: float = 10.0, diameter: float | None = None, foot: bool = True, ribs: bool = False,
-                      printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+                      printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4",
+                      pattern: dict | None = None) -> dict:
     """The app's Tools mode Mounting boss / PCB standoff: adds a cylindrical standoff on the flat face at ``point``
     (part coordinates) rising ``height`` mm along the face normal, sized for ``size`` (M2–M6) and ``kind`` ("insert"
     heat-set insert, "screw" pilot hole, or "plain" peg), with optional 1 mm 45° chamfered foot (``foot=True``) and
-    4 radial 45° support ribs (``ribs=True``). ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded
-    as the part."""
-    edit = api.hand_boss(point, up, size, kind, height, diameter, foot, ribs, _profile(printer, material, nozzle))
-    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
-            "diameter_mm": edit["diameter_mm"], "height_mm": edit["height_mm"], "bore_mm": edit["bore_mm"],
-            "hole_depth_mm": edit["hole_depth_mm"], "foot_mm": edit["foot_mm"], "ribs": edit["ribs"],
-            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    4 radial 45° support ribs (``ribs=True``). Optional ``pattern`` places N copies in one edit. Saved as STL at
+    ``output_path`` and loaded as the part."""
+    edit = api.hand_boss(point, up, size, kind, height, diameter, foot, ribs, _profile(printer, material, nozzle), pattern=pattern)
+    out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+           "diameter_mm": edit["diameter_mm"], "height_mm": edit["height_mm"], "bore_mm": edit["bore_mm"],
+           "hole_depth_mm": edit["hole_depth_mm"], "foot_mm": edit["foot_mm"], "ribs": edit["ribs"],
+           **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    if "pattern_points" in edit:
+        out["pattern_points"] = edit["pattern_points"]
+    return out
 
 
 @server.tool()
 def add_foot_recess(point: list[float], output_path: str, up: list[float], diameter: float = 10.0, depth: float = 1.5,
-                    printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+                    printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4",
+                    pattern: dict | None = None) -> dict:
     """The app's Tools mode Rubber foot recess: cuts a flat-bottomed circular pocket at the flat face ``point`` (part
     coordinates) for a Ø``diameter`` mm self-adhesive rubber foot or silicone bumper (+0.3 mm clearance, ``depth`` mm
-    deep). Adds a 0.5 mm 45° mouth relief chamfer when placed on a bottom face on the bed to swallow elephant foot.
-    ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded as the part."""
-    edit = api.hand_foot_recess(point, up, diameter, depth, _profile(printer, material, nozzle))
-    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
-            "pocket_diameter_mm": edit["pocket_diameter_mm"], "depth_mm": edit["depth_mm"],
-            "chamfer_mm": edit["chamfer_mm"],
-            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    deep). Optional ``pattern`` (e.g. ``{"kind": "corners", "inset": 8}``) places N copies in one edit. Saved as STL
+    at ``output_path`` and loaded as the part."""
+    edit = api.hand_foot_recess(point, up, diameter, depth, _profile(printer, material, nozzle), pattern=pattern)
+    out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+           "pocket_diameter_mm": edit["pocket_diameter_mm"], "depth_mm": edit["depth_mm"],
+           "chamfer_mm": edit["chamfer_mm"],
+           **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    if "pattern_points" in edit:
+        out["pattern_points"] = edit["pattern_points"]
+    return out
 
 
 @server.tool()
 def add_keyhole_slot(point: list[float], output_path: str, up: list[float], size: str = "M4", length: float = 10.0,
                      wall: float = 2.0, angle: float = 0.0, printer: str = "bambu_p1s", material: str = "pla",
-                     nozzle: str = "0.4") -> dict:
-    """The app's Tools mode Keyhole slot: cuts a screw-hanger keyhole slot (entry hole, narrow shank slot, and rear
-    head pocket behind a ``wall`` mm front lip) at the flat face ``point`` (part coordinates) for ``size`` ("M3",
-    "M4", or "M5" pan-head screw). Adds an orientation-aware 45° roof relative to build direction ``up`` so it
-    prints without support. ``angle`` turns the hang direction on the face (0, 90, 180, 270°). ``warnings`` in
-    plain words. Saved as STL at ``output_path`` and loaded as the part."""
-    edit = api.hand_keyhole(point, up, size, length, wall, angle, _profile(printer, material, nozzle))
-    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
-            "head_diameter_mm": edit["head_diameter_mm"], "slot_width_mm": edit["slot_width_mm"],
-            "pocket_depth_mm": edit["pocket_depth_mm"], "total_depth_mm": edit["total_depth_mm"],
-            "roof_style": edit["roof_style"],
-            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+                     nozzle: str = "0.4", pattern: dict | None = None) -> dict:
+    """The app's Tools mode Keyhole slot: cuts a screw-hanger keyhole slot at the flat face ``point`` (part
+    coordinates) for ``size`` ("M3", "M4", or "M5" pan-head screw). Optional ``pattern`` places N copies in one edit.
+    Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_keyhole(point, up, size, length, wall, angle, _profile(printer, material, nozzle), pattern=pattern)
+    out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+           "head_diameter_mm": edit["head_diameter_mm"], "slot_width_mm": edit["slot_width_mm"],
+           "pocket_depth_mm": edit["pocket_depth_mm"], "total_depth_mm": edit["total_depth_mm"],
+           "roof_style": edit["roof_style"],
+           **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+    if "pattern_points" in edit:
+        out["pattern_points"] = edit["pattern_points"]
+    return out
 
 
 @server.tool()
 def add_ziptie_slot(point: list[float], output_path: str, up: list[float], kind: str = "through",
                     size: str = "standard", bridge: float = 5.0, angle: float = 0.0,
-                    printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
-    """The app's Tools mode Zip-tie slot / anchor bridge: cuts a pass-through slot (``kind="through"``, with a 45°
-    peaked top on upright faces when wide) or a flush anchor bridge (``kind="bridge"``, two short slots joined under
-    a solid strap with 45° bend ramps) at the flat face ``point`` (part coordinates) for ``size`` ("small" 2.5 mm,
-    "standard" 3.6 mm, or "heavy" 4.8 mm cable tie). ``warnings`` in plain words. Saved as STL at ``output_path``
-    and loaded as the part."""
-    edit = api.hand_ziptie(point, up, kind, size, bridge, angle, _profile(printer, material, nozzle))
+                    printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4",
+                    pattern: dict | None = None) -> dict:
+    """The app's Tools mode Zip-tie slot / anchor bridge: cuts a pass-through slot or a flush anchor bridge at the
+    flat face ``point`` (part coordinates). Optional ``pattern`` places N copies in one edit. Saved as STL at
+    ``output_path`` and loaded as the part."""
+    edit = api.hand_ziptie(point, up, kind, size, bridge, angle, _profile(printer, material, nozzle), pattern=pattern)
     out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
            "slot_width_mm": edit["slot_width_mm"], "slot_height_mm": edit["slot_height_mm"],
            "depth_mm": edit["depth_mm"],
            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
-    for k in ("bridge_length_mm", "strap_thickness_mm", "peaked_roof"):
+    for k in ("bridge_length_mm", "strap_thickness_mm", "peaked_roof", "pattern_points"):
         if k in edit:
             out[k] = edit[k]
     return out
@@ -1371,17 +1483,15 @@ def add_ziptie_slot(point: list[float], output_path: str, up: list[float], kind:
 @server.tool()
 def add_press_fit(point: list[float], output_path: str, up: list[float], kind: str = "hole", diameter: float = 6.0,
                   length: float = 8.0, ribs: int | None = None, printer: str = "bambu_p1s", material: str = "pla",
-                  nozzle: str = "0.4") -> dict:
-    """The app's Tools mode Press-fit pin & crush-rib hole: cuts a crush-ribbed hole (``kind="hole"``, oversized
-    relief bore with 3/4/6 inward crush ribs + mouth chamfer) or adds a chamfered press-fit pin (``kind="pin"``,
-    optionally with ``ribs`` = 3, 4, or 6 crush ribs) at the flat face ``point`` (part coordinates) for nominal
-    mating diameter ``diameter`` mm and depth/length ``length`` mm. Sizes follow the printer/material tolerance
-    rules. ``warnings`` in plain words. Saved as STL at ``output_path`` and loaded as the part."""
-    edit = api.hand_press_fit(point, up, kind, diameter, length, ribs, _profile(printer, material, nozzle))
+                  nozzle: str = "0.4", pattern: dict | None = None) -> dict:
+    """The app's Tools mode Press-fit pin & crush-rib hole: cuts a crush-ribbed hole or adds a chamfered press-fit pin
+    at the flat face ``point`` (part coordinates). Optional ``pattern`` places N copies in one edit. Saved as STL at
+    ``output_path`` and loaded as the part."""
+    edit = api.hand_press_fit(point, up, kind, diameter, length, ribs, _profile(printer, material, nozzle), pattern=pattern)
     out = {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
            "tip_diameter_mm": edit["tip_diameter_mm"], "ribs": edit["ribs"],
            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
-    for k in ("bore_diameter_mm", "core_diameter_mm", "depth_mm", "length_mm"):
+    for k in ("bore_diameter_mm", "core_diameter_mm", "depth_mm", "length_mm", "pattern_points"):
         if k in edit:
             out[k] = edit[k]
     return out
@@ -1434,6 +1544,190 @@ def add_pip_hinge(point: list[float], output_path: str, up: list[float], knuckle
 
 
 @server.tool()
+def add_side_brace(point: list[float], output_path: str, up: list[float], thickness: float | None = None,
+                   reach: float | None = None, xy_gap: float | None = None, tine_spacing: float = 5.0,
+                   top_only: bool = False, both_sides: bool = False, printer: str = "bambu_p1s",
+                   material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Breakaway side brace (T-688): adds a thin triangular fin beside a tall thin wall or
+    tilted face at ``point`` (part coordinates) for build direction ``up``, held on by tiny snap-off tabs every
+    ``tine_spacing`` mm (or ``top_only`` near the top) so the nozzle can't push the part over. ``both_sides`` adds
+    a mirrored fin on the opposite side when clear. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_side_brace(point, up, thickness, reach, xy_gap, tine_spacing, top_only, both_sides,
+                               _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "reach_mm": edit["reach_mm"], "height_mm": edit["height_mm"], "xy_gap_mm": edit["xy_gap_mm"],
+            "tines": edit["tines"], "sides": edit["sides"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_support_walls(point: list[float], output_path: str, up: list[float], z_gap: float | None = None,
+                      spacing: float | None = None, thickness: float | None = None, xy_gap: float | None = None,
+                      connect_base: bool = True, printer: str = "bambu_p1s", material: str = "pla",
+                      nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Breakaway support walls (T-689): places thin parallel walls under a flat downward
+    overhang at ``point`` (part coordinates) for build direction ``up``, stopping a snapped 1–2 layer Z gap
+    below it (wider for PETG) with XY clearance from adjacent walls. Saved as STL at ``output_path`` and loaded
+    together as the part."""
+    edit = api.hand_support_walls(point, up, z_gap, spacing, thickness, xy_gap, connect_base,
+                                  _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "wall_count": edit["wall_count"], "z_gap_mm": edit["z_gap_mm"], "gap_layers": edit["gap_layers"],
+            "spacing_mm": edit["spacing_mm"], "xy_gap_mm": edit["xy_gap_mm"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_bed_anchor(point: list[float], output_path: str, up: list[float], diameter: float | None = None,
+                   pad_layers: int | None = None, gap: float | None = None, tab_width: float | None = None,
+                   around: bool = False, count: int = 3, printer: str = "bambu_p1s", material: str = "pla",
+                   nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Snap-off bed anchor (T-690): adds a flat round hold-down pad on the bed outside
+    a curved or small base edge near ``point`` (or ``count`` evenly spaced pads ``around`` the base) for build
+    direction ``up``, joined by a 1-layer twist-off tab. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_bed_anchor(point, up, diameter, pad_layers, gap, tab_width, around, count,
+                               _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "diameter_mm": edit["diameter_mm"], "pad_height_mm": edit["pad_height_mm"],
+            "tab_height_mm": edit["tab_height_mm"], "count": edit["count"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_support_pillar(point: list[float], output_path: str, up: list[float], diameter: float | None = None,
+                       z_gap: float | None = None, tip: float | None = None, foot: float | None = None,
+                       printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Support pillar (T-691): places a snap-off post with a wide bed foot and small
+    contact cap under a small downward overhang at ``point`` (part coordinates) for build direction ``up``,
+    stopping a snapped 1–2 layer Z gap below it. Saved as STL at ``output_path`` and loaded together as the part."""
+    edit = api.hand_support_pillar(point, up, diameter, z_gap, tip, foot, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "diameter_mm": edit["diameter_mm"], "tip_mm": edit["tip_mm"], "foot_mm": edit["foot_mm"],
+            "height_mm": edit["height_mm"], "z_gap_mm": edit["z_gap_mm"], "on_bed": edit["on_bed"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_hole_plug(point: list[float], output_path: str, up: list[float], z_gap: float | None = None,
+                  xy_gap: float | None = None, thickness: float | None = None, pull_tab: float | None = None,
+                  printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Pull-out hole plug (T-692): adds a slim vertical breakaway blade inside the
+    sideways round hole clicked at ``point`` (Ø6 mm+, ideal for ≥ 8 mm holes that must stay round) for build
+    direction ``up``, with a snapped 1–2 layer Z gap under the crown and a self-supporting pull tab sticking
+    out for pliers. Saved as STL at ``output_path`` and loaded together as the part."""
+    edit = api.hand_hole_plug(point, up, z_gap, xy_gap, thickness, pull_tab, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "diameter_mm": edit["diameter_mm"], "thickness_mm": edit["thickness_mm"],
+            "z_gap_mm": edit["z_gap_mm"], "pull_tab_mm": edit["pull_tab_mm"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_label_plate(point: list[float], text: str, output_path: str, up: list[float], style: str = "raised",
+                    align: str = "center", height: float = 6.0, plate_height: float | None = None,
+                    depth: float | None = None, margin: float = 2.5, border: bool = True, angle: float = 0.0,
+                    printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Label plate (T-711): adds a raised nameplate pad (with raised letters and optional
+    raised border rim, plus a 45° underside bevel on vertical walls) or cuts a recessed plaque with raised letters
+    inside it at ``point`` (part coordinates) for build direction ``up``. Supports multi-line ``text`` (newline
+    separated), ``align`` ("left" / "center" / "right"), and reports ``swap_layer`` / ``swap_z_mm`` for a
+    two-colour filament swap when facing up. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_label_plate(point, up, text, style, align, height, plate_height, depth, margin, border, angle,
+                                _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "size_mm": edit["size_mm"], "lines": edit["lines"], "style": edit["style"],
+            "swap_layer": edit.get("swap_layer"), "swap_z_mm": edit.get("swap_z_mm"),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_align_peg(point: list[float], output_path: str, up: list[float], kind: str = "peg", diameter: float = 4.0,
+                  length: float = 5.0, fit: str = "snug", slot_extra: float = 1.5, angle: float = 0.0,
+                  printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4",
+                  pattern: dict | None = None) -> dict:
+    """The app's Tools mode Alignment pegs & sockets (T-712): places a chamfered alignment peg (``kind="peg"``),
+    matching round socket (``kind="socket"``) or elongated anti-bind oval socket (``kind="oval"``, with
+    ``slot_extra`` mm play along ``angle`` degrees) at ``point`` (part coordinates) using ``thresholds.yaml["fits"]``
+    and calibrated ``fit_gap_mm`` for ``fit`` ("press", "snug", "sliding", "loose"). Optional ``pattern`` places
+    multiple copies in one edit. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_align_peg(point, up, kind, diameter, length, fit, slot_extra, angle,
+                              _profile(printer, material, nozzle), pattern)
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "kind": edit.get("kind", kind), "diameter_mm": edit.get("diameter_mm", diameter),
+            "bore_mm": edit.get("bore_mm"), "gap_mm": edit.get("gap_mm"),
+            "slot_length_mm": edit.get("slot_length_mm"),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_dovetail(point: list[float], output_path: str, up: list[float], kind: str = "rail", width: float = 16.0,
+                 length: float = 24.0, depth: float = 4.5, flank_deg: float = 45.0, clearance: float | None = None,
+                 end_stop: bool = False, angle: float = 0.0, printer: str = "bambu_p1s", material: str = "pla",
+                 nozzle: str = "0.4", pattern: dict | None = None) -> dict:
+    """The app's Tools mode Sliding dovetail (T-713): adds a male dovetail rail (``kind="rail"``) or cuts a
+    matching female dovetail slot (``kind="slot"``) at ``point`` (part coordinates) for detachable mounts, with
+    printable ``flank_deg`` (45°–65°) flanks, per-face sliding ``clearance`` (default 0.25 mm), inner-corner
+    reliefs on female slots and optional ``end_stop``. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_dovetail(point, up, kind, width, length, depth, flank_deg, clearance, end_stop, angle,
+                             _profile(printer, material, nozzle), pattern)
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "kind": edit.get("kind", kind), "width_mm": edit.get("width_mm", width),
+            "length_mm": edit.get("length_mm", length), "depth_mm": edit.get("depth_mm", depth),
+            "clearance_mm": edit.get("clearance_mm"),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_cable_channel(points: list[list[float]], output_path: str, up: list[float], diameter: float = 4.0,
+                      profile_kind: str = "snap", depth: float | None = None, printer: str = "bambu_p1s",
+                      material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Cable channel (T-714): cuts a recessed cable routing channel or snap-in wire groove
+    along the multi-point path ``points`` (2–12 spots on one flat face, part coordinates) for a Ø``diameter`` mm
+    cable. ``profile_kind`` is "snap" (45° printable snap-in retention lips) or "open" (chamfered U-trough,
+    adding a 45° roof automatically on horizontal side-wall runs). Saved as STL at ``output_path`` and loaded
+    as the part."""
+    edit = api.hand_cable_channel(points, up, diameter, profile_kind, depth, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "cable_mm": edit["cable_mm"], "width_mm": edit["width_mm"], "mouth_mm": edit["mouth_mm"],
+            "depth_mm": edit["depth_mm"], "length_mm": edit["length_mm"], "segments": edit["segments"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_thread(point: list[float], output_path: str, up: list[float], kind: str = "external", diameter: float = 10.0,
+               pitch: float | None = None, length: float = 10.0, clearance: float | None = None,
+               printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4",
+               pattern: dict | None = None) -> dict:
+    """The app's Tools mode Modelled coarse threads (T-715): adds an external 45°-flank threaded stud
+    (``kind="external"``) or cuts an internal threaded hole (``kind="internal"``) at ``point`` (part coordinates)
+    from M8 (Ø8 mm) upwards for large fasteners and caps (refuses < 8 mm and recommends heat-set inserts or
+    captive nuts). Uses printable 45° flanks, blunted crests, and mating ``clearance`` (default 0.3 mm). Saved
+    as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_thread(point, up, kind, diameter, pitch, length, clearance,
+                           _profile(printer, material, nozzle), pattern)
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "kind": edit.get("kind", kind), "diameter_mm": edit.get("diameter_mm", diameter),
+            "pitch_mm": edit.get("pitch_mm"), "length_mm": edit.get("length_mm", length),
+            "clearance_mm": edit.get("clearance_mm"), "turns": edit.get("turns"),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
+def add_knurling(point: list[float], output_path: str, up: list[float], pattern: str = "diamond", pitch: float = 2.5,
+                 depth: float = 0.7, margin: float | None = None, printer: str = "bambu_p1s", material: str = "pla",
+                 nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Diamond knurling (T-716): cuts support-free 45° diamond knurling (``pattern="diamond"``,
+    mesh-only for STL/3MF) or vertical grip flutes (``pattern="flutes"``, exact in STEP) around the upright
+    cylindrical knob face clicked at ``point`` (part coordinates) for build direction ``up``. Refuses sideways
+    cylinders with why. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_knurl(point, up, pattern, pitch, depth, margin, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "pattern": edit["pattern"], "diameter_mm": edit["diameter_mm"], "teeth": edit["teeth"],
+            "pitch_mm": edit["pitch_mm"], "depth_mm": edit["depth_mm"], "mesh_only": edit["mesh_only"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1442,10 +1736,10 @@ def face_frame(point: list[float], up: list[float]) -> dict:
     return api.face_frame(point, up)
 
 
-def _save_and_load(mesh, output_path: str) -> dict:
+def _save_and_load(mesh, output_path: str, designed_supports: list[dict] | None = None) -> dict:
     out = _out(output_path, (".stl",), "STL path")
     out.write_bytes(to_binary_stl(mesh))
-    return {"saved": str(out), **_clean(api.load(out.read_bytes(), out.name, keep_together=True))}
+    return {"saved": str(out), **_clean(api.load(out.read_bytes(), out.name, keep_together=True, designed_supports=designed_supports))}
 
 
 def _save_and_load_edits(part, edits: list[dict], output_path: str) -> dict:
@@ -1453,8 +1747,12 @@ def _save_and_load_edits(part, edits: list[dict], output_path: str) -> dict:
     says which edits were refused and why, in words to pass on to the user."""
     from .booleans import apply_edits
 
+    existing = list(api._require().designed_supports) if api._session is not None else []
     refused: list[dict] = []
-    result = _save_and_load(apply_edits(part, edits, refused), output_path)
+    mesh = apply_edits(part, edits, refused)
+    refused_ids = {r["id"] for r in refused}
+    added_ds = [e["support"] for e in edits if e.get("role") == "designed_support" and e.get("support") and e.get("id") not in refused_ids]
+    result = _save_and_load(mesh, output_path, designed_supports=existing + added_ds)
     if refused:
         result["left_out"] = [f"Left out \"{r['title']}\": {r['reason']}." for r in refused]
     return result
@@ -1480,6 +1778,8 @@ API_TOOLS = {
     "tolerance": "printer_tolerance",
     "clearance": "check_clearance",
     "diagnose": "diagnose_failed_print",
+    "audit_gcode": "audit_gcode_file",
+    "inspect_spot": "inspect_failure_spot",
     "warping": "check_warping",
     "set_fit": "set_fit",
     "set_fastener": "set_fastener",
@@ -1541,6 +1841,17 @@ API_TOOLS = {
     "hand_vent": "add_vent_grille",
     "hand_thicken_wall": "thicken_wall",
     "hand_pip_hinge": "add_pip_hinge",
+    "hand_side_brace": "add_side_brace",
+    "hand_support_walls": "add_support_walls",
+    "hand_bed_anchor": "add_bed_anchor",
+    "hand_support_pillar": "add_support_pillar",
+    "hand_hole_plug": "add_hole_plug",
+    "hand_label_plate": "add_label_plate",
+    "hand_align_peg": "add_align_peg",
+    "hand_dovetail": "add_dovetail",
+    "hand_cable_channel": "add_cable_channel",
+    "hand_thread": "add_thread",
+    "hand_knurl": "add_knurling",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }
@@ -1548,7 +1859,8 @@ API_TOOLS = {
 # server's engine never restarts under the agent, so there is nothing to hand back.
 APP_ONLY = {"session_state", "restore_state", "holes_state", "restore_holes",  # agents: save_project / open_project
             "print_mesh",  # the browser slicer's input; agents slice with export + optimize_print_cooling / local OrcaSlicer
-            "clearance_map"}  # the gap painted on the part, for the 3D view; agents use check_clearance's numbers
+            "clearance_map",  # the gap painted on the part, for the 3D view; agents use check_clearance's numbers
+            "hand_layer_view"}  # 2D layer scrubber for a pending browser ghost; agents read pause_layer/metadata from the tool
 
 
 def main():

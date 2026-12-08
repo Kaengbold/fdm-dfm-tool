@@ -36,6 +36,7 @@ class Session:
     cad_faces: tuple | None = None  # STEP parts: (the regions loaded with it, B-rep face id per region), see _cad_face
     importance: tuple | None = None  # (key, importance.Map): how much each spot matters (T-475), cached
     checked: tuple | None = None  # (mesh, gcode, key, result, spots): check()'s slow half, reused (T-645)
+    designed_supports: list[dict] = field(default_factory=list)  # applied designed-support edits (part coords, T-687)
 
 
 _session: Session | None = None

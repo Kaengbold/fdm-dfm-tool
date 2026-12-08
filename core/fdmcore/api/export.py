@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..checks import orient
+from ..checks import orient, orient_designed_supports
 from ..export3mf import export_3mf
 from ..mesh import Mesh
 from ..placement import plate_layout, print_rotation
@@ -16,7 +16,8 @@ from . import zones as _zones
 
 def export(up, profile: dict | None = None, settings: dict | None = None, zones: list[dict] | None = None, slicer: str = "orca",
            pauses: list[float] | None = None, fine_layers: list[dict] | None = None, faces: dict | None = None,
-           grip: bool = False, copies: int = 1, excluded_settings: list[str] | None = None, cooling: dict | None = None) -> bytes:
+           grip: bool = False, copies: int = 1, excluded_settings: list[str] | None = None, cooling: dict | None = None,
+           designed_supports: list[dict] | None = None) -> bytes:
     """Oriented part as 3MF, with slicer settings for OrcaSlicer / Bambu Studio / PrusaSlicer.
     ``fine_layers``: {"z0", "z1", "layer_height"} each (the metrics of shallow_slope_stairs findings):
     thinner layers over just that height. ``faces`` as in ``orientations``: no seam on the faces marked
@@ -32,15 +33,21 @@ def export(up, profile: dict | None = None, settings: dict | None = None, zones:
     "internal_solid_infill" | "top_surface": mm/s}}] slow those heights down (recommend.cooling_ranges),
     ``tower`` = {"height", "diameter"} (mm) adds a cooling tower beside the part, so each layer up to that
     height takes longer (not with several copies, which already do that). The slicer's own slowdown for
-    layer cooling is never switched off."""
+    layer cooling is never switched off.
+    ``designed_supports``: applied ``role: "designed_support"`` edits (default: the session's, T-687); keeps
+    Arachne walls on, leaves slicer supports off when nothing else needs them, or places support-blocker
+    volumes over the designed supports if slicer supports are enabled for other overhangs."""
     s = _S._require()
     p = Profile.from_dict(profile)
+    ds_raw = s.designed_supports if designed_supports is None else designed_supports
+    excluded = set(excluded_settings or ())
     if settings is None:
-        settings = {r["key"]: r["value"] for r in _check.check(up, profile)["settings"]}
+        settings = {r["key"]: r["value"] for r in _check.check(up, profile, designed_supports=ds_raw)["settings"]}
     if grip:
         settings = {**settings, **grip_settings(p), **{k: v for k, v in settings.items() if k.startswith("fuzzy_skin")}}
     bed = p.printer["bed"]
     rotation, _ = print_rotation(s.mesh, up, bed, _orient._moving(p))
+    part = orient(s.mesh, rotation)
     modifiers = []
     for z in zones or []:
         kind = z.get("kind", "stronger")
@@ -51,9 +58,20 @@ def export(up, profile: dict | None = None, settings: dict | None = None, zones:
     if any(m[2] == "support" for m in modifiers) and str(settings.get("enable_support", "0")) == "0":
         # Supports only where the user put them: the slicer's own placement stays off.
         settings = {**settings, "enable_support": "1", "support_type": "tree(manual)"}
-    settings = _export_brim_settings(p, settings, set(excluded_settings or ()))
+    if ds_raw:
+        if "wall_generator" not in excluded and "wall_generator" not in settings:
+            settings = {**settings, "wall_generator": "arachne"}
+        if str(settings.get("enable_support", "0")) == "0":
+            if "enable_support" not in excluded:
+                settings = {**settings, "enable_support": "0"}
+        else:
+            # Slicer supports are still on for other overhangs: block them over every designed support (T-687).
+            max_z = float(part.triangles[..., 2].max()) if len(part.triangles) else 0.0
+            for ds in orient_designed_supports(s.mesh, rotation, ds_raw):
+                if ds.get("bbox"):
+                    modifiers.append((_blocker_box(ds["bbox"], max_z), {}, "blocker"))
+    settings = _export_brim_settings(p, settings, excluded)
     layer = float(settings.get("layer_height") or p.layer_height)
-    part = orient(s.mesh, rotation)
     seam = _seam_block(faces)
     if (cooling or {}).get("tower"):
         if copies > 1:
@@ -63,6 +81,15 @@ def export(up, profile: dict | None = None, settings: dict | None = None, zones:
                       pauses=[{"top": float(z), "layer_height": layer, "note": "Put the part into the pocket"} for z in pauses or []],
                       ranges=[{k: float(r[k]) for k in ("z0", "z1", "layer_height")} for r in fine_layers or []] + cooling_ranges(cooling or {}),
                       seam_block=seam, copies=plate(up, profile, copies)["offsets"] if copies > 1 else ((0.0, 0.0),))
+
+
+def _blocker_box(bbox, max_z: float, pad: float = 0.5) -> np.ndarray:
+    """Support-blocker box triangles around a print-frame bbox, clamped between z = 0 and ``max_z``."""
+    lo = np.asarray(bbox[0], float) - pad
+    hi = np.asarray(bbox[1], float) + pad
+    lo[2] = max(0.0, lo[2])
+    hi[2] = min(max_z, max(hi[2], lo[2] + 0.2))
+    return _zones._unit_shape("box") * (hi - lo) / 2 + (lo + hi) / 2
 
 
 def _export_brim_settings(p: Profile, settings: dict, excluded: set[str], *, slicer: str = "orca") -> dict:

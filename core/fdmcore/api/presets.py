@@ -107,7 +107,7 @@ def set_expert(values: dict[str, float]) -> dict:
     return expert_settings()
 
 
-CALIBRATION = ("layer_strength", "warping", "fit", "overhang", "bridge", "support_gap", "sag", "snap", "temp", "ironing", "creep", "all")
+CALIBRATION = ("layer_strength", "warping", "fit", "overhang", "bridge", "support_gap", "sag", "snap", "temp", "ironing", "creep", "retraction", "all")
 
 
 CREEP_TEST = {"lever_mm": 75, "width_mm": 15, "thickness_mm": 4, "mass_g": 500, "hole_mm": 6,
@@ -157,6 +157,8 @@ CALIBRATION_HOW = {
              f"The load puts about {CREEP_TEST['stress_mpa']:g} MPa of bending stress on the arm at the clamp. "
              "Keep it at 18–30 °C away from sun or heaters. With the weight still on, measure the tip drop from the "
              "unloaded mark at 1 minute, 1 hour, 1 day, 1 week and 4 weeks.",
+    "retraction": "Two 24 mm tall towers 24 mm apart on a small base: prints in ~10 minutes so you can check stringing "
+                  "after drying the spool, dropping nozzle temperature 5 °C, or tuning retraction length.",
     "all": "The starter tests on one plate (about 170 × 175 mm): the warping bars, two dog-bones (one lies flat, one stands on "
            "its end: give it a brim), the fit gauge with its peg, the overhang blocks and the bridges. Each piece has its "
            "size written on it (the fit holes: 6 mm plus the number). Print it without support, then read each test as below.",
@@ -430,6 +432,19 @@ def _snap_test() -> list[np.ndarray]:
     return [extrude(box(0, -2.4, 80, 3.6), 0, 1.0), extrude(box(0, 0, 80, 1.2), 0.9, 40)]
 
 
+def _retraction_test() -> list[np.ndarray]:
+    """Two Ø6 mm towers 24 mm apart on a 38 × 12 × 1.6 mm base: quick stringing / retraction check (T-698)."""
+    from shapely.geometry import Point, box
+
+    from ..additions import extrude
+
+    return [
+        extrude(box(0, 0, 38, 12), 0, 1.6),
+        extrude(Point(7, 6).buffer(3.0, 24), 1.5, 25.6),
+        extrude(Point(31, 6).buffer(3.0, 24), 1.5, 25.6),
+    ]
+
+
 def tuning_gcode(kind: str, data: bytes, profile: dict | None = None) -> dict:
     """The G-code for a tuning print (``kind`` "sag", "snap" or "temp"), from the user's own sliced test part
     (plain .gcode). Temp: each block of the temperature tower at its temperature (tower_temps for ``profile``'s
@@ -568,7 +583,7 @@ def calibration_part(kind: str, profile: dict | None = None) -> dict:
                 "gaps": list(SUPPORT_GAP_TEST_MM)}
 
     build = {"fit": _fit_test, "overhang": _overhang_test, "bridge": _bridge_test, "layer_strength": lambda: [_dogbone()],
-             "warping": _warping_test, "sag": _sag_test, "snap": _snap_test, "all": _all_tests}
+             "warping": _warping_test, "sag": _sag_test, "snap": _snap_test, "retraction": _retraction_test, "all": _all_tests}
     if kind not in build:
         raise ValueError(f"kind must be one of {CALIBRATION}")
     name = {"all": "all_tests.stl"}.get(kind, f"{kind}_test.stl")

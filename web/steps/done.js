@@ -12,9 +12,10 @@ import { registerStep } from "../shell.js";
 import { Cancelled } from "../engine.js";
 import { t } from "../i18n.js";
 import { thumbnail } from "../viewport/stage.js";
-import { holdToEngine, loadToEngine, markedFaces, optimizeArgs, printShells, SLICERS, SLICER_KEY, targetSlicer } from "./args.js";
+import { designedSupportsOf, holdToEngine, loadToEngine, markedFaces, optimizeArgs, printShells, SLICERS, SLICER_KEY, targetSlicer } from "./args.js";
 import { optionGcode, setupLine, simProfile } from "./simulate.js";
 import { openTool } from "./tools.js";
+import { openFix } from "./fix.js";
 import { exportZones } from "./tools/zones.js";
 import { formatLayerHeight, formatSafety, formatSafetyRange } from "./format.js";
 
@@ -126,6 +127,7 @@ export async function export3mf(store, services, slicer = targetSlicer()) {
     zones: [...(s.option?.zones ?? []), ...exportZones(s)],
     copies: s.copies ?? 1, pauses: s.pauses ?? [],
     cooling: s.option?.cooling ?? null, // slower hot heights from Tuned settings
+    designed_supports: designedSupportsOf(s.design),
   });
   // The below-target warning travels with the export (§16.2): in the file name, too.
   const warn = s.option?.warning === "below_target" ? "_below_target" : "";
@@ -152,6 +154,8 @@ export function extrasInUse(s) {
   if (zones) out.push(t("done.what.zones", { count: zones }));
   if ((s.copies ?? 1) > 1) out.push(t("done.what.copies", { count: s.copies }));
   if (s.pauses?.length) out.push(t("done.what.pauses", { heights: s.pauses.map((z) => `${z} mm`).join(", ") }));
+  const ds = designedSupportsOf(s.design).length;
+  if (ds) out.push(t("done.what.designedSupports", { count: ds }));
   return out;
 }
 
@@ -318,7 +322,7 @@ function settingsList(store, rows) {
 }
 
 registerStep("done", {
-  render({ body, store, go, services }) {
+  render({ body, store, go, openRoute, services }) {
     const s = store.get();
     const o = s.option;
     if (!o) {
@@ -334,6 +338,9 @@ registerStep("done", {
     if (o.warning === "below_target") body.append(h("p", { class: "analyse-stale" }, t("sim.belowTarget", { sf: formatSafety(o.safety), target: o.target })));
     if (s.pending?.length) body.append(h("p", { class: "analyse-stale" }, t("done.pendingLeft", { count: s.pending.length }), " ",
       h("button", { type: "button", class: "ui-link", onclick: () => go("problems") }, t("done.toProblems"))));
+    if (designedSupportsOf(s.design).length) {
+      body.append(h("p", { class: "ui-hint", dataset: { role: "done-designed-supports" } }, t("done.designedSupportNote")));
+    }
 
     const rowsHost = h("div", { class: "done-rows" }, h("span", { class: "ui-hint" }, t("done.loadingChanges")));
     body.append(rowsHost);
@@ -402,5 +409,34 @@ registerStep("done", {
       body.append(h("p", { class: "ui-hint" }, t("done.pauses", { heights: s.pauses.map((z) => `${z} mm`).join(", ") }), " ",
         h("button", { type: "button", class: "ui-link", onclick: () => store.set({ pauses: [] }) }, t("done.pausesOff"))));
     }
+    const failBtn = Button({
+      label: t("done.failedOpen"),
+      variant: "secondary",
+      size: "small",
+      onClick: () => {
+        const cur = store.get();
+        const cachedCheck = (!store.isStale("check") && store.result("check")?.check)
+          || (!store.isStale("simulate") && store.result("simulate")?.check)
+          || (checked?.check ?? null);
+        openFix({
+          store,
+          openRoute,
+          services,
+          from: "done",
+          partContext: {
+            name: cur.part?.name || "part",
+            up: upOf(cur),
+            profile: profileOf(cur),
+            settings: cur.option?.settings ?? {},
+            findings: cachedCheck?.findings ?? null,
+          },
+        });
+      },
+    });
+    failBtn.dataset.role = "done-fix";
+    body.append(h("div", { class: "done-failed-card" },
+      h("b", {}, t("done.failedTitle")),
+      h("span", {}, t("done.failedText")),
+      failBtn));
   },
 });

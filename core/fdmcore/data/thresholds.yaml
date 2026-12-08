@@ -571,5 +571,77 @@ fillets:
   # Printed PLA tests do not establish a best radius (research/fillet_stress_factors.md).
   foot_radius_mm: 1.0
 
+designed_supports:
+  # CAD-modeled breakaway supports (T-687..T-692). Dimensions come from research/designed_supports.md
+  # (§2.1, §2.2, §5; gittrahan/support-fins / printfins.com and Slant 3D DfAM videos). Numbers marked
+  # unverified in that research note still need test prints before becoming hard DFM rules.
+  # Check integration (T-687):
+  support_gap_layers_max: 2         # overhang with a designed support 1-2 layers below counts as supported (§5)
+  gap_skip_xy_mm: 0.6               # skip deliberate XY gap / first-layer-detail findings around a support (§5)
+  wall_skip_tol_mm: 0.3             # skip deliberate thin-wall / slender-pin findings inside a support (§5)
+  overhang_xy_pad_mm: 0.8           # XY pad around a support's top so 0.5 mm side clearance doesn't leave a sliver
+  # Default Z gaps (mm, snapped to whole layer heights in code; §2.2, PETG/TPU exact thresholds unverified):
+  z_gap_mm:
+    default: 0.20                   # 1 layer for PLA / ABS / ASA at 0.20 mm layers (§2.2)
+    pla: 0.20
+    pla_plus: 0.20
+    abs: 0.20
+    asa: 0.20
+    petg: 0.30                      # wider for sticky PETG (§2.2, unverified exact threshold)
+    pa_cf: 0.25
+    pc: 0.25
+    tpu_95a: 0.35                   # flexible filament welds easily; snip with flush cutters (§2.2)
+  # Default XY clearance beside vertical walls (mm, §2.2, Slant 3D video notes unverified):
+  xy_gap_fin_mm:
+    default: 0.20                   # side-brace fin gap for PLA/ABS (§2.2, §5 Rank 1)
+    petg: 0.25
+    tpu_95a: 0.50
+  xy_gap_wall_mm:
+    default: 0.50                   # separate support wall / hole plug side clearance (§2.2, §5 Rank 2 & 5)
+    petg: 0.55
+    tpu_95a: 0.60
+  # Breakaway side brace (T-688; research/designed_supports.md §5 Rank 1, Slant 3D video notes unverified):
+  side_brace:
+    thickness_mm: 1.6               # 4 lines on 0.4 mm nozzle, scaled by nozzle / 0.4
+    base_min_mm: 12.0               # minimum reach on bed (max(12, 0.35 * height))
+    base_height_ratio: 0.35
+    foot_pad_layers: 2              # 0.40 mm anchor pad on the bed
+    foot_pad_extra_mm: 1.2          # extra width each side on the bed pad
+    tine_width_nozzle: 1.125        # ~0.45 mm single-line breakaway tooth on 0.4 mm nozzle
+    tine_layers: 2                  # 0.40 mm tall teeth
+    tine_spacing_mm: 5.0            # vertical spacing between teeth (support-fins 6 mm; Slant 3D 2-5 mm)
+  # Breakaway support walls (T-689; research/designed_supports.md §5 Rank 2, support-fins / printfins.com):
+  support_walls:
+    thickness_mm: 1.0               # 2 solid lines on 0.4 mm nozzle, scaled by nozzle / 0.4
+    tip_mm: 0.55                    # tapered top edge (0.45-0.60 mm, §2.1)
+    taper_height_mm: 1.0
+    spacing_mm: 8.0                 # wall spacing (6-10 mm, capped by half material max_bridge_mm)
+    base_pad_layers: 2              # 0.40 mm connecting comb pad on the bed
+  # Snap-off bed anchor / lily-pad (T-690; research/designed_supports.md §5 Rank 3, Slant 3D video notes unverified):
+  bed_anchor:
+    diameter_mm: 14.0               # Ø12-16 mm pad (§2.1, §5 Rank 3)
+    pad_layers: 2                   # 0.40 mm thick pad
+    gap_mm: 1.2                     # 1.0-1.5 mm gap from part edge
+    tab_layers: 1                   # 0.20 mm single-layer breakaway tab
+    tab_width_mm: 1.2               # 0.8-1.2 mm wide breakaway tab
+  # Support pillar (T-691; research/designed_supports.md §5 Rank 4, §2.1 unverified):
+  pillar:
+    diameter_mm: 3.5                # Ø2.5-4.0 mm shaft
+    tip_mm: 1.2                     # Ø0.8-1.2 mm top contact cap
+    tip_height_mm: 1.0
+    foot_min_mm: 6.0                # max(6 mm, 2 * diameter) bed foot
+    foot_ratio: 2.0
+    foot_layers: 2                  # 0.40 mm bed pad
+    max_aspect: 10.0                # warn if height / diameter > 10
+    overhang_reach_mm: 5.0          # isolated small overhang (< 15 mm) supported around a pillar tip
+  # Pull-out sideways hole plug (T-692; research/designed_supports.md §5 Rank 5, §2.1 unverified):
+  hole_plug:
+    min_diameter_mm: 6.0            # smaller holes print fine or use teardrop
+    suggest_diameter_mm: 8.0        # sideways holes >= 8 mm where roundness matters
+    blade_thickness_mm: 1.0         # 0.8-1.2 mm vertical blade (scaled with nozzle)
+    pull_tab_mm: 4.0                # 3-5 mm tab sticking out past the mouth for pliers
+    max_blind_ratio: 4.0            # refuse blind pockets deeper than 4 x diameter (trapped_support)
+
+
 
 

@@ -14,6 +14,7 @@ import { Cancelled } from "../engine.js";
 import { t } from "../i18n.js";
 import { TOOLS_UP, toolsProfile } from "./args.js";
 import { createPlacement } from "./placeface.js";
+import { createLayerView } from "./layerview.js";
 
 const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
 
@@ -121,6 +122,7 @@ export const gapTool = makeTool("gaps", gapState,
     gapPlace.render({ body, store, services });
     const pick = isRow ? t(st.points.length ? "hand.gaps.pickEnd" : "hand.gaps.pickStart") : t("hand.gaps.pickSpot");
     status(tool, body, store, services, st.edit && !isRow ? t("hand.gaps.more") : st.edit ? null : pick);
+    gapLayers.render({ body, store, services });
     if (st.edit?.refused?.length) body.append(h("p", { class: "is-warn" }, t("hand.gaps.left", { count: st.edit.refused.length, reason: st.edit.refused[0].reason })));
     if (st.points.length) body.append(Button({ label: t("hand.gaps.clear"), size: "small", variant: "ghost", onClick: () => { tool.reset(services); services.rerender(); } }));
   });
@@ -128,6 +130,9 @@ const gapPlace = createPlacement(gapTool, {
   getPoint: (st) => st.points.at(-1) ?? null,
   setPoint: (st, pt) => { if (st.points.length) st.points = [...st.points.slice(0, -1), pt]; },
   ready: gapsReady,
+});
+const gapLayers = createLayerView(gapTool, "gaps", {
+  meta: (edit) => ({ shape: edit.intent?.params?.shape ?? "pins" }),
 });
 gapTool.fresh = () => ({ points: [] });
 gapTool.onPick = (hit, store, services) => {

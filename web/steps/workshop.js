@@ -17,13 +17,14 @@ import { openModal } from "../ui/overlay.js";
 import { registerStep } from "../shell.js";
 import { Cancelled } from "../engine.js";
 import { t } from "../i18n.js";
-import { TOOLS_UP, orderedMaterials, toolsPrinter, toolsProfile } from "./args.js";
+import { TOOLS_UP, designedSupportsOf, orderedMaterials, toolsPrinter, toolsProfile } from "./args.js";
 import { trianglesOf } from "./part.js";
 import * as F from "./fixes.js";
 import { HAND_TOOLS } from "./handtools.js";
 import { MORE_TOOLS } from "./handmore.js";
 import { splitTool } from "./tools/split.js";
 import { stepNoteLines } from "./done.js";
+import { ghostLabels, toolIcon, toolPicture } from "./problemanim.js";
 
 const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
 
@@ -41,6 +42,11 @@ export const TOOL_CARDS = [
   { id: "ears", group: "print", hand: "ears" },
   { id: "footchamfer", group: "print", hand: "footchamfer" },
   { id: "bridge", group: "print", hand: "bridge", inside: true },
+  { id: "sidebrace", group: "print", hand: "sidebrace" },
+  { id: "supportwalls", group: "print", hand: "supportwalls" },
+  { id: "bedanchor", group: "print", hand: "bedanchor" },
+  { id: "pillar", group: "print", hand: "pillar" },
+  { id: "holeplug", group: "print", hand: "holeplug", inside: true },
   { id: "vent", group: "print", hand: "vent", inside: true },
   { id: "tolerances", group: "fit", open: (go) => go("tolerances") },
   { id: "hole", group: "fit", hand: "hole", inside: true },
@@ -50,12 +56,18 @@ export const TOOL_CARDS = [
   { id: "footrecess", group: "fit", hand: "footrecess", inside: true },
   { id: "keyhole", group: "fit", hand: "keyhole", inside: true },
   { id: "ziptie", group: "fit", hand: "ziptie", inside: true },
+  { id: "cable", group: "fit", hand: "cable", inside: true },
   { id: "pressfit", group: "fit", hand: "pressfit", inside: true },
+  { id: "alignpeg", group: "fit", hand: "alignpeg", inside: true },
+  { id: "dovetail", group: "fit", hand: "dovetail", inside: true },
+  { id: "thread", group: "fit", hand: "thread", inside: true },
   { id: "clip", group: "fit", hand: "clip" },
   { id: "hinge", group: "fit", hand: "hinge", inside: true },
   { id: "piphinge", group: "fit", hand: "piphinge", inside: true },
   { id: "split", group: "fit", hand: "split" },
   { id: "text", group: "label", hand: "text" },
+  { id: "labelplate", group: "label", hand: "labelplate" },
+  { id: "knurl", group: "label", hand: "knurl" },
 ];
 const GROUPS = ["strong", "print", "fit", "label"];
 const isInsideTool = (id) => Boolean(TOOL_CARDS.find((c) => c.hand === id)?.inside);
@@ -101,10 +113,10 @@ async function runCheck(store, services) {
 }
 
 /** Put the changed triangles in the engine, the part holder and on the stage; the store's part as a patch. */
-async function loadSoup(soup, name, source, s, services) {
+async function loadSoup(soup, name, source, s, services, design = s.design) {
   const { stlBytes } = await import("../geometry.js");
   const bytes = stlBytes(soup);
-  const info = await services.engine.call("load", { name, keep_together: true }, bytes);
+  const info = await services.engine.call("load", { name, keep_together: true, designed_supports: designedSupportsOf(design) }, bytes);
   services.setPart?.({ ...source, name, bytes, kind: "stl" });
   services.stage.showPart(trianglesOf(info));
   return { ...s.part, name, kind: "stl", original: s.part.original ?? s.part.name, size: info.size_mm, faces: info.faces, volume: info.volume_mm3 };
@@ -152,8 +164,15 @@ async function apply(store, services) {
       const nextBatch = (src.stepEdits?.at(-1)?.batch ?? 0) + 1;
       const step = src.stepBytes ? { stepBytes: src.stepBytes, stepVolume: src.stepVolume, stepEdits: [...(src.stepEdits ?? []), ...made.map((e) => ({ ...e, batch: nextBatch }))] } : {};
       loaded = true;
-      patch.part = await loadSoup(out.soup, name, { ...src, ...step, faceIds: nextFaceIds }, s, services);
-      patch.design = [...s.design, ...items.filter((p) => editsOf(p).some((e) => made.includes(e))).map((p) => ({ id: p.id, title: p.title, findingId: p.findingId ?? null }))];
+      patch.design = [...s.design, ...items.filter((p) => editsOf(p).some((e) => made.includes(e))).map((p) => {
+        const madeEdits = editsOf(p).filter((e) => made.includes(e));
+        const supports = madeEdits.filter((e) => e.role === "designed_support" && e.support).map((e) => e.support);
+        return {
+          id: p.id, title: p.title, findingId: p.findingId ?? null,
+          ...(supports.length ? { role: "designed_support", supports } : {}),
+        };
+      })];
+      patch.part = await loadSoup(out.soup, name, { ...src, ...step, faceIds: nextFaceIds }, s, services, patch.design);
       undos.push(undo);
     }
     if (patch.part) ownPart = partKey(patch.part); // before the store re-renders the step (it checks ownPart)
@@ -170,7 +189,7 @@ async function apply(store, services) {
 
 async function restore(u, store, services) {
   const { stlBytes } = await import("../geometry.js");
-  const info = await services.engine.call("load", { name: u.part.name, keep_together: true }, stlBytes(u.soup));
+  const info = await services.engine.call("load", { name: u.part.name, keep_together: true, designed_supports: designedSupportsOf(u.design) }, stlBytes(u.soup));
   if (u.source) services.setPart?.(u.source);
   services.stage.showPart(trianglesOf(info));
   ownPart = partKey(u.part);
@@ -220,13 +239,20 @@ function showGhosts(store, services, hoverFix = null) {
   const s = store.get();
   const hoverIds = hoverFix?.editIds ?? [];
   const preview = active ? TOOLS[active].preview() : null;
-  const key = JSON.stringify([designItems(s).map((p) => p.id), hoverIds, store.deps("model"), preview?.id ?? null]);
+  const key = JSON.stringify([active, designItems(s).map((p) => p.id), hoverIds, store.deps("model"), preview?.id ?? null]);
   if (key === ghostKey) return;
   ghostKey = key;
   const pending = designItems(s).flatMap(editsOf);
   const hover = hoverIds.map((id) => res?.design?.edits.find((e) => e.id === id)).filter((e) => e && !pending.includes(e));
   const shown = preview ? [{ ...preview, mesh: preview.mesh instanceof Float32Array ? preview.mesh : f32(preview.mesh) }] : [];
   services.stage.showGhosts(editPieces([...pending, ...hover, ...shown]));
+  if (active && preview && shown[0]?.mesh?.length) {
+    const labels = ghostLabels(active, preview, t);
+    const anchor = meshTopCenter(shown[0].mesh) ?? lastPick?.point ?? null;
+    services.stage.showGhostLabels(anchor, labels);
+  } else {
+    services.stage.clearGhostLabels();
+  }
 }
 
 function frameFinding(f, services) {
@@ -274,6 +300,19 @@ function meshCenter(mesh) {
   return [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2];
 }
 
+/** Top-centre anchor of a ghost mesh in part coordinates so pinned size labels sit cleanly above the feature (T-683). */
+function meshTopCenter(mesh) {
+  if (!mesh?.length) return null;
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < mesh.length; i += 3) {
+    const x = mesh[i], y = mesh[i + 1], z = mesh[i + 2];
+    if (x < x0) x0 = x; if (x > x1) x1 = x;
+    if (y < y0) y0 = y; if (y > y1) y1 = y;
+    if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  return [(x0 + x1) / 2, (y0 + y1) / 2, z1];
+}
+
 /** Keep the Cut plane centred on the open tool's current feature and square to the clicked face (T-682). */
 function syncCutAnchor(services) {
   const preview = active ? TOOLS[active].preview() : null;
@@ -302,6 +341,7 @@ function closeHand(services) {
   active = null;
   lastPick = null;
   cutAnchorKey = null;
+  services.stage.clearGhostLabels();
   setStageView(services, "solid");
   services.rerender();
 }
@@ -356,7 +396,8 @@ function viewBar(services) {
 
 function toolCards(go, store, services) {
   const card = (c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id }, onclick: () => (c.hand ? openHand(c.hand, store, services) : c.open(go)) },
-    h("b", {}, t(`workshop.tool.${c.id}`)), h("span", {}, t(`workshop.tool.${c.id}.line`)));
+    h("span", { class: "shop-tool__head" }, toolIcon(c.id), h("b", {}, t(`workshop.tool.${c.id}`))),
+    h("span", { class: "shop-tool__line" }, t(`workshop.tool.${c.id}.line`)));
   return h("div", { class: "shop-groups", dataset: { role: "shop-tools" } }, GROUPS.map((g) => h("div", { class: "shop-group" },
     h("h4", {}, t(`workshop.group.${g}`)), h("div", { class: "shop-tools" }, TOOL_CARDS.filter((c) => c.group === g).map(card)))));
 }
@@ -421,6 +462,9 @@ function batchBox(store, services) {
   for (const r of refused) box.append(h("p", { class: "is-warn" }, t("problems.refused", { title: r.title, reason: r.reason })));
   if (s.design.length) {
     box.append(h("p", { class: "ui-hint" }, t("workshop.made", { count: s.design.length, list: s.design.map((d) => d.title) })));
+    if (designedSupportsOf(s.design).length) {
+      box.append(h("p", { class: "ui-hint", dataset: { role: "shop-ds-hint" } }, t("workshop.designedSupportHint")));
+    }
     if (undos.length) box.append(h("div", {}, Button({ label: t("workshop.undo"), size: "small", variant: "ghost", disabled: Boolean(work), onClick: () => undoLast(store, services) })));
   }
   return box.childNodes.length ? box : null;
@@ -495,7 +539,8 @@ registerStep("workshop", {
       workLine();
       const sec = h("section", { class: "shop-sec shop-hand", dataset: { role: `hand-${active}` } },
         h("div", { class: "shop-hand__head" }, h("h3", {}, t(`workshop.tool.${active}`)),
-          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => closeHand(services) })));
+          Button({ label: t("workshop.allTools"), size: "small", variant: "ghost", onClick: () => closeHand(services) })),
+        toolPicture(active));
       TOOLS[active].render({ body: sec, store, services });
       body.append(sec);
       const batch = batchBox(store, services);
@@ -530,6 +575,7 @@ registerStep("workshop", {
     services.stage.onViewChange = null;
     setStageView(services, "solid");
     services.stage.clearGhosts();
+    services.stage.clearGhostLabels();
     services.stage.clearMarker();
     services.stage.hideField();
     ghostKey = null;

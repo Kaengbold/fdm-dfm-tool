@@ -13,12 +13,12 @@ const run = jobWorker(new URL("./stepwrite-worker.js", import.meta.url));
  * The worker gets copies, so the caller's arrays stay usable.
  */
 export async function stepWithEdits(stepBytes, bodyVolume, edits) {
-  const plain = edits.map(({ id, op, title, mesh, pieces, piece_ops, intent, batch }) => ({ id, op, title, mesh, pieces, piece_ops, intent, batch }));
+  const plain = edits.map(({ id, op, title, mesh, pieces, piece_ops, intent, batch, mesh_only }) => ({ id, op, title, mesh, pieces, piece_ops, intent, batch, mesh_only }));
   return run({ stepBytes, bodyVolume, edits: plain });
 }
 
 /** Preview hollowing a STEP solid in OpenCascade (T-677): returns {cavitySoup, beforeVolume, afterVolume, removedVolume}. */
 export async function stepHollowPreview(stepBytes, bodyVolume, edits, hollow) {
-  const plain = (edits ?? []).map(({ id, op, title, mesh, pieces, piece_ops, intent, batch }) => ({ id, op, title, mesh, pieces, piece_ops, intent, batch }));
+  const plain = (edits ?? []).map(({ id, op, title, mesh, pieces, piece_ops, intent, batch, mesh_only }) => ({ id, op, title, mesh, pieces, piece_ops, intent, batch, mesh_only }));
   return run({ action: "hollowPreview", stepBytes, bodyVolume, edits: plain, hollow });
 }

@@ -94,3 +94,29 @@ def test_three_answers_start_from_the_closest_printer():
     assert small["based_on"] == "bambu_a1_mini" and small["bed_x"] == small["bed_y"] == 180
     closed = _browser('m.fromAnswers(builtins, {enclosure: "heated", side: 300, directDrive: false})', builtins)["values"]
     assert builtins[closed["based_on"]]["enclosure"] == "heated" and closed["speed"] == "medium"
+
+
+def test_failure_history_and_learned_material_preset():
+    """T-698: failure log filters per printer+material and saveLearnedMaterialValue writes a valid engine spec."""
+    mat_builtins = presets()["materials"]
+    call = """(() => {
+      const mem = new Map();
+      globalThis.localStorage = {
+        getItem: (k) => mem.has(k) ? mem.get(k) : null,
+        setItem: (k, v) => mem.set(k, String(v)),
+        removeItem: (k) => mem.delete(k),
+      };
+      m.addFailureNote({ printer: "bambu_p1s", material: "pla", symptom: "warped_corner", note: "Added 8 mm brim" });
+      m.addFailureNote({ printer: "prusa_mk4s", material: "abs", symptom: "layer_split", note: "Used enclosure" });
+      const hist = m.historyForSetup(m.loadFailureLog(), "bambu_p1s", "pla");
+      const saved = m.saveLearnedMaterialValue({ materialId: "pla", field: "nozzle_temp_c", value: 205, builtins });
+      const savedFit = m.saveLearnedMaterialValue({ materialId: saved.id, field: "fit_snug", value: 0.25, builtins });
+      return { hist, id: savedFit.id, spec: savedFit.spec };
+    })()"""
+    r = _browser(call, mat_builtins)
+    assert len(r["hist"]) == 1 and r["hist"][0]["note"] == "Added 8 mm brim"
+    try:
+        out = api.custom_presets(materials={r["id"]: r["spec"]})["materials"][r["id"]]
+        assert out["nozzle_temp_c"] == 205.0 and out["fit_gap_mm"]["snug"] == 0.25
+    finally:
+        api.custom_presets()

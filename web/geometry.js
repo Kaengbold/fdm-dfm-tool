@@ -38,14 +38,15 @@ export async function applyEdits(part, edits, { check = true } = {}) {
   // Drop pieces that don't overlap the part: a bit of an addition that ends up apart from it (two
   // changes meeting at a corner, a taper cut short) would print as a loose crumb. Pieces a cut
   // splits off the part still overlap it and stay, and so do closed hollows inside (negative volume).
-  const dropLoose = (m) => {
+  const dropLoose = (m, base) => {
     const pieces = m.decompose();
     if (pieces.length === 1) return m;
-    const keep = pieces.filter((p) => p.volume() < 0 || p.intersect(original).volume() > 1e-3);
+    const keep = pieces.filter((p) => p.volume() < 0 || p.intersect(base).volume() > 1e-3);
     return keep.length < pieces.length ? Manifold.compose(keep) : m;
   };
   const apply = (list) => {
     let result = original;
+    let keepBase = original;
     for (const op of ["add", "cut"]) {
       for (const e of list) {
         const shapes = [];
@@ -66,7 +67,12 @@ export async function applyEdits(part, edits, { check = true } = {}) {
           // wrong (the union lost 224 mm³ instead of adding 148, T-434).
           step.status();
         }
-        step = dropLoose(step);
+        if (op === "add" && e.role === "designed_support") {
+          // A designed support can be a separate solid under a 1-layer Z gap (T-687): keep it.
+          for (const s of shapes) keepBase = keepBase.add(s);
+        } else {
+          step = dropLoose(step, keepBase);
+        }
         const reason = check && stepProblem(result, step, shapes, op, e, piecesBefore);
         if (reason) return { failed: e, reason };
         result = step;
@@ -100,7 +106,7 @@ function stepProblem(before, after, shapes, op, e, piecesBefore) {
   if (op === "cut" && change > VOLUME_TOL_MM3) return "it would add plastic instead of taking it away";
   if (Math.abs(change) > VOLUME_SLACK * shapes.reduce((v, s) => v + s.volume(), 0) + VOLUME_TOL_MM3)
     return "it would change much more of the part than the change itself";
-  if (e.placed_by_user) return null;
+  if (e.placed_by_user || e.role === "designed_support") return null;
   const b0 = before.boundingBox(), b1 = after.boundingBox();
   const grow = [0, 1, 2].map((i) => Math.max(b0.min[i] - b1.min[i], 0) + Math.max(b1.max[i] - b0.max[i], 0));
   const over = grow.map((g, i) => g - ((e.grows_mm?.[i] ?? 0) + GROW_TOL_MM));

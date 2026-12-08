@@ -182,8 +182,8 @@ def check_new_ui(browser, site: str) -> str:
         assert "github.com/Kaengbold/fdm-dfm-tool/issues" in (help_dlg.locator("a").get_attribute("href") or "")
         help_dlg.locator(".ui-modal__foot").get_by_role("button", name="Close", exact=True).click()
         help_dlg.wait_for(state="detached")
-        assert page.locator(".big-card.is-soon").get_attribute("aria-disabled") == "true"
-        assert page.locator(".big-card.is-soon").evaluate("e => e.tabIndex") < 0, "Coming soon card is a tab stop"
+        fix_btn = page.locator("button[data-role='start-fix']")
+        assert fix_btn.is_visible() and fix_btn.is_enabled(), "Fix your broken prints Start card not active"
         page.get_by_role("button", name="Optimize your print").click()
         assert page.locator("#step-title").inner_text() == "Part"
         assert page.locator("h1").count() == 1 and page.locator("h1#step-title").count() == 1
@@ -1592,6 +1592,12 @@ def check_new_ui_workshop(browser, site: str) -> str:
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
         gap_title = page.locator("[data-role=hand-preview] b").inner_text()
         assert gap_title == "1 hidden strength gap", gap_title
+        # T-684: 2D engine-sliced layer view with walls wrapping around the strength gap.
+        page.wait_for_selector("[data-role=layer-view][data-kind=gaps] svg", timeout=60_000)
+        assert page.locator("[data-role=layer-view] path.lv-walls").count() >= 1
+        gap_l0 = page.locator("[data-role=layer-num]").inner_text()
+        page.locator("[data-role=layer-tick]").first.click()
+        assert page.locator("[data-role=layer-num]").inner_text() != gap_l0
         shot = OUT / "workshop_gaps_1280x720.png"
         page.screenshot(path=str(shot))
         assert _stage_ghost_pixels(shot, page.locator(".stage-canvas").bounding_box(), "red") > 0, "strength gap ghost not visible"
@@ -1665,7 +1671,8 @@ def _tools_open(page, site: str, sample: str, name: str) -> None:
 
 
 INSIDE_GHOST_COLOR = {"gaps": "red", "hole": "red", "roof": "red", "magnet": "red", "hinge": "red", "bridge": "green", "hollow": "red",
-                      "nutslot": "red", "footrecess": "red", "keyhole": "red", "ziptie": "red", "pressfit": "red", "vent": "red"}
+                      "nutslot": "red", "footrecess": "red", "keyhole": "red", "ziptie": "red", "pressfit": "red", "vent": "red",
+                      "holeplug": "green", "alignpeg": "red", "dovetail": "red", "cable": "red", "thread": "red"}
 
 
 def _decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
@@ -1803,6 +1810,10 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         _tools_open(page, site, "Mushroom", "mushroom.step")
         groups = page.locator("[data-role=shop-tools] .shop-group h4").all_inner_texts()
         assert len(groups) == 4, groups
+        # T-683: every tool card has its inline SVG icon.
+        card_count = page.locator("[data-role=shop-tools] [data-tool]").count()
+        icon_count = page.locator("[data-role=shop-tools] [data-tool] svg[data-icon]").count()
+        assert card_count >= 20 and icon_count == card_count, (card_count, icon_count)
         title = _tools_place(page, "ledge", [12, 12, 20])
         assert title == "45° fill under this ledge", title
         added = _tools_apply(page)
@@ -1814,6 +1825,7 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.locator("[data-tool=hole]").click()
         page.wait_for_selector("[data-role=hand-hole]")
         assert page.locator(".stage").get_attribute("data-view") == "xray"
+        assert page.locator("[data-role=tool-pic][data-tool=hole] svg").count() == 1
         page.get_by_role("radio", name="Nut").click()
         page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-5, -5, 26])
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
@@ -1860,6 +1872,14 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         )
         title = page.locator("[data-role=hand-preview] b").inner_text()
         assert title == "M3 bolt hole with nut pocket", title
+        # T-683: size & wall-left labels pinned to the ghost follow the camera when it turns.
+        hole_labels = page.locator("[data-role=ghost-labels] [data-role=ghost-label]").all_inner_texts()
+        assert any("Ø" in s for s in hole_labels) and any("Wall left" in s for s in hole_labels), hole_labels
+        pos_iso = page.evaluate("() => { const e = document.querySelector('[data-role=ghost-labels]'); return [Number(e?.dataset.x), Number(e?.dataset.y)]; }")
+        page.evaluate("() => fdmUI.services.stage.view('top')")
+        pos_top = page.evaluate("() => { const e = document.querySelector('[data-role=ghost-labels]'); return [Number(e?.dataset.x), Number(e?.dataset.y)]; }")
+        page.evaluate("() => fdmUI.services.stage.view('iso')")
+        assert abs(pos_iso[0] - pos_top[0]) + abs(pos_iso[1] - pos_top[1]) > 5, (pos_iso, pos_top)
         shot_h = OUT / "workshop_hole_1280x720.png"
         page.screenshot(path=str(shot_h))
         assert _stage_ghost_pixels(shot_h, page.locator(".stage-canvas").bounding_box(), "red") > 0
@@ -1873,6 +1893,7 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
         page.get_by_role("button", name="All tools").click()
         assert page.locator(".stage").get_attribute("data-view") == "solid"
+        assert page.locator("[data-role=ghost-labels]").count() == 0
         assert page.evaluate("() => !fdmUI.services.stage.renderer.localClippingEnabled && !fdmUI.services.stage._cutPart")
         # Check the queued edit's exact CAD centre landed at (-10, -10, 26) (10 mm from both edges).
         hole_center = page.evaluate("() => fdmUI.store.get().pending.at(-1)?.edits?.[0]?.intent?.shapes?.[0]?.center")
@@ -1932,6 +1953,16 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
         preview = page.locator("[data-role=hand-preview]").inner_text()
         assert "Closed magnet pocket (Ø6 × 2 mm)" in preview and "layer 23" in preview, preview
+        # T-684: 2D layer view shows the exact pause layer reported by the engine (layer 23) and scrubs into the cavity.
+        page.wait_for_selector("[data-role=layer-view][data-kind=magnet] svg", timeout=60_000)
+        lv_mag = page.locator("[data-role=layer-view][data-kind=magnet]")
+        assert lv_mag.get_attribute("data-pause-layer") == "23"
+        assert lv_mag.get_attribute("data-layer") == "23" and lv_mag.get_attribute("data-pause") == "true"
+        assert "layer 23" in page.locator("[data-role=layer-pause-badge]").inner_text()
+        page.locator("[data-role=layer-tick][data-layer='22']").click()
+        assert lv_mag.get_attribute("data-layer") == "22" and lv_mag.get_attribute("data-pause") == "false"
+        page.locator("[data-role=layer-tick][data-layer='23']").click()
+        assert lv_mag.get_attribute("data-layer") == "23"
         shot_mc = OUT / "workshop_magnet_closed_1280x720.png"
         page.screenshot(path=str(shot_mc))
         assert _stage_ghost_pixels(shot_mc, page.locator(".stage-canvas").bounding_box(), "red") > 0, "closed magnet ghost not visible"
@@ -1949,6 +1980,9 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         }""")
         assert cut_info["clip"] and cut_info["cap"], cut_info
         assert cut_info["dist"] < 0.05 and cut_info["dotFace"] < 1e-4, cut_info
+        assert page.locator("[data-role=tool-pic][data-tool=magnet] svg").count() == 1
+        mag_labels = page.locator("[data-role=ghost-labels] [data-role=ghost-label]").all_inner_texts()
+        assert any("Ø" in s for s in mag_labels) and any("pause at layer 23" in s for s in mag_labels) and any("Wall left" in s for s in mag_labels), mag_labels
         shot_mcut = OUT / "workshop_magnet_cut_1280x720.png"
         page.screenshot(path=str(shot_mcut))
         assert _stage_ghost_pixels(shot_mcut, page.locator(".stage-canvas").bounding_box(), "red") > 0, "closed magnet cut ghost not visible"
@@ -2047,6 +2081,12 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
         title = page.locator("[data-role=hand-preview] b").inner_text()
         assert title == "Bridge steps for the Ø6.5 → Ø3.4 mm counterbore", title
+        # T-684: 2D layer view shows the two crossing bridge layers from the engine slicer.
+        page.wait_for_selector("[data-role=layer-view][data-kind=bridge] svg", timeout=60_000)
+        assert page.locator("[data-role=layer-view] [data-role=layer-tick]").count() >= 4
+        assert page.locator("[data-role=layer-view] path.lv-edit-add").count() >= 1
+        page.locator("[data-role=layer-tick]").nth(2).click()
+        assert "90°" in page.locator("[data-role=layer-caption]").inner_text()
         page.locator("[data-role=shop-view-switch] [data-value=cut]").click()
         assert page.locator(".stage").get_attribute("data-view") == "cut"
         shot_bc = OUT / "workshop_bridge_cut_1280x720.png"
@@ -2374,6 +2414,262 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"not exact in the STEP: {notes}"
         done.append(f"{title_pip} −{removed_pip:.0f} mm³, exact in the STEP")
+        # T-686: Patterns (closed by default) — 4 corner M3 bolt holes (same inset from each edge) and a circle of 6
+        # open magnets on mushroom.step, each one edit with N exact CAD shapes, exact in the STEP, undone in one step.
+        _tools_open(page, site, "Mushroom", "mushroom.step")
+        page.locator("[data-tool=hole]").click()
+        page.wait_for_selector("[data-role=hand-hole]")
+        page.get_by_role("radio", name="Bolt").click()
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [0, 0, 26])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        page.wait_for_selector("[data-role=place-pattern]", timeout=60_000)
+        assert page.locator("[data-role=place-pattern]").get_attribute("open") is None, "Pattern should be closed by default"
+        page.locator("[data-role=place-pattern-toggle]").click()
+        page.locator("[data-role=place-pattern-kind]").get_by_role("radio", name="4 corners").click()
+        page.wait_for_selector("[data-role=place-pat-inset]", timeout=60_000)
+        page.locator("[data-role=place-pat-inset]").fill("6")
+        page.locator("[data-role=place-pat-inset]").press("Enter")
+        page.wait_for_function(
+            "() => !document.querySelector('[data-role=hand-hole] .sim-running') && document.querySelector('[data-role=hand-preview] b')?.textContent === '4 × M3 bolt hole'",
+            timeout=120_000,
+        )
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        assert page.evaluate("() => fdmUI.store.get().pending.at(-1)?.edits?.[0]?.intent?.shapes?.length") == 4
+        removed_4h = -_tools_apply(page)
+        assert 195 < removed_4h < 245, removed_4h  # 4 × M3 bolt holes through 6 mm cap ≈ 218 mm³
+        # Circle of 6 open magnets (Ø6 × 2 mm, R = 12 mm) on the same mushroom cap.
+        page.locator("[data-tool=magnet]").click()
+        page.wait_for_selector("[data-role=hand-magnet]")
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [0, 0, 26])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        page.wait_for_selector("[data-role=place-pattern]", timeout=60_000)
+        assert page.locator("[data-role=place-pattern]").get_attribute("open") is None
+        page.locator("[data-role=place-pattern-toggle]").click()
+        page.locator("[data-role=place-pattern-kind]").get_by_role("radio", name="Circle").click()
+        page.wait_for_selector("[data-role=place-pat-radius]", timeout=60_000)
+        page.locator("[data-role=place-pat-radius]").fill("12")
+        page.locator("[data-role=place-pat-radius]").press("Enter")
+        page.wait_for_function(
+            "() => !document.querySelector('[data-role=hand-magnet] .sim-running') && document.querySelector('[data-role=hand-preview] b')?.textContent === '6 × Open magnet pocket (Ø6 × 2 mm)'",
+            timeout=120_000,
+        )
+        mag6_labels = page.locator("[data-role=ghost-labels] [data-role=ghost-label]").all_inner_texts()
+        assert any(s.startswith("6 × ") for s in mag6_labels), mag6_labels
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        assert page.evaluate("() => fdmUI.store.get().pending.at(-1)?.edits?.[0]?.intent?.shapes?.length") == 6
+        vol_before_6m = page.evaluate("() => fdmUI.store.get().part.volume")
+        removed_6m = -_tools_apply(page)
+        assert 350 < removed_6m < 410, removed_6m  # 6 × Ø6.2 × 2.1 mm magnet pockets ≈ 380 mm³
+        notes = _tools_step(page)
+        assert not notes, f"pattern shapes not exact in the STEP: {notes}"
+        # One Undo removes all 6 magnets together.
+        page.get_by_role("button", name="Undo last change").click()
+        page.wait_for_function("() => fdmUI.store.get().design.length === 1", timeout=120_000)
+        assert abs(page.evaluate("() => fdmUI.store.get().part.volume") - vol_before_6m) < 1
+        done.append(f"patterns: 4 corner M3 holes −{removed_4h:.0f} mm³ + circle of 6 magnets −{removed_6m:.0f} mm³ (1-step undo), exact in the STEP")
+        # Breakaway side brace (T-688) on hook.step: tipping_risk before -> drops after applying, exact in STEP.
+        _tools_open(page, site, "Wall hook", "hook.step")
+        assert "base" in page.locator("[data-role=shop-problems]").inner_text().lower() or "tall" in page.locator("[data-role=shop-problems]").inner_text().lower()
+        title = _tools_place(page, "sidebrace", [0, -2, 25])
+        assert "side brace" in title.lower(), title
+        added_brace = _tools_apply(page)
+        assert added_brace > 500, added_brace
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.wait_for_selector("[data-role=shop-ds-hint]", timeout=30_000)
+        assert "base only 4 mm" not in page.locator("[data-role=shop-problems]").inner_text().lower()
+        notes = _tools_step(page)
+        assert not notes, f"side brace not exact in STEP: {notes}"
+        done.append(f"{title} +{added_brace:.0f} mm³ (tipping dropped), exact in the STEP")
+        # Breakaway support walls (T-689) on mushroom.step: overhang reads as supported after re-check, exact in STEP.
+        _tools_open(page, site, "Mushroom", "mushroom.step")
+        assert "support" in page.locator("[data-role=shop-problems]").inner_text().lower()
+        title = _tools_place(page, "supportwalls", [12, 12, 20])
+        assert "support walls" in title.lower(), title
+        added_walls = _tools_apply(page)
+        assert added_walls > 2000, added_walls
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        assert "supported underside" not in page.locator("[data-role=shop-problems]").inner_text().lower()
+        notes = _tools_step(page)
+        assert not notes, f"support walls not exact in STEP: {notes}"
+        done.append(f"{title} +{added_walls:.0f} mm³ (overhang supported), exact in the STEP")
+        # Snap-off bed anchor (T-690) on round dumbbell.step (where mouse ears refuse): bed contact grows, exact in STEP.
+        _tools_open(page, site, "Dumbbell", "dumbbell.step")
+        title = _tools_place(page, "bedanchor", [15, 0, 0.5])
+        assert "bed anchor" in title.lower(), title
+        added_anc = _tools_apply(page)
+        assert 55 < added_anc < 70, added_anc  # Ø14 x 0.4 mm pad (~61.6 mm³) + 1-layer tab
+        notes = _tools_step(page)
+        assert not notes, f"bed anchor not exact in STEP: {notes}"
+        done.append(f"{title} +{added_anc:.1f} mm³, exact in the STEP")
+        # Support pillar (T-691) under hook.step's hanging arm: stacked rings, separate body, exact in STEP.
+        _tools_open(page, site, "Wall hook", "hook.step")
+        title = _tools_place(page, "pillar", [0, 15, 5.5])
+        assert "support pillar" in title.lower(), title
+        added_pil = _tools_apply(page)
+        assert 40 < added_pil < 80, added_pil  # foot + Ø3.5 shaft + Ø1.2 tip under z=5.5
+        notes = _tools_step(page)
+        assert not notes, f"support pillar not exact in STEP: {notes}"
+        done.append(f"{title} +{added_pil:.1f} mm³, exact in the STEP")
+        # Pull-out hole plug (T-692) on l_bracket.step's Ø8 mm sideways hole: answers sideways_hole_oval, exact in STEP.
+        _tools_open(page, site, "L-bracket", "l_bracket.step")
+        assert "oval" in page.locator("[data-role=shop-problems]").inner_text().lower() or "sideways" in page.locator("[data-role=shop-problems]").inner_text().lower()
+        title = _tools_place(page, "holeplug", [-27.5, 4.0, 28.0])
+        assert "pull-out plug" in title.lower(), title
+        added_plug = _tools_apply(page)
+        assert 40 < added_plug < 80, added_plug  # 1 mm blade inside Ø8 × 5 mm bore + 4 mm self-supporting tab
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        assert "prints oval" not in page.locator("[data-role=shop-problems]").inner_text().lower()
+        notes = _tools_step(page)
+        assert not notes, f"hole plug not exact in STEP: {notes}"
+        done.append(f"{title} +{added_plug:.1f} mm³ (sideways hole answered), exact in the STEP")
+        # T-711: Multi-line label plate (raised badge with colour-swap layer) on l_bracket.step's top base, exact in STEP.
+        page.locator("[data-tool=labelplate]").click()
+        page.wait_for_selector("[data-role=hand-labelplate]")
+        assert page.locator("[data-role=tool-pic][data-tool=labelplate] svg").count() == 1
+        page.locator("[data-role=hand-labelplate-input]").fill("BOX 1\nM3")
+        page.locator("[data-role=hand-labelplate-input]").dispatch_event("change")
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [5, 0, 5])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        lp_preview = page.locator("[data-role=hand-preview]").inner_text()
+        assert "Raised label plate" in lp_preview and "layer 32" in lp_preview, lp_preview
+        lp_labels = page.locator("[data-role=ghost-labels] [data-role=ghost-label]").all_inner_texts()
+        assert any("Swap colour at layer 32" in s for s in lp_labels), lp_labels
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        added_lp = _tools_apply(page)
+        assert added_lp > 200, added_lp
+        notes = _tools_step(page)
+        assert not notes, f"label plate not exact in STEP: {notes}"
+        done.append(f"label plate +{added_lp:.0f} mm³ (swap layer 32), exact in the STEP")
+        # T-712: Alignment peg + round socket + oval anti-bind socket on a fresh solid_block.step, exact in STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "solid_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'solid_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=alignpeg]").click()
+        page.wait_for_selector("[data-role=hand-alignpeg]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-12, 0, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_ap1 = page.locator("[data-role=hand-preview] b").inner_text()
+        assert title_ap1 == "Alignment peg (Ø4 × 5 mm)", title_ap1
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        title_ap2 = _tools_place(page, "alignpeg", [0, 0, 20], lambda: page.get_by_role("radio", name="Round socket").click())
+        assert title_ap2 == "Alignment socket (Ø4 mm, snug)", title_ap2
+        title_ap3 = _tools_place(page, "alignpeg", [12, 0, 20], lambda: page.get_by_role("radio", name="Oval socket").click())
+        assert "Oval alignment socket" in title_ap3, title_ap3
+        net_ap = _tools_apply(page)
+        # +64 (peg) − 79 (round socket) − 112 (oval socket) ≈ −127 mm³
+        assert -160 < net_ap < -95, net_ap
+        notes = _tools_step(page)
+        assert not notes, f"alignment pegs/sockets not exact in STEP: {notes}"
+        done.append(f"align peg + round & oval sockets {net_ap:+.0f} mm³, exact in the STEP")
+        # T-713: Sliding dovetail rail (top face) + matching female slot with clearance & corner reliefs (bottom face)
+        # on a fresh solid_block.step, exact in STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "solid_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'solid_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=dovetail]").click()
+        page.wait_for_selector("[data-role=hand-dovetail]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [0, 0, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_dtr = page.locator("[data-role=hand-preview] b").inner_text()
+        assert title_dtr == "Dovetail rail (16 × 24 mm, 45°)", title_dtr
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        title_dts = _tools_place(page, "dovetail", [0, 0, 0], lambda: page.get_by_role("radio", name="Female slot").click())
+        assert "Dovetail slot" in title_dts, title_dts
+        net_dt = _tools_apply(page)
+        # Rail (+1242) minus slot with clearance & corner reliefs (−1460) ≈ −220 mm³
+        assert -400 < net_dt < -50, net_dt
+        notes = _tools_step(page)
+        assert not notes, f"dovetail rail/slot not exact in STEP: {notes}"
+        done.append(f"dovetail rail + slot {net_dt:+.0f} mm³, exact in the STEP")
+        # T-714: 3-point L-bend snap-in cable channel (prisms + revolved corner) on a fresh solid_block.step, exact STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "solid_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'solid_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=cable]").click()
+        page.wait_for_selector("[data-role=hand-cable]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        for pt in [[-14, -6, 20], [4, -6, 20], [4, 8, 20]]:
+            page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", pt)
+            page.wait_for_timeout(150)
+        page.wait_for_function(
+            "() => !document.querySelector('[data-role=hand-cable] .sim-running') && document.querySelector('[data-role=hand-preview] b')?.textContent?.includes('32 mm')",
+            timeout=120_000,
+        )
+        title_cc = page.locator("[data-role=hand-preview] b").inner_text()
+        assert "Snap-in cable groove" in title_cc, title_cc
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        removed_cc = -_tools_apply(page)
+        assert 450 < removed_cc < 750, removed_cc
+        notes = _tools_step(page)
+        assert not notes, f"cable channel not exact in STEP: {notes}"
+        done.append(f"{title_cc} −{removed_cc:.0f} mm³, exact in the STEP")
+        # T-715: Modelled coarse 45°-flank external M10 stud + matching internal M10 threaded bore on a fresh
+        # solid_block.step, exact helical B-rep sweep in STEP.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "solid_block.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'solid_block.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        page.locator("[data-tool=thread]").click()
+        page.wait_for_selector("[data-role=hand-thread]")
+        assert page.locator(".stage").get_attribute("data-view") == "xray"
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [-8, 0, 20])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        title_the = page.locator("[data-role=hand-preview] b").inner_text()
+        assert "External thread (Ø10" in title_the, title_the
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        title_thi = _tools_place(page, "thread", [8, 0, 20], lambda: page.get_by_role("radio", name="Internal hole").click())
+        assert "Internal thread (Ø10" in title_thi, title_thi
+        net_th = _tools_apply(page)
+        # External stud (+630) minus internal threaded bore (−690) ≈ −60 mm³
+        assert -150 < net_th < 50, net_th
+        notes = _tools_step(page)
+        assert not notes, f"helical threads not exact in STEP: {notes}"
+        done.append(f"coarse M10 threads (ext + int) {net_th:+.0f} mm³, exact helix in the STEP")
+        # T-716: 45° diamond knurling (mesh-only STL with plain STEP note) + vertical flutes (exact STEP) on knob.step.
+        page.evaluate("() => fdmUI.go('part')")
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "tools" / "fixtures" / "knob.step"))
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' "
+                               "&& fdmUI.store.get().part?.name === 'knob.step' && fdmUI.store.get().catalog",
+                               timeout=240_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        before_kd = page.evaluate("() => fdmUI.store.get().design.length")
+        title_kd = _tools_place(page, "knurl", [12, 0, 7])
+        assert "Diamond knurling (Ø24" in title_kd, title_kd
+        removed_kd = -_tools_apply(page)
+        assert 150 < removed_kd < 550, removed_kd
+        # Diamond knurling is mesh-only: STEP download finishes quickly with a plain skipped note.
+        notes_kd = _tools_step(page)
+        assert notes_kd and any("diamond knurling" in s.lower() for s in notes_kd), notes_kd
+        # Undo back to smooth knob, then test Vertical flutes (exact STEP).
+        page.get_by_role("button", name="Undo last change").click()
+        page.wait_for_function(f"() => fdmUI.store.get().design.length === {before_kd}", timeout=120_000)
+        title_kf = _tools_place(page, "knurl", [12, 0, 7], lambda: page.get_by_role("radio", name="Vertical flutes (STEP)").click())
+        assert "Vertical grip flutes (Ø24" in title_kf, title_kf
+        removed_kf = -_tools_apply(page)
+        assert 200 < removed_kf < 600, removed_kf
+        notes = _tools_step(page)
+        assert not notes, f"vertical flutes not exact in STEP: {notes}"
+        done.append(f"knurl: diamond −{removed_kd:.0f} mm³ (mesh-only) + flutes −{removed_kf:.0f} mm³ exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:
@@ -3016,8 +3312,150 @@ def check_journey(browser, site: str, viewport=(1280, 720)) -> str:
         page.close()
 
 
+def check_new_ui_fix(browser, site: str) -> str:
+    """Fix your broken prints (T-694): reachable in one click from Start (without a part) and from Done (carrying the
+    part, orientation, settings and findings); three screens with ranked causes, test print and AI-chat brief."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        # 1. One click from Start — works with NO part loaded.
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]", timeout=90_000)
+        page.locator("button[data-role='start-fix']").click()
+        page.wait_for_selector(".fix-symptom-card", timeout=180_000)
+        total_cards = page.locator(".fix-symptom-card").count()
+        assert total_cards >= 18, f"expected >=18 symptom cards, got {total_cards}"
+        page.locator(".fix-group-chip[data-group='walls']").click()
+        walls_cards = page.locator(".fix-symptom-card").count()
+        assert 0 < walls_cards < total_cards, (walls_cards, total_cards)
+        page.locator(".fix-group-chip[data-group='all']").click()
+        page.locator(".fix-symptom-card[data-symptom='stringing']").click()
+        page.wait_for_selector("[data-fix-screen='questions']")
+        page.locator(".fix-choice[data-question='spool_age'][data-option='wet_or_old']").click()
+        page.locator("[data-role='fix-show-causes']").click()
+        page.wait_for_selector("[data-fix-screen='results']")
+        top_start = page.locator(".fix-cause").first.get_attribute("data-cause")
+        assert top_start == "wet_filament", f"expected wet_filament first, got {top_start}"
+        assert page.locator("[data-role='fix-copy-brief']").is_visible()
+        assert page.locator("[data-role='fix-calibration'] button").count() >= 1
+
+        # 2. One click from Done — carries the part, orientation, settings and findings.
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="Optimize your print").click()
+        page.get_by_role("button", name="Sample parts").click()
+        page.locator(".sample-card", has_text="L-bracket").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=180_000)
+        page.evaluate("""() => {
+          fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'prusa_mk4s', material: 'abs' }, goal: 'balanced', optimized: 1, noLoads: true,
+            option: { up: [0, 0, 1], orientation: 'Flat', material: 'abs', material_name: 'ABS', nozzle: '0.4', layer_height: 0.2,
+              walls: 3, top: 4, bottom: 3, infill: 0.15, minutes: 35, part_g: 18, total_g: 18, support_g: 0,
+              settings: { wall_loops: '3', top_shell_layers: '4', bottom_shell_layers: '3', sparse_infill_density: '15%', layer_height: '0.20' } } });
+          fdmUI.go('done'); }""")
+        page.wait_for_selector("[data-role='done-fix']", timeout=60_000)
+        page.wait_for_selector(".done-rows .ui-disc__head", timeout=120_000)
+        page.locator("[data-role='done-fix']").click()
+        page.wait_for_selector("[data-role='fix-part-bar'].has-part", timeout=60_000)
+        bar_text = page.locator("[data-role='fix-part-bar']").inner_text()
+        assert "l_bracket.stl" in bar_text, bar_text
+        page.locator(".fix-symptom-card[data-symptom='warped_corner']").click()
+        page.wait_for_selector("[data-fix-screen='questions']")
+        # T-696: click a spot on the 3D part & adjust the height ring, verify live clues update
+        page.wait_for_selector("[data-role='fix-stage'] canvas", timeout=30_000)
+        page.locator("[data-role='fix-stage']").scroll_into_view_if_needed()
+        page.wait_for_function("() => Boolean(fdmUI.services.picker.data)", timeout=30_000)
+        # Project a solid flat face centroid onto the canvas and click it
+        pt = page.evaluate("""() => {
+          fdmUI.services.stage.resize();
+          const d = fdmUI.services.picker.data;
+          const flats = d.regions.filter((x) => x.kind === 'flat').sort((a, b) => b.area_mm2 - a.area_mm2);
+          for (const r of flats) {
+            const p = fdmUI.services.picker.toClient(r.centroid);
+            if (!p.behind && fdmUI.services.picker.triangleAt(p.x, p.y) >= 0) return p;
+          }
+          return fdmUI.services.picker.toClient(d.regions[0].centroid);
+        }""")
+        page.mouse.move(pt["x"], pt["y"])
+        page.wait_for_timeout(150)
+        page.mouse.click(pt["x"], pt["y"])
+        page.wait_for_function("() => /Layer \\d+/i.test(document.querySelector('[data-role=\"fix-spot-clues\"]')?.textContent ?? '')", timeout=30_000)
+        clicked_clue = page.locator("[data-role='fix-spot-clues']").inner_text()
+        assert "Layer" in clicked_clue, clicked_clue
+        # Move height slider to bed (0.2 mm) -> clues update to layer 1/2 on the bed
+        page.locator("input[data-role='fix-height-slider']").fill("0.2")
+        page.wait_for_function("() => /Right on the bed/i.test(document.querySelector('[data-role=\"fix-spot-clues\"]')?.textContent ?? '')", timeout=30_000)
+        bed_clue = page.locator("[data-role='fix-spot-clues']").inner_text()
+        assert bed_clue != clicked_clue, (clicked_clue, bed_clue)
+        page.locator("[data-role='fix-show-causes']").click()
+        page.wait_for_selector("[data-fix-screen='results']")
+        assert page.locator("[data-role='fix-part-evidence']").is_visible(), "part findings not carried into Fix"
+        assert page.locator("[data-role='fix-spot-evidence']").is_visible(), "spot clues not shown on results"
+        first_cause = page.locator(".fix-cause").first
+        assert first_cause.get_attribute("data-cause") == "shrinkage_no_enclosure"
+        assert first_cause.get_attribute("data-confidence") == "flagged_on_print"
+
+        # T-698: apply a slicer fix, download a test print, save history + learned preset, verify Done export & reload
+        with page.expect_download(timeout=60_000) as cal_dl:
+            page.locator("[data-role='fix-calibration'] button").first.click()
+        assert cal_dl.value.suggested_filename.endswith((".stl", ".3mf")), cal_dl.value.suggested_filename
+
+        page.locator("[data-role='fix-apply-setting']").first.click()
+        applied_settings = page.evaluate("() => fdmUI.store.get().option.settings")
+        assert applied_settings.get("brim_width") == "8" and applied_settings.get("close_fan_the_first_x_layers") == "3", applied_settings
+
+        # Save a note to history and a learned value to My presets
+        page.locator("input[data-role='fix-history-input']").fill("Added 8 mm brim and closed draft")
+        page.locator("[data-role='fix-save-history']").click()
+        page.wait_for_selector("[data-role='fix-history']", timeout=10_000)
+        assert "Added 8 mm brim" in page.locator("[data-role='fix-history']").inner_text()
+        page.locator("[data-role='fix-save-preset-btn']").click()
+        page.wait_for_function("() => Object.keys(fdmUI.store.get().catalog?.materials || {}).some((k) => k.startsWith('my_'))", timeout=30_000)
+
+        # Jump back to Done and confirm the applied slicer fix shows in Done's export changes
+        page.evaluate("() => fdmUI.go('done')")
+        page.wait_for_selector(".done-rows .ui-disc__head", timeout=60_000)
+        page.locator(".done-rows .ui-disc__head").click()
+        done_settings_text = " ".join(page.locator(".done-settings li").all_inner_texts())
+        assert "close fan the first x layers" in done_settings_text.lower() or "brim width" in done_settings_text.lower(), done_settings_text
+
+        # Reload and confirm the saved history reappears for the same printer & material next visit
+        page.reload()
+        page.wait_for_selector("body[data-ready]", timeout=60_000)
+        page.locator("button[data-role='start-fix']").click()
+        page.wait_for_selector(".fix-symptom-card", timeout=180_000)
+        # Switch printer/material to Prusa MK4S + ABS or check stored failure log persisted across reload
+        persisted_log = page.evaluate("() => JSON.parse(localStorage.getItem('fdm.failureLog') || '[]')")
+        assert any("Added 8 mm brim" in e.get("note", "") for e in persisted_log), persisted_log
+
+        # 3. Drop a G-code with a known slip-up (grid infill) -> ranks grid_infill_collision first (T-695).
+        bad_gcode = (
+            "; generated by OrcaSlicer 2.2.0\nM83\nM140 S55\nM104 S215\n"
+            "; FEATURE: Outer wall\nG0 X0 Y0 Z0.2 F6000\nG1 X20 Y0 E1.0 F1500\nG1 X20 Y20 E1.0 F1500\n"
+            "G0 X0 Y0 Z0.4 F6000\nG1 X20 Y0 E1.0 F3000\n; sparse_infill_pattern = grid\n"
+        ).encode("utf-8")
+        page.locator("input[data-role='fix-gcode-input']").set_input_files(
+            {"name": "grid_fail.gcode", "mimeType": "text/plain", "buffer": bad_gcode}
+        )
+        page.wait_for_selector("[data-role='fix-gcode-bar'].has-part", timeout=60_000)
+        assert "grid_fail.gcode" in page.locator("[data-role='fix-gcode-bar']").inner_text()
+        page.locator(".fix-symptom-card[data-symptom='came_loose']").click()
+        page.wait_for_selector("[data-fix-screen='questions']")
+        page.locator("[data-role='fix-show-causes']").click()
+        page.wait_for_selector("[data-fix-screen='results']")
+        assert page.locator("[data-role='fix-gcode-evidence']").is_visible()
+        gc_top = page.locator(".fix-cause").first
+        assert gc_top.get_attribute("data-cause") == "grid_infill_collision", gc_top.get_attribute("data-cause")
+        assert gc_top.get_attribute("data-confidence") == "flagged_on_print"
+        assert not errors, errors
+        return f"Start ({total_cards} symptoms, {top_start} #1) + Done (warping, applied fix, test print, history) + G-code (grid_infill_collision #1)"
+    finally:
+        page.close()
+
+
 CHECKS = [
     ("sample and STEP land on Setup", "check_new_ui"),
+    ("fix failed prints", "check_new_ui_fix"),
     ("old projects and shared reports open", "check_old_project"),
     ("holds", "check_new_ui_holds"),
     ("direction gizmo", "check_new_ui_gizmo"),
