@@ -9,13 +9,17 @@ from . import design as _design
 from . import session as _S
 
 
-def load(data: bytes, name: str = "part", face_ids: list[int] | None = None, keep_together: bool = False) -> dict:
+def load(data: bytes, name: str = "part", face_ids: list[int] | None = None, keep_together: bool = False,
+         designed_supports: list[dict] | None = None) -> dict:
     """Load an STL or 3MF; returns mesh info and the triangles for display.
 
     ``face_ids`` (one per triangle, e.g. CAD faces from a STEP file) replace the
     guessed face regions with exact ones. Files with several bodies load the largest;
     ``bodies`` lists them all so the user can switch with ``select_body``.
-    ``keep_together=True`` keeps multi-shell meshes (e.g. a print-in-place hinge) as one part.
+    ``keep_together=True`` keeps multi-shell meshes (e.g. a print-in-place hinge or a
+    separate designed support body) as one part. ``designed_supports`` records applied
+    ``role: "designed_support"`` regions in part coordinates so checks and 3MF export
+    treat them as built-in supports (T-687).
     """
     bodies = read_bodies(bytes(data), split=not keep_together)
     if face_ids is not None:
@@ -25,7 +29,11 @@ def load(data: bytes, name: str = "part", face_ids: list[int] | None = None, kee
         regions = regions.ravel()
     else:
         ids = regions = None
-    _S._session = _S.Session(bodies[0][1], name, regions, bodies=bodies, cad_faces=None if ids is None else (regions, ids))
+    _S._session = _S.Session(
+        bodies[0][1], name, regions, bodies=bodies,
+        cad_faces=None if ids is None else (regions, ids),
+        designed_supports=list(designed_supports or []),
+    )
     _set_kind("cad" if face_ids is not None else None)
     return _info()
 
@@ -177,6 +185,7 @@ def session_state() -> dict:
         "weak_spot": None if s.weak_spot is None else [np.asarray(s.weak_spot[0], float).tolist(), s.weak_spot[1]],
         "hot_spots": None if s.hot_spots is None else [np.asarray(x, float).tolist() for x in s.hot_spots],
         "strength_verdict": s.strength_verdict,
+        "designed_supports": list(s.designed_supports),
     }
 
 
@@ -192,6 +201,7 @@ def restore_state(state: dict) -> dict:
     h = state.get("hot_spots")
     s.hot_spots = None if h is None else tuple(np.asarray(x, float) for x in h)
     s.strength_verdict = state.get("strength_verdict")
+    s.designed_supports = list(state.get("designed_supports") or [])
     return {"restored": True}
 
 

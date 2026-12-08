@@ -7,6 +7,7 @@ from fdmcore import api, thermal
 from test_hold import box, region_facing
 
 L, T, H, LH, W = 30.0, 1.8, 12.0, 0.2, 0.45  # a thin wall: 4 lines wide
+TUNED = {"heat_tuning": {"sag_limit_c": 60, "min_bond": 0.5}}  # the sag and snap tests done: heat may change the safety
 
 
 def wall_gcode(fan: int, wait_s: float = 0) -> bytes:
@@ -35,12 +36,12 @@ def test_an_overcooled_wall_is_weaker_than_one_printed_in_its_window(wall):
     """Bent across its layers: printed with long waits under full fan, the layers fuse poorly and the safety
     drops well below that of the same wall printed straight through at 30 % fan."""
     api.load_gcode(wall_gcode(fan=77), [0, 0, 1])
-    fallback = api.strength([0, 0, 1], wall, detailed=True)
+    fallback = api.strength([0, 0, 1], wall, TUNED, detailed=True)
     assert "heat" not in fallback
-    good = api.strength([0, 0, 1], wall, detailed=True, heat=True)
-    assert fallback["safety_factor"] == pytest.approx(good["heat"]["usual_safety_factor"])
+    good = api.strength([0, 0, 1], wall, TUNED, detailed=True, heat=True)
+    assert good["heat"]["applied"] and fallback["safety_factor"] == pytest.approx(good["heat"]["usual_safety_factor"])
     api.load_gcode(wall_gcode(fan=255, wait_s=30), [0, 0, 1])
-    cold = api.strength([0, 0, 1], wall, detailed=True, heat=True)
+    cold = api.strength([0, 0, 1], wall, TUNED, detailed=True, heat=True)
     assert cold["safety_factor"] < 0.7 * good["safety_factor"]
     assert cold["mode"] == "layers" and cold["heat"]["bond_at_weakest"] < 0.7
     assert cold["heat"]["usual_safety_factor"] == pytest.approx(good["heat"]["usual_safety_factor"], rel=0.02)
@@ -48,9 +49,25 @@ def test_an_overcooled_wall_is_weaker_than_one_printed_in_its_window(wall):
     joint = cold["heat"]["weak_joint"]
     assert joint["layer"] > 1 and 0 < joint["point"][2] < H
     assert joint["message"]["key"] == "strength.heat.cold_joint" and "Fan speed" in cold["heat"]["text"]
-    assert api.strength([0, 0, 1], wall, detailed=True)["heat"] == cold["heat"]
-    plain = api.strength([0, 0, 1], wall, detailed=True, heat=False)
-    assert "heat" not in plain and plain["safety_factor"] == pytest.approx(cold["heat"]["usual_safety_factor"])
+    assert api.strength([0, 0, 1], wall, TUNED, detailed=True, heat=True)["heat"] == cold["heat"]  # the cached heat run
+    # Detailed is the ideal print: the heat result just computed doesn't change it.
+    for plain in (api.strength([0, 0, 1], wall, TUNED, detailed=True), api.strength([0, 0, 1], wall, TUNED, detailed=True, heat=False)):
+        assert "heat" not in plain and plain["safety_factor"] == pytest.approx(cold["heat"]["usual_safety_factor"])
+
+
+def test_untuned_heat_model_only_advises(wall):
+    """Without the sag and snap tests the heat model's estimates don't change the safety: the complete check
+    gives the detailed one and names the cold joint that would matter as advice."""
+    api.load_gcode(wall_gcode(fan=255, wait_s=30), [0, 0, 1])
+    detailed = api.strength([0, 0, 1], wall, detailed=True)
+    for profile in (None, {"heat_tuning": {"sag_limit_c": 60}}):  # rough, and partly tuned
+        complete = api.strength([0, 0, 1], wall, profile, detailed=True, heat=True)
+        assert complete["safety_factor"] == pytest.approx(detailed["safety_factor"])
+        advice = complete["heat"]
+        assert not advice["applied"] and advice["message"]["key"] == "strength.heat.not_tuned"
+        assert "sag test" in advice["text"] and "safety_factor" not in advice
+        # A joint weaker than the usual bond (which one leads depends on the cube size: 72 % at line-width cubes).
+        assert advice["weak_joint"]["layer"] > 1 and advice["weak_joint"]["strength_pct"] < 80
 
 
 def test_only_cubes_crossing_the_cold_joint_lose_strength(wall):
@@ -66,8 +83,8 @@ def test_only_cubes_crossing_the_cold_joint_lose_strength(wall):
     cold = (h.layer == cold_layer) & np.isfinite(h.joint_z)
     assert cold.any()
     h.bond[cold] = usual / 4
-    plain = api.strength(up, wall, detailed=True, heat=False)
-    local = api.strength(up, wall, detailed=True)
+    plain = api.strength(up, wall, TUNED, detailed=True, heat=False)
+    local = api.strength(up, wall, TUNED, detailed=True, heat=True)  # the edited heat result above (same heat key)
     elems = local["elements"]
     z = np.frombuffer(elems["centers"], np.float32).reshape(-1, 3)[:, 2]
     delta = np.frombuffer(elems["fi"], np.float32) - np.frombuffer(plain["elements"]["fi"], np.float32)
@@ -77,7 +94,7 @@ def test_only_cubes_crossing_the_cold_joint_lose_strength(wall):
     assert local["safety_factor"] < plain["safety_factor"]
     assert local["heat"]["weak_joint"]["layer"] == cold_layer + 1
 
-    # An incompatible thermal result must not change strength or trigger a fresh run.
+    # Without heat=True no heat result is used or run, whatever is cached.
     different = api.strength(up, wall, profile={"material": "abs"}, detailed=True)
     assert "heat" not in different
 

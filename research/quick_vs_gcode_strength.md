@@ -165,6 +165,58 @@ G-code: 88 % vs 80 %).
   at 4 walls) can be recommended at a target the real G-code misses by up to ~30 %. Picking by the low end would
   add plastic to every part; better to fix the quick shell model's wall share for thin parts (new task).
 
+## Round 3 (2026-12-08, T-679 / T-720): plastic shared between cubes by overlap
+
+### What T-679 found
+
+The cable clip's −29 % at 4 walls was mostly not the quick level. Its weak spot sits in surface cubes only partly
+inside the part, and the detailed level counted their plastic badly: each sample of a line went wholly to the cube
+its centre fell in, so a line lying across a cube boundary landed on one side only. On the plain 60 × 12 × 8 bar the
+surface cubes got 0.56 (top), 0.93 (bottom), 0.98 (long sides) and 1.22 (ends) of the plastic their room holds,
+though the total was right. The weakest cube decides, so this noise always pulled the detailed level down, most on
+thin parts where nearly every cube is a surface cube. Experiments (scratch, not committed): giving the clip's
+surface cubes the inside density brought its gap to −8 %; a 0.91 knock-down on the quick level's shell (what
+T-679's Do suggested) only to −25 %, and it made the hook at 2 walls 20 % weaker; smoothing every cube over its
+neighbours moved parts that were fine (bar −12 … −16 %).
+
+### The fix (T-720, `gcode.deposit`)
+
+Each line is cut into pieces at most h/3 long and two strips across its bead width; each piece is a small box
+(length × half the width × layer height) whose plastic is split between the cubes it overlaps, in proportion to
+the overlap along each grid axis (`gcode._split_boxes`). The bar's surface cubes now get 0.81 (top), 1.01
+(bottom), 0.90 (long sides) and 1.12 (ends). What is left is mostly real: OrcaSlicer's last layer tops out at
+7.88 mm on the 8 mm bar (0.2 mm first layer + 0.24 mm layers), so the top cube's room isn't all printed, and the
+solid layers' lines overlap the walls at the ends. Less plastic falls off the grid (L-bracket at 12 000 cubes:
+4.6 % → 3.6 %). Cost: about 2.5× the old deposit natively (L-bracket, 29 000 lines: 0.5 → 1.3 s at 12 000 cubes,
+0.8 → 2.2 s at 40 000), inside a check that takes minutes.
+
+### Measurement
+
+`python tools/quick_vs_gcode.py`, same 54 cases and settings as round 2. Gap = detailed / quick − 1.
+
+| Part | Walls | Gap, round 2 | Gap, round 3 |
+|---|---:|---:|---:|
+| Bar 60×12×8, cantilever 5 kg | 2 / 3 / 4 | +3 / +0 / −2 % | +7 / +5 / +4 % |
+| Hook sample | 2 / 3 / 4 | +9 / +5 / −4 % | +12 / +11 / +1 % |
+| L-bracket sample, on shelf | 2 / 3 / 4 | +51 / +43 / −6 % | +45 / +41 / −2 % |
+| L-bracket flat, pull on hole | 2 / 3 / 4 | +6 / +8 / +5 % | +6 / +9 / +6 % |
+| Shelf bracket (corpus) | 2 / 3 / 4 | −6 / −5 / +13 % | −6 / −5 / +17 % |
+| Pegboard hook (corpus) | 2 / 3 / 4 | +16 / +12 / +25 % | +10 / +8 / +23 % |
+| Drawer handle (corpus) | 2 / 3 / 4 | +5 / +13 / +4 % | +5 / +13 / +5 % |
+| Cable clip sample | 2 / 3 / 4 | +7 / −17 / −29 % | +14 / −13 / −26 % |
+| Tall pin (corpus) | 2 / 3 / 4 | +42 / +28 / +13 % | +43 / +38 / +22 % |
+
+PLA and PETG give the same gaps (shown once). **Summary (54 cases):** −26 % … +45 %, median +8 % (10th percentile
+−6 %, 90th +40 %); before −29 % … +51 %, median +6 %. "Lines" still decides none of them.
+
+### What is left on the cable clip
+
+Near its weak spot OrcaSlicer's beads cover only ~91 % of the cross-section at 4 walls (scratch check with the
+layer's section and the beads as rectangles at their real widths: 90.9 % at z 5, 91.5 % at z 8.9; plastic 95–96 %
+of the area). The narrow arm gets Arachne walls of 0.37–0.44 mm and small gaps where the loops meet, which the
+quick level's "walls are solid" doesn't know. That is a real difference for the quick level to learn (T-679, after
+the grid and zoom work in T-718 / T-719), not a counting error any more.
+
 ## Grid size (2026-12-08, T-718)
 
 The detailed level now solves on cubes about one line width across (part volume / line width³, between the normal
@@ -192,7 +244,7 @@ Quick level, PLA, 3 walls, 15 % infill, normal grid vs about one line width (nat
 Convergence with the 3 mm band (Quick): bar ×1.07 / 1.02 / 0.88 / 0.81 / 0.84 / 0.78 at 12 / 30 / 63 / 100 / 160 /
 250 thousand cubes; L-bracket ×1.11 / 0.86 / 0.83 at 12 / 40 / 100 thousand. About one line width is within ~10 % of
 the finest runs. So the normal grid is 20–50 % too safe on every part here: the plain 8-node cubes are too stiff in
-bending with few across a wall, and the stress is read half a cube inside the surface (T-728). Browser time of the
+bending with few across a wall, and the stress is read half a cube inside the surface (T-729). Browser time of the
 whole detailed check (L-bracket, Pyodide): 42 000 cubes 25 s, 104 000 cubes 43 s, 157 000 cubes 105 s
 (`node tools/time_detailed_pyodide.mjs`).
 

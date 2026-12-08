@@ -177,15 +177,51 @@ VIEWS = ("bed", "overhangs", "problem", "stress", "warp", "compare")
 WARP_SHOW = 0.05  # the curl is fractions of a mm: drawn so the biggest movement is this share of the part's size
 
 
+def _height_ring(part: np.ndarray, z: float, thickness: float) -> np.ndarray:
+    """Thin horizontal ribbon around ``part``'s XY footprint at print height ``z`` so a failure layer stands out."""
+    pts = part.reshape(-1, 3)
+    lo = pts.min(axis=0)
+    hi = pts.max(axis=0)
+    pad = max(1.0, 0.025 * max(hi[0] - lo[0], hi[1] - lo[1]))
+    x0, x1 = float(lo[0] - pad), float(hi[0] + pad)
+    y0, y1 = float(lo[1] - pad), float(hi[1] + pad)
+    z0, z1 = float(z - thickness / 2), float(z + thickness / 2)
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    tris = []
+    for i in range(4):
+        ax, ay = corners[i]
+        bx, by = corners[(i + 1) % 4]
+        tris.append([[ax, ay, z0], [bx, by, z0], [bx, by, z1]])
+        tris.append([[ax, ay, z0], [bx, by, z1], [ax, ay, z1]])
+    return np.array(tris, dtype=float)
+
+
+def _spot_marker(center: np.ndarray, radius: float) -> np.ndarray:
+    """A small bright octahedron marker around ``center`` (print coordinates) so a marked spot stands out."""
+    cx, cy, cz = (float(v) for v in center)
+    r = max(float(radius), 1.0)
+    top = [cx, cy, cz + r]
+    bot = [cx, cy, cz - r]
+    ring = [[cx + r, cy, cz], [cx, cy + r, cz], [cx - r, cy, cz], [cx, cy - r, cz]]
+    tris = []
+    for i in range(4):
+        a, b = ring[i], ring[(i + 1) % 4]
+        tris.append([top, a, b])
+        tris.append([bot, b, a])
+    return np.array(tris, dtype=float)
+
+
 def picture(view: str, up, profile: dict | None = None, loads: list[dict] | None = None, finding: int = 0,
-            other: bytes | None = None, width: int = 800, height: int = 600) -> bytes:
+            other: bytes | None = None, width: int = 800, height: int = 600,
+            spot_point: list[float] | None = None, spot_z: float | None = None) -> bytes:
     """PNG of the loaded part (api session) in print orientation ``up``. ``view``:
     "bed" the part on the bed; "overhangs" seen from below, faces coloured by what they need (red: support, amber:
     borderline, green: on the bed); "problem" a close-up of finding number ``finding`` from api.check
     (its area in red); "stress" the strength result for ``loads`` (blue: little stress, red: close to
     breaking; blue faces held, purple arrows the forces); "warp" the curled shape after cooling
     (exaggerated); "compare" before / after: ``other`` (STL / 3MF bytes of the earlier version) on the
-    left, the loaded part on the right."""
+    left, the loaded part on the right. Optional ``spot_point`` (print coords) or ``spot_z`` (height mm)
+    highlights the marked failure location in red for visual comparison with a user's photo."""
     from . import api
     from .orientation import classify_faces
     from .placement import print_rotation
@@ -240,6 +276,19 @@ def picture(view: str, up, profile: dict | None = None, loads: list[dict] | None
         old = to_print(before.triangles, rotation, before)
         gap = (np.ptp(part.reshape(-1, 3)[:, 0]) + np.ptp(old.reshape(-1, 3)[:, 0])) / 2 + 10
         extra = [(old - [gap, 0, 0], GREY)]
+    if spot_point is not None or spot_z is not None:
+        c = part.mean(axis=1)
+        part_span = float(np.ptp(part.reshape(-1, 3), axis=0).max()) if len(part) else 20.0
+        if spot_point is not None:
+            sp = np.asarray(spot_point, float)
+            rad = max(3.5, 0.06 * part_span)
+            colors[np.linalg.norm(c - sp, axis=1) <= rad] = rgb(PROBLEM)
+            extra.append((_spot_marker(sp, max(2.0, 0.04 * part_span)), PROBLEM))
+        elif spot_z is not None:
+            part_h = float(np.ptp(part.reshape(-1, 3)[:, 2])) if len(part) else 20.0
+            band = max(0.8, 0.025 * part_h)
+            colors[np.abs(c[:, 2] - float(spot_z)) <= band] = rgb(PROBLEM)
+            extra.append((_height_ring(part, float(spot_z), max(0.8, 0.02 * part_h)), PROBLEM))
     scene = [part, *[t for t, _ in extra]]
     cols = [colors, *[np.tile(rgb(c), (len(t), 1)) for t, c in extra]]
     tris = np.concatenate(scene)

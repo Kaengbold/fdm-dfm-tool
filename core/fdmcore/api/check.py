@@ -5,7 +5,7 @@ import json
 
 import numpy as np
 
-from ..checks import RULE_IMPACT, orient, run_checks, slice_mesh
+from ..checks import RULE_IMPACT, orient, orient_designed_supports, run_checks, slice_mesh
 from ..formats import read_bodies
 from ..mesh import Mesh
 from ..messages import story, summarize_finding
@@ -56,13 +56,14 @@ def _check_for_design(up, profile: dict | None = None) -> tuple[list[dict], np.n
     oriented = orient(s.mesh, rotation)
     coarse = s.kind == "organic" and s.mesh.face_count >= _orient.DENSE_ORGANIC_FACES and not s.cad_checks
     layers = slice_mesh(oriented, p.layer_height, 80 if coarse else 160)
+    ds = orient_designed_supports(s.mesh, rotation, s.designed_supports)
     hit = s.checked
-    if not coarse and hit is not None and hit[0] is s.mesh and hit[1] is None and hit[2] == _checks_key(rotation, p, s.cad_checks, coarse):
+    if not coarse and hit is not None and hit[0] is s.mesh and hit[1] is None and hit[2] == _checks_key(rotation, p, s.cad_checks, coarse, ds):
         # Problems runs the check, then the design suggestions on the same setup: its run_checks result is the same
         # (coarse checks differ: check() slices those at 160 layers, this at 80).
         result = copy.deepcopy(hit[3])
     else:
-        result = run_checks(oriented, p, cad_checks=s.cad_checks, coarse=coarse, layers=layers)
+        result = run_checks(oriented, p, cad_checks=s.cad_checks, coarse=coarse, layers=layers, designed_supports=ds)
     findings, _ = _finish_check_findings(s, oriented, rotation, up, p, fit, result, mode="print", faces=None, spots=None)
     return findings, rotation, layers
 
@@ -108,12 +109,13 @@ def _finish_check_findings(s: _S.Session, oriented: Mesh, rotation: np.ndarray, 
 
 def check(up, profile: dict | None = None, mode: str = "print", faces: dict | None = None, detailed: bool = False, *,
           walls: int | None = None, infill: float | None = None, top: int | None = None, bottom: int | None = None,
-          zones: list[dict] | None = None) -> dict:
+          zones: list[dict] | None = None, designed_supports: list[dict] | None = None) -> dict:
     """Run all printability checks for one orientation, explain them and recommend settings.
     ``faces`` as in ``orientations``: support on a face marked clean becomes a problem.
     ``detailed``: the heat check uses the real layer times of the loaded G-code (if it is for this orientation).
     Walls, infill, top, bottom and zones as in ``warping``: they pick the warping run whose lift verdict and bed
-    grip go into the print risk (T-640); the checks themselves don't read them."""
+    grip go into the print risk (T-640); the checks themselves don't read them.
+    ``designed_supports``: optional override for the session's applied designed supports (part coords, T-687)."""
     s = _S._require()
     p = Profile.from_dict(profile)
     # Only with a warping run to match: Shells come from strength.py, which needs scipy (in the browser it is loaded
@@ -127,7 +129,9 @@ def check(up, profile: dict | None = None, mode: str = "print", faces: dict | No
 
         sliced = layer_times(s.gcode["toolpath"])
     coarse = s.kind == "organic" and s.mesh.face_count >= _orient.DENSE_ORGANIC_FACES and not s.cad_checks and not detailed
-    result, spots = _sliced_checks(s, oriented, rotation, p, sliced, coarse)
+    ds_raw = s.designed_supports if designed_supports is None else designed_supports
+    ds = orient_designed_supports(s.mesh, rotation, ds_raw)
+    result, spots = _sliced_checks(s, oriented, rotation, p, sliced, coarse, ds)
     findings, risk = _finish_check_findings(s, oriented, rotation, up, p, fit, result, mode=mode, faces=faces, spots=spots,
                                             shells=shells)
     return {
@@ -146,16 +150,17 @@ def check(up, profile: dict | None = None, mode: str = "print", faces: dict | No
 
 
 def _sliced_checks(s: _S.Session, oriented: Mesh, rotation: np.ndarray, p: Profile, sliced: dict | None,
-                   coarse: bool) -> tuple[dict, list | None]:
+                   coarse: bool, designed_supports: list[dict] | None = None) -> tuple[dict, list | None]:
     """run_checks with support cost and spot heat: the slow half of check(). Run simulations checks the same setup
     twice (warping's brim recommendation, then the page; seconds each on big parts in the browser), so the last one
     is kept, keyed by everything it reads: mesh, G-code, placement, profile with its presets, part kind. Callers get
     copies, since check() adds findings to the result."""
-    key = _checks_key(rotation, p, s.cad_checks, coarse)
+    ds = list(designed_supports or [])
+    key = _checks_key(rotation, p, s.cad_checks, coarse, ds)
     gcode = s.gcode if sliced is not None else None
     hit = s.checked
     if hit is None or hit[0] is not s.mesh or hit[1] is not gcode or hit[2] != key:
-        result = run_checks(oriented, p, sliced=sliced, cad_checks=s.cad_checks, coarse=coarse)
+        result = run_checks(oriented, p, sliced=sliced, cad_checks=s.cad_checks, coarse=coarse, designed_supports=ds)
         result["stats"]["heat_from_gcode"] = sliced is not None
         result["stats"].update(_cost(oriented, p, result["stats"]["filament_g"], max_layers=20 if coarse else 40))
         spots = _heat_mod._spot_heat(rotation, p) if sliced is not None else None
@@ -163,10 +168,13 @@ def _sliced_checks(s: _S.Session, oriented: Mesh, rotation: np.ndarray, p: Profi
     return copy.deepcopy(hit[3]), copy.deepcopy(hit[4])
 
 
-def _checks_key(rotation: np.ndarray, p: Profile, cad_checks: bool, coarse: bool) -> tuple:
-    """What run_checks reads besides the mesh and G-code: placement, profile with its presets, part kind."""
+def _checks_key(rotation: np.ndarray, p: Profile, cad_checks: bool, coarse: bool,
+                designed_supports: list[dict] | None = None) -> tuple:
+    """What run_checks reads besides the mesh and G-code: placement, profile with its presets, part kind, and the
+    designed supports (T-687), which change which findings are kept."""
     return (rotation.round(9).tobytes(), p, json.dumps([p.printer, p.material, presets()["nozzles"][p.nozzle]],
-                                                     sort_keys=True, default=str), cad_checks, coarse)
+                                                     sort_keys=True, default=str), cad_checks, coarse,
+            json.dumps(list(designed_supports or []), sort_keys=True, default=str))
 
 
 def _grip_findings(name: str) -> list[dict]:
@@ -246,23 +254,78 @@ def _clean_face_findings(mesh: Mesh, up, p: Profile, marked: dict | None, rotati
     return out
 
 
-def diagnose(symptom: str | None = None, up=None, profile: dict | None = None, findings: list[dict] | None = None) -> dict:
-    """"My print failed": for what the user saw (``symptom``, a key of symptoms.yaml; None lists them), its usual
-    causes and fixes, and ``on_your_part``: the findings that predicted it on this part - from ``findings``
-    (the last check's, as the app has them) or a check in direction ``up``. Sorted most serious first."""
-    data = load_data("symptoms")["symptoms"]
+def diagnose(
+    symptom: str | None = None,
+    up=None,
+    profile: dict | None = None,
+    findings: list[dict] | None = None,
+    answers: dict[str, str] | None = None,
+    spot: dict | None = None,
+    gcode_flags: list[dict] | None = None,
+) -> dict:
+    """"My print failed": for what the user saw (``symptom``, a key of symptoms.yaml; None lists them),
+    ranked causes for this printer, material, part, answers, spot and G-code clues, fixes, calibration prints,
+    a paste-ready AI-chat brief, and ``on_your_part`` (backward-compatible severity-sorted matching findings)."""
+    from ..diagnose import diagnose_print, list_symptoms
+
+    p = Profile.from_dict(profile)
     if symptom is None:
-        return {"symptoms": [{"id": k, "label": v["label"]} for k, v in data.items()]}
-    if symptom not in data:
-        raise ValueError(f"symptom must be one of {', '.join(data)}")
-    entry = data[symptom]
+        if findings is None and up is not None and _S._session is not None:
+            findings = check(up, profile)["findings"]
+        return list_symptoms(p, findings=findings, gcode_flags=gcode_flags)
     if findings is None and up is not None:
         findings = check(up, profile)["findings"]
-    rank = {"problem": 0, "warn": 1, "info": 2}
-    mine = sorted((f for f in findings or [] if f.get("rule") in entry["rules"]), key=lambda f: rank.get(f.get("severity"), 3))
-    return {"symptom": symptom, "label": entry["label"], "why": entry["why"], "fixes": entry["fixes"], "sources": entry["sources"],
-            "on_your_part": [{"rule": f["rule"], "title": f.get("title") or load_data("rules")["rules"][f["rule"]]["title"],
-                              "detail": f.get("detail", ""), "severity": f.get("severity")} for f in mine]}
+    part_name = _S._session.name if _S._session is not None else None
+    return diagnose_print(
+        symptom,
+        p,
+        findings=findings,
+        answers=answers,
+        spot=spot,
+        gcode_flags=gcode_flags,
+        part_name=part_name,
+    )
+
+
+def audit_gcode(data: bytes | str, profile: dict | None = None, z_mm: float | None = None) -> dict:
+    """Audit a sliced ``.gcode``, ``.bgcode``, or ``.gcode.3mf`` for common failure slip-ups (T-695)."""
+    from ..diagnose import audit_gcode as run_audit
+
+    return run_audit(data, Profile.from_dict(profile), z_mm=z_mm)
+
+
+def inspect_spot(
+    up=None,
+    point: list[float] | None = None,
+    z_mm: float | None = None,
+    profile: dict | None = None,
+    findings: list[dict] | None = None,
+) -> dict:
+    """Inspect a clicked 3D spot (``point``, part coords) or height (``z_mm``, print coords) on the loaded part (T-696)."""
+    from ..diagnose import inspect_spot as run_spot
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    up_vec = [0.0, 0.0, 1.0] if up is None else list(map(float, up))
+    if findings is None:
+        findings = check(up_vec, profile)["findings"]
+    warp = _warp._matching_warp(s, up_vec, p) if s.warp else None
+    tp = None
+    heat = None
+    if s.gcode is not None and np.dot(s.gcode["up"], np.asarray(up_vec, float) / np.linalg.norm(up_vec)) >= 0.999:
+        tp = s.gcode.get("toolpath")
+        heat = s.gcode.get("heat")
+    return run_spot(
+        s.mesh,
+        up_vec,
+        p,
+        point=point,
+        z_mm=z_mm,
+        findings=findings,
+        warp=warp,
+        heat=heat,
+        gcode_tp=tp,
+    )
 
 
 CLEARANCE_MAP_MM = 1.0  # the heat map's range: touching (red) to this far apart (cool)

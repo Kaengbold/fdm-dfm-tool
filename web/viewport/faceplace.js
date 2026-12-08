@@ -185,6 +185,59 @@ export function fmtDist(v) {
   return Object.is(n, -0) ? "0" : String(n);
 }
 
+/**
+ * Expand a placement ``pattern`` on ``frame`` around 2D point ``uv`` into ``[{ uv: [u, v], inside: boolean }]`` (T-686).
+ * Mirrors ``core/fdmcore/faceframe.py:pattern_points`` so 3D preview dots match the engine's exact positions.
+ */
+export function patternPoints2d(frame, uv, pattern) {
+  if (!pattern || !pattern.kind || pattern.kind === "single" || pattern.kind === "none") return [];
+  const [u0, v0] = uv;
+  const [W, H] = frame.size;
+  const raw = [];
+  if (pattern.kind === "row") {
+    const count = Math.max(2, Math.min(32, Math.round(Number(pattern.count) || 3)));
+    const spacing = Math.max(0.5, Number(pattern.spacing) || 12);
+    const ang = pattern.angle != null ? Number(pattern.angle) : (pattern.axis === "v" ? 90 : 0);
+    const rad = (ang * Math.PI) / 180;
+    const du = Math.cos(rad), dv = Math.sin(rad);
+    const centered = pattern.centered !== false;
+    for (let k = 0; k < count; k++) {
+      const off = (centered ? k - (count - 1) / 2 : k) * spacing;
+      raw.push([u0 + off * du, v0 + off * dv]);
+    }
+  } else if (pattern.kind === "grid") {
+    const cols = Math.max(1, Math.min(16, Math.round(Number(pattern.cols) || 2)));
+    const rows = Math.max(1, Math.min(16, Math.round(Number(pattern.rows) || 2)));
+    const su = Math.max(0.5, Number(pattern.spacing_u ?? pattern.spacing) || 12);
+    const sv = Math.max(0.5, Number(pattern.spacing_v ?? pattern.spacing) || su);
+    const centered = pattern.centered !== false;
+    for (let r = 0; r < rows; r++) {
+      const ov = (centered ? r - (rows - 1) / 2 : r) * sv;
+      for (let c = 0; c < cols; c++) {
+        const ou = (centered ? c - (cols - 1) / 2 : c) * su;
+        raw.push([u0 + ou, v0 + ov]);
+      }
+    }
+  } else if (pattern.kind === "corners") {
+    const inset = Number(pattern.inset);
+    if (Number.isFinite(inset) && inset > 0 && 2 * inset < Math.min(W, H)) {
+      raw.push([inset, inset], [W - inset, inset], [W - inset, H - inset], [inset, H - inset]);
+    }
+  } else if (pattern.kind === "circle") {
+    const count = Math.max(2, Math.min(36, Math.round(Number(pattern.count) || 6)));
+    const radius = Math.max(0.5, Number(pattern.radius) || 10);
+    const ang0 = ((Number(pattern.angle) || 0) * Math.PI) / 180;
+    for (let k = 0; k < count; k++) {
+      const a = ang0 + (2 * Math.PI * k) / count;
+      raw.push([u0 + radius * Math.cos(a), v0 + radius * Math.sin(a)]);
+    }
+  }
+  return raw.map((pt) => ({
+    uv: pt,
+    inside: !frame.outline?.length || pointInPolygon(frame.outline, pt, 0.05),
+  }));
+}
+
 // ---------- 3D stage overlay ----------
 
 const LIFT_MM = 0.15; // slight lift along face normal so lines never z-fight the mesh
@@ -196,9 +249,10 @@ const HIT_PX = 18;
  * Calls ``onMove(uv, point3d, snapped)`` while dragging and ``onCommit(uv, point3d)`` on release.
  * Returns ``{ update(uv, sides), close() }``.
  */
-export function openFaceOverlay(stage, { frame, uv, sides, labels = {}, onMove = () => {}, onCommit = () => {} }) {
+export function openFaceOverlay(stage, { frame, uv, sides, pattern = null, labels = {}, onMove = () => {}, onCommit = () => {} }) {
   let curUv = [uv[0], uv[1]];
   let curSides = [sides[0], sides[1]];
+  let curPattern = pattern;
   let curGuides = [];
   let curSnap = null;
   let closed = false;
@@ -208,6 +262,7 @@ export function openFaceOverlay(stage, { frame, uv, sides, labels = {}, onMove =
   const colU = new THREE.Color(css("--accent", "#2563EB"));
   const colV = new THREE.Color(css("--ov-load", "#9333EA"));
   const colSnap = new THREE.Color(css("--warn", "#D97706"));
+  const colBad = new THREE.Color(css("--bad", "#DC2626"));
 
   const normalVec = new THREE.Vector3(...frame.normal).normalize();
   const originScene = new THREE.Vector3(...frame.origin).add(off);
@@ -248,6 +303,7 @@ export function openFaceOverlay(stage, { frame, uv, sides, labels = {}, onMove =
   const tickV = makeTicks(colV);
   const guideGroup = new THREE.Group();
   const snapDots = new THREE.Group();
+  const patternDots = new THREE.Group();
 
   // Draggable centre handle (visual ring + dot + larger invisible hit sphere).
   const handle = new THREE.Group();
@@ -282,7 +338,7 @@ export function openFaceOverlay(stage, { frame, uv, sides, labels = {}, onMove =
     return m;
   });
 
-  group.add(lineU, lineV, tickU, tickV, guideGroup, snapDots, handle);
+  group.add(lineU, lineV, tickU, tickV, guideGroup, snapDots, patternDots, handle);
   stage.scene.add(group);
 
   // Floating HTML distance pills on stage.el (pointer-events: none in CSS).
@@ -327,6 +383,11 @@ export function openFaceOverlay(stage, { frame, uv, sides, labels = {}, onMove =
     guideGroup.clear();
   }
 
+  function clearPatternDots() {
+    for (const c of patternDots.children) c.material?.dispose();
+    patternDots.clear();
+  }
+
   function layout() {
     if (closed) return;
     const m = edgeMeasures(frame, curUv, curSides);
@@ -350,6 +411,21 @@ export function openFaceOverlay(stage, { frame, uv, sides, labels = {}, onMove =
       const hit = curSnap?.target === sm.userData.snap;
       sm.scale.setScalar((hit ? 5.5 : 3.2) * k);
       sm.material.opacity = hit ? 1.0 : (drag ? 0.7 : 0.35);
+    }
+
+    clearPatternDots();
+    for (const pt of patternPoints2d(frame, curUv, curPattern)) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: pt.inside ? colU : colBad,
+        transparent: true,
+        opacity: 0.85,
+        depthTest: false,
+      });
+      const m = new THREE.Mesh(snapGeo, mat);
+      m.position.copy(toScene(pt.uv, LIFT_MM * 1.1));
+      m.scale.setScalar(4.2 * k);
+      m.renderOrder = 9;
+      patternDots.add(m);
     }
 
     clearGuides();
@@ -463,10 +539,11 @@ export function openFaceOverlay(stage, { frame, uv, sides, labels = {}, onMove =
   layout();
 
   return {
-    update(newUv, newSides = curSides) {
+    update(newUv, newSides = curSides, newPattern = curPattern) {
       if (closed) return;
       curUv = [newUv[0], newUv[1]];
       curSides = [newSides[0], newSides[1]];
+      curPattern = newPattern;
       layout();
     },
     close() {
@@ -480,6 +557,7 @@ export function openFaceOverlay(stage, { frame, uv, sides, labels = {}, onMove =
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
       clearGuides();
+      clearPatternDots();
       group.removeFromParent();
       for (const l of [lineU, lineV, tickU, tickV]) { l.geometry.dispose(); l.material.dispose(); }
       dotGeo.dispose(); dotMat.dispose();

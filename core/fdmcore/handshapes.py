@@ -434,6 +434,8 @@ def hole_edit(mesh: Mesh, point, up, size: str = "M3", kind: str = "insert", dep
                  intent=_intent("hole", {"diameter_mm": hole_d, "depth_mm": hole_depth}, shapes))
     if "add" in ops:
         edit["piece_ops"] = ops
+    if wall is not None:
+        edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
     edit["warnings"] = warnings
     return edit
 
@@ -1280,6 +1282,8 @@ def magnet_edit(mesh: Mesh, point, up, diameter: float = 6.0, height: float = 2.
         desc = (f"Cuts an open Ø{pocket_d:.1f} × {pocket_h:.1f} mm pocket into this face "
                 f"(+{MAGNET_CLEARANCE_D_MM:g} mm diameter, +{MAGNET_CLEARANCE_H_MM:g} mm height press-fit clearance) "
                 "so the magnet presses in flush after printing.")
+        if wall is not None:
+            extra["wall_left_mm"] = round(max(0.0, float(wall)), 2)
     elif kind == "closed":
         need = skin + pocket_h + MAGNET_FLOOR_MM
         if t < need - 1e-6:
@@ -1308,7 +1312,9 @@ def magnet_edit(mesh: Mesh, point, up, diameter: float = 6.0, height: float = 2.
         desc = (f"Cuts a hidden Ø{pocket_d:.1f} × {pocket_h:.1f} mm pocket {skin:.1f} mm ({roof_layers} layers) below this face "
                 f"(+{MAGNET_CLEARANCE_D_MM:g} mm diameter, +{MAGNET_CLEARANCE_H_MM:g} mm height clearance). "
                 f"Pause the print before layer {pause_layer} (at {pause_z:.2f} mm) to drop the magnet in, then carry on.")
-        extra = {"pause_layer": int(pause_layer), "pause_z_mm": round(float(pause_z), 2), "top_z_mm": round(float(top_z), 3)}
+        extra = {"pause_layer": int(pause_layer), "pause_z_mm": round(float(pause_z), 2),
+                 "top_z_mm": round(float(top_z), 3), "roof_mm": round(float(skin), 2),
+                 "wall_left_mm": round(max(0.0, float(wall)), 2)}
     else:  # side slot
         need = skin + pocket_h + MAGNET_FLOOR_MM
         if t < need - 1e-6:
@@ -1353,7 +1359,8 @@ def magnet_edit(mesh: Mesh, point, up, diameter: float = 6.0, height: float = 2.
         title = f"Side magnet slot (Ø{d:g} × {h:g} mm)"
         desc = (f"Cuts a {pocket_d:.1f} × {pocket_h:.1f} mm slot {skin:.1f} mm below this face, entering from the nearest side "
                 f"({length:.1f} mm away), with two {lip:g} mm bumps near the mouth that the magnet clicks past — no pause or glue needed.")
-        extra = {"slot_length_mm": round(float(length), 2), "bump_lip_mm": round(float(lip), 2)}
+        extra = {"slot_length_mm": round(float(length), 2), "bump_lip_mm": round(float(lip), 2),
+                 "roof_mm": round(float(skin), 2)}
 
     edit = _edit(edit_id, "hand_magnet", title, desc, pieces, op="cut", param=None,
                  intent=_intent("hole" if kind != "closed" else "void",
@@ -2099,6 +2106,8 @@ def foot_recess_edit(mesh: Mesh, point, up, diameter: float = 10.0, depth: float
                  intent=_intent("hole", {"diameter_mm": round(pocket_d, 2), "depth_mm": dep, "chamfer_mm": chamfer}, shapes))
     edit["warnings"] = warnings
     edit.update({"pocket_diameter_mm": round(pocket_d, 2), "depth_mm": dep, "chamfer_mm": chamfer})
+    if wall is not None:
+        edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
     return edit
 
 
@@ -2696,6 +2705,8 @@ def press_fit_edit(mesh: Mesh, point, up, kind: str = "hole", diameter: float = 
         op = "cut"
         extra = {"kind": "hole", "partner_mm": D, "bore_diameter_mm": bore_d, "tip_diameter_mm": tip_d,
                  "depth_mm": round(float(actual_d), 2), "through": through, "ribs": n_ribs, "chamfer_mm": chamfer}
+        if wall is not None:
+            extra["wall_left_mm"] = round(max(0.0, float(wall)), 2)
     else:
         t = thickness_at(mesh, p, -n)
         if t < 0.4:
@@ -3446,4 +3457,2519 @@ def pip_hinge_edit(mesh: Mesh, point, up, knuckles: int = 3, diameter: float | N
         edit["piece_ops"] = ops
     edit["warnings"] = warnings
     edit.update(extra)
+    return edit
+
+
+# ---------------------------------------------------------------- T-686 pattern combiner
+
+
+def apply_pattern(mesh: Mesh, point, up, pattern: dict | None, builder, edit_id: str) -> dict:
+    """Run single-point tool ``builder(pt, sub_id)`` over every position of ``pattern`` (row, grid, 4 corners or
+    circle of N; T-686) and return one combined design edit with all N exact CAD shapes, so Undo removes the lot and
+    the STEP write-back applies every shape exactly. Passes straight through when ``pattern`` is empty or "single"."""
+    from .faceframe import pattern_points_3d
+
+    if not pattern or pattern.get("kind") in (None, "", "single", "none"):
+        return builder([float(v) for v in point], edit_id)
+
+    pts3d, summary = pattern_points_3d(mesh, point, up, pattern)
+    edits = [builder(pt, f"{edit_id}-{i}") for i, pt in enumerate(pts3d)]
+    if len(edits) == 1:
+        return edits[0]
+
+    first = edits[0]
+    mesh_bytes = b"".join(e["mesh"] for e in edits)
+    pieces = [int(n) for e in edits for n in e["pieces"]]
+    mixed_ops = any("piece_ops" in e for e in edits) or len({e["op"] for e in edits}) > 1
+    piece_ops = (
+        [op for e in edits for op in (e.get("piece_ops") or [e["op"]] * len(e["pieces"]))]
+        if mixed_ops else None
+    )
+
+    intent = None
+    if first.get("intent"):
+        shapes = [sh for e in edits for sh in (e.get("intent") or {}).get("shapes", [])]
+        params = {**(first["intent"].get("params") or {}), "pattern": summary["kind"], "count": len(edits)}
+        intent = {**first["intent"], "params": params, "shapes": shapes}
+
+    warnings: list[str] = []
+    for e in edits:
+        for w in e.get("warnings") or ():
+            if w not in warnings:
+                warnings.append(w)
+
+    out = dict(first)
+    out["id"] = edit_id
+    out["title"] = f"{len(edits)} × {first['title']}"
+    out["description"] = f"{first['description']} Placed as {summary['label']}."
+    out["mesh"] = mesh_bytes
+    out["pieces"] = pieces
+    if piece_ops is not None:
+        out["piece_ops"] = piece_ops
+    else:
+        out.pop("piece_ops", None)
+    out["intent"] = intent
+    out["warnings"] = warnings
+    out["pattern"] = summary
+    out["pattern_points"] = [[round(float(v), 4) for v in pt] for pt in pts3d]
+
+    walls = [float(e["wall_left_mm"]) for e in edits if e.get("wall_left_mm") is not None]
+    if walls:
+        out["wall_left_mm"] = round(min(walls), 2)
+    grows = [float(e["grows_mm"]) for e in edits if e.get("grows_mm") is not None]
+    if grows:
+        out["grows_mm"] = round(max(grows), 3)
+    pauses = [int(e["pause_layer"]) for e in edits if e.get("pause_layer") is not None]
+    if pauses:
+        out["pause_layer"] = min(pauses)
+        if len(set(pauses)) > 1:
+            warnings.append(f"This face is tilted, so the pockets close across layers {min(pauses)}–{max(pauses)}")
+
+    return out
+
+
+# ---------------------------------------------------------------- Designed supports helpers (T-688..T-692)
+
+
+def _ds_thresholds() -> dict:
+    from .profile import load_data
+
+    return load_data("thresholds")["designed_supports"]
+
+
+def _ds_mat_key(profile) -> str:
+    if profile is None:
+        return "pla"
+    return str(profile.material.get("based_on", profile.material_id)).lower()
+
+
+def _is_tpu(profile) -> bool:
+    if profile is None:
+        return False
+    mat = _ds_mat_key(profile)
+    name = str(profile.material.get("name", "")).lower()
+    return "tpu" in mat or "tpe" in mat or "flex" in mat or "tpu" in name or "flex" in name
+
+
+def _snap_layers(mm: float, layer_height: float, min_layers: int = 1) -> float:
+    """Snap a vertical gap or thickness to whole multiples of ``layer_height`` (slicers quantize Z to layers)."""
+    lh = max(float(layer_height), 0.04)
+    return round(max(int(min_layers), int(round(float(mm) / lh))) * lh, 4)
+
+
+def _ds_z_gap(profile, override: float | None = None) -> tuple[float, int]:
+    """Snapped Z gap (mm) and layer count for a designed support from thresholds.yaml (research/designed_supports.md §2.2)."""
+    DS = _ds_thresholds()["z_gap_mm"]
+    lh = float(profile.layer_height) if profile else 0.2
+    raw = float(override) if override is not None else float(DS.get(_ds_mat_key(profile), DS["default"]))
+    raw = float(np.clip(raw, lh, max(0.60, 3.0 * lh)))
+    n_layers = max(1, int(np.floor(raw / lh + 0.5 + 1e-6)))  # round half-up so 0.30 mm @ 0.20 mm layers -> 2 layers
+    return round(n_layers * lh, 4), n_layers
+
+
+def _ds_xy_gap(profile, table_key: str, override: float | None = None, lo: float = 0.15, hi: float = 1.5) -> float:
+    table = _ds_thresholds()[table_key]
+    raw = float(override) if override is not None else float(table.get(_ds_mat_key(profile), table["default"]))
+    return round(float(np.clip(raw, lo, hi)), 4)
+
+
+def _rect_box_piece(fr: PrintFrame, origin_xy: np.ndarray, d: np.ndarray, t: np.ndarray,
+                    s0: float, s1: float, t0: float, t1: float, z0: float, z1: float) -> tuple[np.ndarray, dict]:
+    """Closed axis-aligned prism in local (s along d, t perpendicular, z up) print coordinates -> (part tris, STEP prism)."""
+    from .additions import extrude
+    from .features import _polygon_prism
+
+    d2, t2 = d[:2], t[:2]
+    corners = [
+        origin_xy + d2 * s0 + t2 * t0,
+        origin_xy + d2 * s1 + t2 * t0,
+        origin_xy + d2 * s1 + t2 * t1,
+        origin_xy + d2 * s0 + t2 * t1,
+    ]
+    poly = shapely.geometry.polygon.orient(Polygon(corners), 1.0)
+    tris = extrude(poly, float(z0), float(z1))
+    return fr.to_part(tris), _polygon_prism(poly, fr.to_part, float(z0), float(z1), add=True)
+
+
+# ---------------------------------------------------------------- T-688 breakaway side brace
+
+
+SIDE_BRACE_THICK_RANGE = (0.8, 4.0)
+SIDE_BRACE_REACH_RANGE = (6.0, 40.0)
+SIDE_BRACE_GAP_RANGE = (0.15, 0.60)
+SIDE_BRACE_SPACING_RANGE = (2.5, 15.0)
+SIDE_BRACE_OVERLAP_MM = 0.25  # tines overlap this far into both the part wall and the fin so they fuse cleanly
+
+
+def side_brace_edit(mesh: Mesh, point, up, thickness: float | None = None, reach: float | None = None,
+                    xy_gap: float | None = None, tine_spacing: float = 5.0, top_only: bool = False,
+                    both_sides: bool = False, profile=None, edit_id: str = "hand-side-brace") -> dict:
+    """Breakaway side brace (T-688, research/designed_supports.md §5 Rank 1): a thin triangular/trapezoid fin
+    rising from the bed beside a tall thin wall or tilted face, separated by a small XY air gap and held on by
+    tiny breakaway tabs every few mm so the nozzle can't wobble or tip the part over. Snaps off by hand.
+    All pieces are exact CAD prisms for STEP write-back and tagged ``role: "designed_support"``."""
+    from .features import _edit, _intent, _prism, _prism_shape
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up)
+    p = fr.to_print(point)
+    _, n = clicked_face(fr.mesh, p, "a side brace")
+    if abs(n[2]) > 0.85:
+        raise ValueError("Click a side wall or tilted face, not a flat top or bottom face")
+
+    DS = _ds_thresholds()["side_brace"]
+    nozzle = float(profile.nozzle) if profile else 0.4
+    lh = float(profile.layer_height) if profile else 0.2
+    scale = nozzle / 0.4
+    thick = round(float(np.clip(thickness if thickness is not None else DS["thickness_mm"] * scale, *SIDE_BRACE_THICK_RANGE)), 2)
+    gap = _ds_xy_gap(profile, "xy_gap_fin_mm", xy_gap, *SIDE_BRACE_GAP_RANGE)
+    spacing = round(float(np.clip(tine_spacing, *SIDE_BRACE_SPACING_RANGE)), 2)
+    tine_w = round(max(0.45, DS["tine_width_nozzle"] * nozzle), 3)
+    tine_h = _snap_layers(DS["tine_layers"] * lh, lh, min_layers=1)
+    pad_h = _snap_layers(DS["foot_pad_layers"] * lh, lh, min_layers=1)
+    pad_extra = float(DS["foot_pad_extra_mm"])
+    z_gap, _ = _ds_z_gap(profile)
+    _, hi_mesh = fr.mesh.bounds()
+    part_hi_z = float(hi_mesh[2])
+
+    d_horiz = np.array([n[0], n[1], 0.0], float)
+    n_h = float(np.linalg.norm(d_horiz))
+    d_horiz /= n_h
+    tilt_slope = -float(n[2]) / n_h  # ds / dz along the clicked face plane
+
+    def _build_side(p_face: np.ndarray, d_out: np.ndarray, slope: float) -> tuple[list, list, dict]:
+        t_lat = np.array([-d_out[1], d_out[0], 0.0], float)
+        # Find top of this wall along +Z from just inside the clicked surface.
+        p_in = p_face - 0.2 * d_out
+        up_hits = [dist for dist, _ in ray_hits(fr.mesh, p_in, np.array([0.0, 0.0, 1.0])) if dist > 0.05]
+        z_top = min(part_hi_z, p_face[2] + max(up_hits)) if up_hits else part_hi_z
+        z_top = max(z_top, min(part_hi_z, p_face[2] + 2.0))
+
+        # Check whether space beside the wall reaches the bed or lands on a lower shelf.
+        floor_z = 0.0
+        for s_probe in (gap + 0.6, gap + 3.0, gap + 6.0):
+            probe = np.array([p_face[0] + d_out[0] * s_probe, p_face[1] + d_out[1] * s_probe, max(p_face[2], z_top - 1.0)])
+            dn_hits = [probe[2] - dist for dist, _ in ray_hits(fr.mesh, probe, np.array([0.0, 0.0, -1.0])) if dist > 0.05]
+            above_bed = [zh for zh in dn_hits if zh > 0.25 and zh < p_face[2] + 0.5]
+            if above_bed:
+                floor_z = max(floor_z, max(above_bed))
+        on_bed = floor_z <= 0.25
+        z_bot = 0.0 if on_bed else round(floor_z + z_gap, 4)
+        z_fin_top = max(z_bot + 1.0, z_top - 0.3)
+        height = z_fin_top - z_bot
+        if height < max(3.0, 2.0 * tine_h):
+            raise ValueError("This wall is too short for a breakaway side brace")
+
+        want_reach = float(reach) if reach is not None else max(float(DS["base_min_mm"]), float(DS["base_height_ratio"]) * height)
+        want_reach = float(np.clip(want_reach, *SIDE_BRACE_REACH_RANGE))
+
+        # Clip reach against any obstacle wall along d_out.
+        clipped = False
+        for frac in (0.15, 0.35, 0.55, 0.75, 0.9):
+            z_q = z_bot + frac * height
+            s_w = (z_q - p_face[2]) * slope
+            origin = np.array([p_face[0] + d_out[0] * (s_w + 0.08), p_face[1] + d_out[1] * (s_w + 0.08), z_q])
+            hits = [dist for dist, _ in ray_hits(fr.mesh, origin, d_out) if dist > 0.08]
+            if hits and hits[0] - gap - 0.5 < want_reach:
+                want_reach = min(want_reach, hits[0] - gap - 0.5)
+                clipped = True
+        if want_reach < 4.0:
+            raise ValueError("Not enough open room beside this face for a side brace")
+
+        s_wall = lambda z_val: (z_val - p_face[2]) * slope
+        s_in_bot = s_wall(z_bot) + gap
+        s_in_top = s_wall(z_fin_top) + gap
+        top_w = max(2.0, thick)
+        s_out_top = s_in_top + top_w
+        s_out_bot = max(s_in_bot + want_reach, s_out_top + 1.0)
+        actual_reach = s_out_bot - s_in_bot
+
+        # Fin trapezoid in (s, z) plane, extruded along t_lat by thick.
+        def pt3(s_val: float, z_val: float, t_off: float = 0.0) -> np.ndarray:
+            return np.array([
+                p_face[0] + d_out[0] * s_val + t_lat[0] * t_off,
+                p_face[1] + d_out[1] * s_val + t_lat[1] * t_off,
+                z_val,
+            ])
+
+        mid_pts = [fr.to_part(pt3(s_v, z_v)) for s_v, z_v in (
+            (s_in_bot, z_bot), (s_out_bot, z_bot), (s_out_top, z_fin_top), (s_in_top, z_fin_top),
+        )]
+        half_t = fr.dir_to_part(t_lat * (thick / 2.0))
+        side_pieces = [_prism(mid_pts, half_t)]
+        side_shapes = [_prism_shape([q - half_t for q in mid_pts], 2.0 * half_t, add=True)]
+
+        # Flared bed pad when sitting on the build plate (keeps the thin fin anchored).
+        if on_bed:
+            pad_tri, pad_sh = _rect_box_piece(
+                fr, p_face[:2], d_out, t_lat,
+                s_in_bot, s_out_bot, -(thick / 2.0 + pad_extra), thick / 2.0 + pad_extra,
+                0.0, pad_h,
+            )
+            side_pieces.append(pad_tri)
+            side_shapes.append(pad_sh)
+
+        # Breakaway teeth (tines) bridging the XY gap every ``spacing`` mm (or one near top).
+        z_hi_tine = max(z_bot + 0.5, z_fin_top - max(1.0, tine_h))
+        if top_only:
+            tine_zs = [z_hi_tine]
+        else:
+            z_lo_tine = z_bot + max(2.0 if on_bed else 1.0, min(spacing, height * 0.25))
+            tine_zs = []
+            z_cur = z_lo_tine
+            while z_cur < z_hi_tine - 0.5 * spacing:
+                tine_zs.append(z_cur)
+                z_cur += spacing
+            tine_zs.append(z_hi_tine)
+
+        placed_tines = 0
+        for zt in tine_zs:
+            zm = zt + tine_h / 2.0
+            sw = s_wall(zm)
+            # Confirm the part wall is present behind this height (automatically skips sideways holes).
+            probe_start = pt3(sw + gap + 0.5, zm)
+            back_hits = [dist for dist, _ in ray_hits(fr.mesh, probe_start, -d_out) if 0.05 < dist <= gap + 1.2]
+            if not back_hits:
+                continue
+            wall_s = (sw + gap + 0.5) - back_hits[0]
+            tine_tri, tine_sh = _rect_box_piece(
+                fr, p_face[:2], d_out, t_lat,
+                wall_s - SIDE_BRACE_OVERLAP_MM, sw + gap + SIDE_BRACE_OVERLAP_MM,
+                -tine_w / 2.0, tine_w / 2.0,
+                zt, zt + tine_h,
+            )
+            side_pieces.append(tine_tri)
+            side_shapes.append(tine_sh)
+            placed_tines += 1
+
+        if placed_tines == 0:
+            zt = float(np.clip(p_face[2] - tine_h / 2.0, z_bot + 0.2, z_fin_top - tine_h))
+            sw = s_wall(zt + tine_h / 2.0)
+            tine_tri, tine_sh = _rect_box_piece(
+                fr, p_face[:2], d_out, t_lat,
+                sw - SIDE_BRACE_OVERLAP_MM, sw + gap + SIDE_BRACE_OVERLAP_MM,
+                -tine_w / 2.0, tine_w / 2.0,
+                zt, zt + tine_h,
+            )
+            side_pieces.append(tine_tri)
+            side_shapes.append(tine_sh)
+            placed_tines = 1
+
+        return side_pieces, side_shapes, {
+            "reach_mm": round(actual_reach, 2),
+            "height_mm": round(height, 2),
+            "on_bed": on_bed,
+            "clipped": clipped,
+            "tines": placed_tines,
+        }
+
+    pieces, shapes, info1 = _build_side(p, d_horiz, tilt_slope)
+    warnings: list[str] = []
+    sides_made = 1
+    total_tines = info1["tines"]
+    if both_sides:
+        wall_t = thickness_at(fr.mesh, p, -d_horiz)
+        if 0.5 < wall_t < 25.0:
+            p_other = p - d_horiz * wall_t
+            try:
+                p2, s2, info2 = _build_side(p_other, -d_horiz, -tilt_slope)
+                pieces += p2
+                shapes += s2
+                sides_made = 2
+                total_tines += info2["tines"]
+            except ValueError:
+                warnings.append("No room on the opposite side for a second brace — kept one side only")
+        else:
+            warnings.append("Opposite face is too far away for a mirrored brace — kept one side only")
+
+    if _is_tpu(profile):
+        warnings.append("Flexible filament stretches instead of snapping — plan to snip the break-off tabs with flush cutters")
+    if not info1["on_bed"]:
+        warnings.append("This brace rests above a lower face of the part with a one-layer gap underneath")
+    if info1["clipped"]:
+        warnings.append(f"Trimmed the brace reach to {info1['reach_mm']:.1f} mm so it stays clear of a nearby wall")
+    if info1["height_mm"] < 15.0:
+        warnings.append("This wall is quite short — it likely prints fine without a side brace")
+
+    title = (f"Breakaway side brace ({sides_made} sides, {info1['reach_mm']:.0f} mm)"
+             if sides_made > 1 else f"Breakaway side brace ({info1['reach_mm']:.0f} mm)")
+    desc = (f"Adds {'two thin fins' if sides_made > 1 else 'a thin fin'} ({thick:g} mm thick, {info1['reach_mm']:.0f} mm "
+            f"wide on the bed) {gap:.2f} mm beside this wall, joined by {total_tines} tiny snap-off "
+            f"tab{'s' if total_tines != 1 else ''} ({tine_w:.2f} × {tine_h:.2f} mm) so the nozzle can't push the part "
+            "over. Slice with supports off and Arachne walls on, then snap off by hand.")
+    edit = _edit(
+        edit_id, "hand_side_brace", title, desc, pieces, op="add", param=None,
+        intent=_intent("rib", {
+            "thickness_mm": thick, "reach_mm": info1["reach_mm"], "height_mm": info1["height_mm"],
+            "xy_gap_mm": gap, "tines": total_tines, "tine_width_mm": tine_w, "tine_height_mm": tine_h,
+            "both_sides": sides_made > 1,
+        }, shapes),
+        role="designed_support",
+        support_meta={"kind": "side_brace", "xy_gap_mm": gap, "tines": total_tines},
+    )
+    edit.update(
+        thickness_mm=thick, reach_mm=info1["reach_mm"], height_mm=info1["height_mm"],
+        xy_gap_mm=gap, tines=total_tines, sides=sides_made, warnings=warnings,
+    )
+    return edit
+
+
+# ---------------------------------------------------------------- T-689 breakaway support walls
+
+
+SUPPORT_WALL_THICK_RANGE = (0.8, 2.5)
+SUPPORT_WALL_SPACING_RANGE = (4.0, 16.0)
+SUPPORT_WALL_XY_RANGE = (0.3, 1.5)
+
+
+def _is_closed_cavity_under(fr: PrintFrame, ceiling: Polygon, zc: float, lh: float) -> bool:
+    """True when the void under ``ceiling`` is enclosed on all sides by the part down to a floor (trapped support)."""
+    from .slicer import parts, section
+
+    if ceiling.area < 1.0:
+        return False
+    zs = np.linspace(max(0.1, zc - max(0.3, lh)), max(0.05, lh / 2), max(4, min(20, int(zc / max(lh, 0.2)))))
+    for z in zs:
+        g = section(fr.mesh.triangles, float(z))
+        if g.is_empty:
+            return False  # opens to the bed
+        void = _safe_overlay(shapely.difference, ceiling, g)
+        if void.area < 0.05 * ceiling.area:
+            return True  # reached a floor while staying enclosed
+        filled = shapely.union_all([Polygon(p.exterior) for p in parts(g)])
+        if _safe_overlay(shapely.difference, void, filled).area > 0.05 * void.area:
+            return False  # opens to the outside
+    return False  # reaches the bed
+
+
+def support_walls_edit(mesh: Mesh, point, up, z_gap: float | None = None, spacing: float | None = None,
+                       thickness: float | None = None, xy_gap: float | None = None, connect_base: bool = True,
+                       profile=None, edit_id: str = "hand-support-walls") -> dict:
+    """Breakaway support walls under a flat overhang (T-689, research/designed_supports.md §5 Rank 2):
+    places a comb of thin parallel vertical walls under the clicked downward face with a snapped 1–2 layer
+    Z gap at the top (wider for PETG), XY clearance from adjacent walls, and an optional 2-layer connecting
+    pad on the bed. Tagged ``role: "designed_support"``; exact STEP prisms."""
+    from .additions import extrude
+    from .features import _edit, _intent, _polygon_prism
+    from .slicer import section
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up)
+    p = fr.to_print(point)
+    lh = float(profile.layer_height) if profile else 0.2
+    nozzle = float(profile.nozzle) if profile else 0.4
+    max_bridge = float(profile.material["max_bridge_mm"]) if profile else 15.0
+    DS = _ds_thresholds()["support_walls"]
+
+    hit = _ceiling_at(fr.mesh, p, lh)
+    if hit is None:
+        raise ValueError("Click a flat downward-facing overhang or bridge underside")
+    zc, ceiling = hit
+    if zc <= 2.0 * lh + 0.1:
+        raise ValueError("This underside sits right on the bed and needs no support walls")
+    if _is_closed_cavity_under(fr, ceiling, zc, lh):
+        raise ValueError("This overhang sits inside a closed cavity — breakaway walls printed there couldn't be removed")
+
+    gap_z, gap_layers = _ds_z_gap(profile, z_gap)
+    gap_xy = _ds_xy_gap(profile, "xy_gap_wall_mm", xy_gap, *SUPPORT_WALL_XY_RANGE)
+    thick = round(float(np.clip(thickness if thickness is not None else DS["thickness_mm"] * (nozzle / 0.4),
+                                *SUPPORT_WALL_THICK_RANGE)), 2)
+    default_space = min(float(DS["spacing_mm"]), max(4.0, 0.5 * max_bridge))
+    space = round(float(np.clip(spacing if spacing is not None else default_space, *SUPPORT_WALL_SPACING_RANGE)), 2)
+    pad_h = _snap_layers(DS["base_pad_layers"] * lh, lh, min_layers=1)
+
+    z_top = round(zc - gap_z, 4)
+    if z_top < max(0.6, 2.0 * lh):
+        raise ValueError("This overhang is too low above the bed for breakaway support walls")
+
+    # Stay gap_xy clear of any solid wall immediately below the overhang.
+    below = section(fr.mesh.triangles, max(0.05, zc - max(0.25, gap_z)))
+    ceil_trim = ceiling.buffer(-0.15, quad_segs=QUAD)
+    if ceil_trim.is_empty or ceil_trim.area < 1.0:
+        ceil_trim = ceiling
+    zone = _safe_overlay(shapely.difference, ceil_trim, below.buffer(gap_xy, quad_segs=QUAD)) if not below.is_empty else ceil_trim
+    if zone.is_empty or zone.area < 2.0:
+        raise ValueError("Not enough clear space under this overhang for breakaway support walls")
+
+    # Pick strip axes from ceiling's minimum rotated rectangle: walls run parallel to v, spaced along u.
+    rect = ceiling.minimum_rotated_rectangle
+    rc = np.asarray(rect.exterior.coords)[:4]
+    e0, e1 = rc[1] - rc[0], rc[2] - rc[1]
+    l0, l1 = float(np.linalg.norm(e0)), float(np.linalg.norm(e1))
+    if l0 < 1e-6 or l1 < 1e-6:
+        u_dir, v_dir = np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    elif l0 >= l1:
+        u_dir, v_dir = e0 / l0, e1 / l1
+    else:
+        u_dir, v_dir = e1 / l1, e0 / l0
+    if u_dir[0] * v_dir[1] - u_dir[1] * v_dir[0] < 0:
+        v_dir = -v_dir
+
+    pts_z = shapely.get_coordinates(zone)
+    us, vs = pts_z @ u_dir, pts_z @ v_dir
+    u0, u1 = float(us.min()), float(us.max())
+    v0, v1 = float(vs.min()), float(vs.max())
+    span_u = u1 - u0
+    n_walls = max(2, int(np.ceil(max(span_u - thick, 0.0) / space)) + 1) if span_u > thick + 1.5 else 1
+    u_centers = ([0.5 * (u0 + u1)] if n_walls == 1
+                 else np.linspace(u0 + thick / 2.0, u1 - thick / 2.0, n_walls).tolist())
+
+    pieces, shapes = [], []
+    wall_count = 0
+    on_part_count = 0
+    bed_wall_strips = []
+    min_z_bot = z_top
+
+    for uc in u_centers:
+        band = Polygon([
+            u_dir * (uc - thick / 2.0) + v_dir * (v0 - 1.0),
+            u_dir * (uc + thick / 2.0) + v_dir * (v0 - 1.0),
+            u_dir * (uc + thick / 2.0) + v_dir * (v1 + 1.0),
+            u_dir * (uc - thick / 2.0) + v_dir * (v1 + 1.0),
+        ])
+        cut = _safe_overlay(shapely.intersection, zone, band)
+        for strip in _parts(cut):
+            if strip.area < 0.4:
+                continue
+            strip = shapely.geometry.polygon.orient(strip.simplify(0.05, preserve_topology=True), 1.0)
+            if strip.is_empty or not strip.is_valid or strip.area < 0.4:
+                continue
+            # Check whether this strip reaches the bed or lands on a lower shelf of the part.
+            coords = np.asarray(strip.exterior.coords)[:-1]
+            rp = strip.representative_point()
+            probes = [np.array([rp.x, rp.y])]
+            if len(coords) >= 2:
+                probes.append(coords[0] * 0.8 + np.array([rp.x, rp.y]) * 0.2)
+                probes.append(coords[len(coords) // 2] * 0.8 + np.array([rp.x, rp.y]) * 0.2)
+            floor_z = 0.0
+            for qxy in probes:
+                dn = [z_top - 0.05 - dist for dist, _ in ray_hits(fr.mesh, np.array([qxy[0], qxy[1], z_top - 0.05]),
+                                                                  np.array([0.0, 0.0, -1.0])) if dist > 0.02]
+                above = [zh for zh in dn if 0.25 < zh < z_top - 0.2]
+                if above:
+                    floor_z = max(floor_z, max(above))
+            if floor_z > 0.25:
+                z_bot = round(floor_z + gap_z, 4)
+                on_part_count += 1
+            else:
+                z_bot = 0.0
+                bed_wall_strips.append(strip)
+            if z_top - z_bot < max(0.6, 2.0 * lh):
+                continue
+            tris = extrude(strip, z_bot, z_top)
+            if tris is None or not len(tris):
+                continue
+            pieces.append(fr.to_part(tris))
+            shapes.append(_polygon_prism(strip, fr.to_part, z_bot, z_top, add=True))
+            wall_count += 1
+            min_z_bot = min(min_z_bot, z_bot)
+
+    if wall_count == 0:
+        raise ValueError("Not enough vertical room under this overhang for breakaway support walls")
+
+    # Optional 2-layer connecting pad on the bed so all walls stand together and peel off as one comb.
+    connected = False
+    if connect_base and bed_wall_strips:
+        first_layer = section(fr.mesh.triangles, min(0.5 * lh, 0.1))
+        bed_clear = (_safe_overlay(shapely.difference, ceil_trim, first_layer.buffer(gap_xy, quad_segs=QUAD))
+                     if not first_layer.is_empty else ceil_trim)
+        if not bed_clear.is_empty:
+            for pad_poly in _parts(bed_clear):
+                if pad_poly.area < 2.0:
+                    continue
+                if not any(pad_poly.intersects(s) for s in bed_wall_strips):
+                    continue
+                pad_poly = shapely.geometry.polygon.orient(pad_poly.simplify(0.05, preserve_topology=True), 1.0)
+                if pad_poly.is_empty or not pad_poly.is_valid:
+                    continue
+                tris = extrude(pad_poly, 0.0, pad_h)
+                if tris is None or not len(tris):
+                    continue
+                pieces.append(fr.to_part(tris))
+                shapes.append(_polygon_prism(pad_poly, fr.to_part, 0.0, pad_h, add=True))
+                connected = True
+
+    # Support coverage box in part coords: spans the ceiling's XY footprint from min_z_bot to z_top so the
+    # short bridges between walls count as supported on re-check (T-687).
+    bx0, by0, bx1, by1 = ceiling.bounds
+    cov_corners = np.array([
+        fr.to_part([x, y, z])
+        for x in (bx0, bx1) for y in (by0, by1) for z in (min_z_bot, z_top)
+    ])
+    cov_box = [cov_corners.min(axis=0).round(4).tolist(), cov_corners.max(axis=0).round(4).tolist()]
+
+    warnings: list[str] = []
+    if _is_tpu(profile):
+        warnings.append("Flexible filament welds strongly — plan to cut these walls away with flush cutters instead of snapping")
+    if on_part_count:
+        warnings.append(f"{on_part_count} wall{'s' if on_part_count != 1 else ''} rest above a lower face of the part with a {gap_z:.2f} mm gap underneath too")
+    warnings.append(f"Top gap is baked to {gap_z:.2f} mm ({gap_layers} layer{'s' if gap_layers != 1 else ''} at {lh:g} mm layers) — slice at {lh:g} mm with supports off")
+
+    title = f"Breakaway support walls ({wall_count} walls, {gap_z:.2f} mm gap)"
+    desc = (f"Places {wall_count} thin parallel wall{'s' if wall_count != 1 else ''} ({thick:g} mm thick, ~{space:g} mm apart) "
+            f"under the overhang at {zc:.1f} mm, stopping {gap_z:.2f} mm ({gap_layers} layer{'s' if gap_layers != 1 else ''}) short "
+            f"of the underside and {gap_xy:.2f} mm clear of side walls"
+            + (", tied together on a thin bed pad." if connected else ".")
+            + " Slice with supports turned off and snap the comb out by hand.")
+    edit = _edit(
+        edit_id, "hand_support_walls", title, desc, pieces, op="add", param=None,
+        intent=_intent("rib", {
+            "wall_count": wall_count, "z_gap_mm": gap_z, "gap_layers": gap_layers,
+            "spacing_mm": space, "thickness_mm": thick, "xy_gap_mm": gap_xy,
+            "connect_base": connected, "ceiling_z_mm": round(zc, 2),
+        }, shapes),
+        role="designed_support",
+        support_meta={"kind": "support_walls", "boxes": [cov_box], "z_gap_mm": gap_z, "xy_pad_mm": max(0.8, gap_xy + 0.3)},
+    )
+    edit.update(
+        wall_count=wall_count, z_gap_mm=gap_z, gap_layers=gap_layers, spacing_mm=space,
+        thickness_mm=thick, xy_gap_mm=gap_xy, connect_base=connected, ceiling_z_mm=round(zc, 2),
+        warnings=warnings,
+    )
+    return edit
+
+
+# ---------------------------------------------------------------- T-690 snap-off bed anchor (lily-pad tab)
+
+
+BED_ANCHOR_DIAM_RANGE = (8.0, 25.0)
+BED_ANCHOR_PAD_LAYERS = (1, 3)
+BED_ANCHOR_GAP_RANGE = (0.8, 2.5)
+BED_ANCHOR_TAB_WIDTH_RANGE = (0.8, 2.5)
+BED_ANCHOR_COUNT_RANGE = (2, 6)
+BED_ANCHOR_SIDES = 48
+BED_ANCHOR_REACH_MM = 15.0
+
+
+def _ring_outward_at(ring, s_dist: float, footprint) -> tuple[np.ndarray, np.ndarray]:
+    """Point and outward unit 2D normal at arc distance ``s_dist`` along a CCW polygon exterior ring."""
+    L = max(ring.length, 1e-6)
+    eps = min(0.25, L / 20.0)
+    pt = ring.interpolate(s_dist % L)
+    p0 = ring.interpolate((s_dist - eps) % L)
+    p1 = ring.interpolate((s_dist + eps) % L)
+    edge = np.array([pt.x, pt.y], float)
+    tang = np.array([p1.x - p0.x, p1.y - p0.y], float)
+    tn = float(np.linalg.norm(tang))
+    if tn < 1e-9:
+        c = footprint.centroid
+        n_out = edge - np.array([c.x, c.y], float)
+        n_out /= max(float(np.linalg.norm(n_out)), 1e-9)
+        return edge, n_out
+    tang /= tn
+    n_out = np.array([tang[1], -tang[0]], float)
+    # Confirm n_out points out of the footprint (flip if numerical degeneracy inverted it).
+    if footprint.contains(Point(edge + 0.15 * n_out)) and not footprint.contains(Point(edge - 0.15 * n_out)):
+        n_out = -n_out
+    return edge, n_out
+
+
+def bed_anchor_edit(mesh: Mesh, point, up, diameter: float | None = None, pad_layers: int | None = None,
+                    gap: float | None = None, tab_width: float | None = None, around: bool = False,
+                    count: int = 3, profile=None, edit_id: str = "hand-bed-anchor") -> dict:
+    """Snap-off bed anchor / lily-pad tab (T-690, research/designed_supports.md §5 Rank 3): places a flat
+    round hold-down pad on the bed outside a curved or narrow base edge, linked by a 1-layer breakaway tab
+    that twists off cleanly by hand — works on round or tiny bases where corner mouse ears refuse.
+    Exact ``ring`` + ``prism`` shapes for STEP write-back; tagged ``role: "designed_support"``."""
+    from .features import _axis_prism, _edit, _intent, _ring_shape
+    from .slicer import parts, section
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up)
+    lh = float(profile.layer_height) if profile else 0.2
+    DS = _ds_thresholds()["bed_anchor"]
+
+    d = round(float(np.clip(diameter if diameter is not None else DS["diameter_mm"], *BED_ANCHOR_DIAM_RANGE)), 2)
+    r = d / 2.0
+    n_pad = int(np.clip(pad_layers if pad_layers is not None else DS["pad_layers"], *BED_ANCHOR_PAD_LAYERS))
+    pad_h = round(n_pad * lh, 4)
+    tab_h = _snap_layers(DS["tab_layers"] * lh, lh, min_layers=1)
+    g = round(float(np.clip(gap if gap is not None else DS["gap_mm"], *BED_ANCHOR_GAP_RANGE)), 2)
+    tw = round(float(np.clip(tab_width if tab_width is not None else DS["tab_width_mm"], *BED_ANCHOR_TAB_WIDTH_RANGE)), 2)
+    want_count = int(np.clip(count, *BED_ANCHOR_COUNT_RANGE))
+
+    base = parts(section(fr.mesh.triangles, min(0.5 * lh, 0.1)), min_area=0.2)
+    if not base:
+        raise ValueError("Nothing of the part sits on the bed in this build direction")
+    footprint = shapely.union_all(base)
+    bed_check = section(fr.mesh.triangles, min(pad_h + 0.1, max(0.3, pad_h)))
+    obstacle = shapely.union_all([footprint, bed_check]) if not bed_check.is_empty else footprint
+
+    sites: list[tuple[np.ndarray, np.ndarray]] = []
+    if around:
+        main = shapely.geometry.polygon.orient(max(base, key=lambda poly: poly.area), 1.0)
+        ring = main.exterior
+        s0 = ring.project(Point(fr.to_print(point)[:2])) if point is not None else 0.0
+        L = ring.length
+        for i in range(want_count):
+            sites.append(_ring_outward_at(ring, s0 + i * L / want_count, footprint))
+    else:
+        p = fr.to_print(point)
+        p2 = Point(p[0], p[1])
+        best = None
+        for poly in base:
+            ring = shapely.geometry.polygon.orient(poly, 1.0).exterior
+            s_proj = ring.project(p2)
+            dist = ring.interpolate(s_proj).distance(p2)
+            if best is None or dist < best[0]:
+                best = (dist, ring, s_proj)
+        if best is None or best[0] > BED_ANCHOR_REACH_MM:
+            raise ValueError("Click near a bottom edge touching the bed to place a snap-off bed anchor")
+        sites.append(_ring_outward_at(best[1], best[2], footprint))
+
+    pieces, shapes = [], []
+    placed = 0
+    for edge_pt, n_out in sites:
+        center_xy = edge_pt + n_out * (g + r)
+        pad_disc = Point(center_xy).buffer(max(r - 0.05, 0.5), 16)
+        if pad_disc.intersects(obstacle):
+            continue
+        f = {"center": fr.to_part([center_xy[0], center_xy[1], 0.0]), "axis": up}
+        pieces.append(_axis_prism(f, Point(0, 0).buffer(r, BED_ANCHOR_SIDES // 4), 0.0, pad_h))
+        shapes.append(_ring_shape(f, 0.0, r, 0.0, pad_h, True))
+
+        d3 = np.array([n_out[0], n_out[1], 0.0], float)
+        t3 = np.array([-n_out[1], n_out[0], 0.0], float)
+        tab_tri, tab_sh = _rect_box_piece(
+            fr, edge_pt, d3, t3,
+            -0.35, g + min(0.6, r * 0.5),
+            -tw / 2.0, tw / 2.0,
+            0.0, tab_h,
+        )
+        pieces.append(tab_tri)
+        shapes.append(tab_sh)
+        placed += 1
+
+    if placed == 0:
+        raise ValueError("Not enough open space outside this bottom edge for the bed anchor pad")
+
+    warnings: list[str] = []
+    if _is_tpu(profile):
+        warnings.append("Flexible filament stretches instead of snapping — plan to snip the tab off with flush cutters")
+    if around and placed < want_count:
+        warnings.append(f"Only {placed} of {want_count} anchors had clear room around the base")
+
+    title = (f"Snap-off bed anchor ({placed} pads, Ø{d:g} mm)" if placed > 1
+             else f"Snap-off bed anchor (Ø{d:g} mm)")
+    desc = (f"Adds {'flat hold-down pads' if placed > 1 else 'a flat hold-down pad'} (Ø{d:g} mm, {n_pad} layer"
+            f"{'s' if n_pad != 1 else ''} / {pad_h:.2f} mm thick) {g:g} mm outside the base, linked by a 1-layer "
+            f"({tab_h:.2f} × {tw:g} mm) tab you can twist off cleanly by hand.")
+    edit = _edit(
+        edit_id, "hand_bed_anchor", title, desc, pieces, op="add", param=None,
+        intent=_intent("slab", {
+            "diameter_mm": d, "pad_height_mm": pad_h, "gap_mm": g,
+            "tab_width_mm": tw, "tab_height_mm": tab_h, "count": placed,
+        }, shapes),
+        role="designed_support",
+        support_meta={"kind": "bed_anchor", "count": placed, "gap_mm": g, "tab_height_mm": tab_h},
+    )
+    edit.update(
+        diameter_mm=d, pad_height_mm=pad_h, gap_mm=g, tab_width_mm=tw, tab_height_mm=tab_h,
+        count=placed, warnings=warnings,
+    )
+    return edit
+
+
+# ---------------------------------------------------------------- T-691 breakaway support pillar
+
+
+PILLAR_DIAM_RANGE = (2.0, 8.0)
+PILLAR_TIP_RANGE = (0.8, 3.0)
+PILLAR_FOOT_RANGE = (3.0, 18.0)
+PILLAR_SIDES = 36
+PILLAR_OVERLAP_MM = 0.05  # narrower cylinder overlaps into wider cylinder so OpenCascade fuses cleanly
+
+
+def _point_in_closed_cavity(fr: PrintFrame, p: np.ndarray, lh: float) -> bool:
+    """True if point ``p`` sits under a roof inside a closed cavity down to a floor with no open side."""
+    from .slicer import parts, section
+
+    if p[2] <= 2.0 * lh:
+        return False
+    pt = Point(p[0], p[1])
+    zs = np.linspace(max(0.1, p[2] - max(0.3, lh)), max(0.05, lh / 2), max(4, min(16, int(p[2] / max(lh, 0.2)))))
+    enclosed_layers = 0
+    for z in zs:
+        g = section(fr.mesh.triangles, float(z))
+        if g.is_empty:
+            return False  # opens to the bed
+        if g.contains(pt):
+            return enclosed_layers > 0  # reached a floor while enclosed on all sides
+        filled = shapely.union_all([Polygon(poly.exterior) for poly in parts(g)])
+        if not filled.contains(pt):
+            return False  # opens to the outside
+        enclosed_layers += 1
+    return False
+
+
+def support_pillar_edit(mesh: Mesh, point, up, diameter: float | None = None, z_gap: float | None = None,
+                        tip: float | None = None, foot: float | None = None, profile=None,
+                        edit_id: str = "hand-support-pillar") -> dict:
+    """Breakaway support pillar under a small overhang (T-691, research/designed_supports.md §5 Rank 4):
+    places a single post (wide bed foot, solid shaft, small top contact tip) under the clicked downward spot
+    with a snapped 1–2 layer Z gap at the top (and a small bottom breakaway tip + Z gap if landing on a lower
+    face of the part). Built from stacked exact ``ring`` cylinders for STEP write-back; tagged
+    ``role: "designed_support"``."""
+    from .features import _axis_prism, _edit, _intent, _ring_shape
+    from .slicer import section
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up)
+    p = fr.to_print(point)
+    lh = float(profile.layer_height) if profile else 0.2
+    DS = _ds_thresholds()["pillar"]
+
+    _, n = clicked_face(fr.mesh, p, "a support pillar")
+    if n[2] >= -0.3:
+        raise ValueError("Click a downward-facing overhang or hanging tip")
+    if p[2] <= 2.0 * lh + 0.1:
+        raise ValueError("This spot already sits right on the bed and needs no pillar")
+    if _point_in_closed_cavity(fr, p, lh):
+        raise ValueError("This overhang sits inside a closed cavity — a support pillar printed there couldn't be removed")
+
+    gap_z, gap_layers = _ds_z_gap(profile, z_gap)
+    d = round(float(np.clip(diameter if diameter is not None else DS["diameter_mm"], *PILLAR_DIAM_RANGE)), 2)
+    tip_d = round(float(np.clip(tip if tip is not None else DS["tip_mm"], PILLAR_TIP_RANGE[0], min(PILLAR_TIP_RANGE[1], d))), 2)
+    default_foot = max(float(DS["foot_min_mm"]), float(DS["foot_ratio"]) * d)
+    foot_d = round(float(np.clip(foot if foot is not None else default_foot, d, PILLAR_FOOT_RANGE[1])), 2)
+
+    # Find where the pillar lands: bed (z = 0) or a lower part face (with bottom z_gap).
+    dn_hits = [p[2] - 0.05 - dist for dist, _ in ray_hits(fr.mesh, np.array([p[0], p[1], p[2] - 0.05]),
+                                                          np.array([0.0, 0.0, -1.0])) if dist > 0.02]
+    above_bed = [zh for zh in dn_hits if 0.25 < zh < p[2] - 0.1]
+    if above_bed:
+        on_bed = False
+        floor_z = max(above_bed)
+        z_bot = round(floor_z + gap_z, 4)
+    else:
+        on_bed = True
+        z_bot = 0.0
+
+    z_top = round(p[2] - gap_z, 4)
+    height = round(z_top - z_bot, 4)
+    if height < max(0.8, 2.0 * lh):
+        raise ValueError("Not enough vertical room under this spot for a support pillar")
+
+    r_shaft, r_tip, r_foot = d / 2.0, tip_d / 2.0, foot_d / 2.0
+    tip_h = min(float(DS["tip_height_mm"]), max(2.0 * lh, 0.30 * height))
+    foot_h = (_snap_layers(DS["foot_layers"] * lh, lh, min_layers=1) if on_bed
+              else min(float(DS["tip_height_mm"]), max(2.0 * lh, 0.25 * height)))
+
+    # Check if the pillar shaft touches a nearby side wall.
+    side_touch = False
+    mid_lo = z_bot + foot_h + 0.1
+    mid_hi = z_top - tip_h - 0.1
+    if mid_hi > mid_lo:
+        probe_disc = Point(p[0], p[1]).buffer(max(r_shaft - 0.05, 0.3), 16)
+        for z_q in np.linspace(mid_lo, mid_hi, 4):
+            g = section(fr.mesh.triangles, float(z_q))
+            if not g.is_empty and g.intersects(probe_disc):
+                side_touch = True
+                break
+
+    f = {"center": fr.to_part([p[0], p[1], 0.0]), "axis": up}
+    pieces, shapes = [], []
+
+    def add_cyl(radius: float, z0: float, z1: float):
+        if z1 - z0 <= 1e-4:
+            return
+        pieces.append(_axis_prism(f, Point(0, 0).buffer(radius, PILLAR_SIDES // 4), float(z0), float(z1)))
+        shapes.append(_ring_shape(f, 0.0, float(radius), float(z0), float(z1), True))
+
+    if height <= foot_h + tip_h + 0.25:
+        z_mid = round(z_bot + 0.5 * height, 4)
+        if on_bed:
+            add_cyl(r_foot, z_bot, z_mid)
+            add_cyl(r_tip, max(z_bot, z_mid - PILLAR_OVERLAP_MM), z_top)
+        else:
+            add_cyl(r_tip, z_bot, z_top)
+    elif on_bed:
+        if r_foot > r_shaft + 1e-3:
+            add_cyl(r_foot, z_bot, z_bot + foot_h)
+            shaft_z0 = max(z_bot, z_bot + foot_h - PILLAR_OVERLAP_MM)
+        else:
+            shaft_z0 = z_bot
+        shaft_z1 = round(z_top - tip_h, 4)
+        add_cyl(r_shaft, shaft_z0, shaft_z1)
+        if r_tip < r_shaft - 1e-3:
+            add_cyl(r_tip, max(shaft_z0, shaft_z1 - PILLAR_OVERLAP_MM), z_top)
+        else:
+            pieces.pop()
+            shapes.pop()
+            add_cyl(r_shaft, shaft_z0, z_top)
+    else:
+        # Part-to-part pillar: narrow breakaway tip at both bottom and top, wider shaft in the middle.
+        shaft_z0 = round(z_bot + foot_h, 4)
+        shaft_z1 = round(z_top - tip_h, 4)
+        if r_tip < r_shaft - 1e-3:
+            add_cyl(r_tip, z_bot, min(shaft_z1, shaft_z0 + PILLAR_OVERLAP_MM))
+            add_cyl(r_shaft, shaft_z0, shaft_z1)
+            add_cyl(r_tip, max(shaft_z0, shaft_z1 - PILLAR_OVERLAP_MM), z_top)
+        else:
+            add_cyl(r_shaft, z_bot, z_top)
+
+    warnings: list[str] = []
+    aspect = height / max(d, 0.1)
+    if aspect > float(DS["max_aspect"]):
+        warnings.append(f"Tall thin pillar ({height:.0f} mm tall, Ø{d:g} mm) may wobble — widen it or use a side brace")
+    if side_touch:
+        warnings.append("Pillar shaft touches a nearby side wall — click slightly further out or use a narrower shaft")
+    if not on_bed:
+        warnings.append(f"Pillar lands on a lower face of the part with a {gap_z:.2f} mm breakaway gap at the bottom too")
+    if _is_tpu(profile):
+        warnings.append("Flexible filament stretches instead of snapping — plan to snip the tip off with flush cutters")
+
+    title = f"Support pillar (Ø{d:g} × {height:.1f} mm)"
+    desc = (f"Places a snap-off post (Ø{d:g} mm shaft, Ø{tip_d:g} mm tip"
+            + (f", Ø{foot_d:g} mm bed foot" if on_bed else ", narrow breakaway foot")
+            + f") stopping {gap_z:.2f} mm ({gap_layers} layer{'s' if gap_layers != 1 else ''}) below this overhang. "
+            "Slice with supports turned off and snap the post away by hand.")
+    edit = _edit(
+        edit_id, "hand_support_pillar", title, desc, pieces, op="add", param=None,
+        intent=_intent("rib", {
+            "diameter_mm": d, "tip_mm": tip_d, "foot_mm": foot_d if on_bed else tip_d,
+            "height_mm": round(height, 2), "z_gap_mm": gap_z, "gap_layers": gap_layers, "on_bed": on_bed,
+        }, shapes),
+        role="designed_support",
+        support_meta={"kind": "pillar", "z_gap_mm": gap_z, "xy_pad_mm": float(DS["overhang_reach_mm"])},
+    )
+    edit.update(
+        diameter_mm=d, tip_mm=tip_d, foot_mm=foot_d if on_bed else tip_d,
+        height_mm=round(height, 2), z_gap_mm=gap_z, gap_layers=gap_layers, on_bed=on_bed,
+        warnings=warnings,
+    )
+    return edit
+
+
+# ---------------------------------------------------------------- T-692 pull-out plug for sideways holes
+
+
+HOLE_PLUG_THICK_RANGE = (0.8, 2.0)
+HOLE_PLUG_XY_RANGE = (0.3, 1.0)
+HOLE_PLUG_TAB_RANGE = (0.0, 10.0)
+
+
+def hole_plug_edit(mesh: Mesh, features: list[dict], point, up, z_gap: float | None = None,
+                   xy_gap: float | None = None, thickness: float | None = None,
+                   pull_tab: float | None = None, profile=None,
+                   edit_id: str = "hand-hole-plug") -> dict:
+    """Pull-out support plug for big sideways holes (T-692, research/designed_supports.md §5 Rank 5):
+    adds a slim vertical blade inside the clicked horizontal round hole (Ø6 mm+, ideal for ≥ 8 mm holes
+    that must stay truly round instead of using a teardrop) with a snapped 1–2 layer Z gap under the crown
+    and over the bore floor, XY clearance from the side walls, and a 45° self-supporting pull tab sticking
+    out an open mouth so it pulls straight out with pliers. Tagged ``role: "designed_support"``; single
+    exact STEP prism."""
+    from .features import _edit, _intent, _prism, _prism_shape
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up)
+    f = picked_hole(features, point, "a pull-out hole plug")
+    a_part = np.asarray(f["axis"], float)
+    a_part /= max(float(np.linalg.norm(a_part)), 1e-9)
+    a = fr.r @ a_part
+    a /= max(float(np.linalg.norm(a)), 1e-9)
+    if abs(a[2]) > 0.5:
+        raise ValueError("This hole stands upright — it prints round without a support plug")
+
+    DS = _ds_thresholds()["hole_plug"]
+    lh = float(profile.layer_height) if profile else 0.2
+    nozzle = float(profile.nozzle) if profile else 0.4
+    R = float(f["radius"])
+    d = 2.0 * R
+    if d < float(DS["min_diameter_mm"]) - 0.05:
+        raise ValueError(f"This Ø{d:.1f} mm hole is smaller than {DS['min_diameter_mm']:g} mm — use Teardrop / flat roof instead")
+
+    gap_z, gap_layers = _ds_z_gap(profile, z_gap)
+    gap_xy = _ds_xy_gap(profile, "xy_gap_wall_mm", xy_gap, *HOLE_PLUG_XY_RANGE)
+    thick = round(float(np.clip(thickness if thickness is not None else DS["blade_thickness_mm"] * (nozzle / 0.4),
+                                *HOLE_PLUG_THICK_RANGE)), 2)
+    tab = round(float(np.clip(pull_tab if pull_tab is not None else DS["pull_tab_mm"], *HOLE_PLUG_TAB_RANGE)), 2)
+
+    c = fr.to_print(f["center"])
+    p = fr.to_print(point)
+    L = max(float(f["length"]), 1.0)
+    half_L = L / 2.0
+
+    # Check which ends along ±a are open mouths vs blind walls.
+    pos_hits = [dist for dist, _ in ray_hits(fr.mesh, c, a) if dist > 0.2]
+    neg_hits = [dist for dist, _ in ray_hits(fr.mesh, c, -a) if dist > 0.2]
+    pos_open = not pos_hits or pos_hits[0] > half_L + 1.0
+    neg_open = not neg_hits or neg_hits[0] > half_L + 1.0
+    if not pos_open and not neg_open:
+        raise ValueError("Both ends of this hole are closed — a support plug inside couldn't be pulled out")
+    if (not pos_open or not neg_open) and L > float(DS["max_blind_ratio"]) * d:
+        raise ValueError(f"This blind hole is {L:.0f} mm deep (over {DS['max_blind_ratio']:g}× its diameter) — a plug inside couldn't be reached to pull out")
+
+    # Pick which open mouth gets the pull tab (prefer the clicked side; flip if blocked nearby).
+    click_s = float((p - c) @ a)
+    if pos_open and neg_open:
+        tab_dir = 1.0 if click_s >= 0.0 else -1.0
+        tab_hits = pos_hits if tab_dir > 0 else neg_hits
+        other_hits = neg_hits if tab_dir > 0 else pos_hits
+        if tab_hits and tab_hits[0] < half_L + tab + 0.5 and (not other_hits or other_hits[0] > half_L + tab + 0.5):
+            tab_dir = -tab_dir
+    else:
+        tab_dir = 1.0 if pos_open else -1.0
+
+    # Orient axis ``ax`` so the pull tab sticks out on the +ax end.
+    ax = a * tab_dir
+    ax_hits = [dist for dist, _ in ray_hits(fr.mesh, c, ax) if dist > 0.2]
+    far_open = neg_open if tab_dir > 0 else pos_open
+    if ax_hits and ax_hits[0] < half_L + tab + 0.5:
+        tab = round(max(0.0, ax_hits[0] - half_L - 0.5), 2)
+
+    s_back = -half_L if far_open else -(half_L - gap_xy)
+    s_mouth = half_L
+    if s_mouth - s_back < 1.0:
+        raise ValueError("This hole is too shallow for a support plug")
+
+    # Build vertical blade in the (ax, u_up) plane, extruded across side axis ``s_side`` by ``thick``.
+    u_up = np.array([0.0, 0.0, 1.0], float) - float(ax[2]) * ax
+    u_up /= max(float(np.linalg.norm(u_up)), 1e-9)
+    s_side = np.cross(ax, u_up)
+    s_side /= max(float(np.linalg.norm(s_side)), 1e-9)
+
+    # Keep blade width safely clear of the curved bore walls at z_top and z_bot.
+    z_top_rel = R - gap_z
+    z_bot_rel = -(R - gap_z)
+    if z_top_rel - z_bot_rel < max(1.0, 3.0 * lh):
+        raise ValueError("Not enough vertical room inside this hole for a support plug")
+    max_half_w = np.sqrt(max(0.04, (R - min(gap_z * 0.6, 0.12)) ** 2 - z_top_rel ** 2))
+    eff_thick = round(min(thick, max(0.6, 2.0 * min(R - gap_xy, max_half_w))), 2)
+
+    # Single polygon in (s_along_ax, z_rel): flat rectangle inside the bore + 45° self-supporting pull tab outside.
+    if tab >= 0.5:
+        z_tab_bot = min(z_bot_rel + tab, z_top_rel - max(1.2, 2.0 * lh))
+        poly_2d = [
+            (s_back, z_bot_rel),
+            (s_mouth, z_bot_rel),
+            (s_mouth + tab, z_tab_bot),
+            (s_mouth + tab, z_top_rel),
+            (s_back, z_top_rel),
+        ]
+    else:
+        poly_2d = [
+            (s_back, z_bot_rel),
+            (s_mouth, z_bot_rel),
+            (s_mouth, z_top_rel),
+            (s_back, z_top_rel),
+        ]
+
+    mid_pts = [fr.to_part(c + ax * sa + u_up * zr) for sa, zr in poly_2d]
+    half_side = fr.dir_to_part(s_side * (eff_thick / 2.0))
+    pieces = [_prism(mid_pts, half_side)]
+    shapes = [_prism_shape([q - half_side for q in mid_pts], 2.0 * half_side, add=True)]
+
+    warnings: list[str] = []
+    if d < float(DS["suggest_diameter_mm"]):
+        warnings.append(f"For a Ø{d:.1f} mm hole, Teardrop / flat roof usually prints cleanly with no plug to remove")
+    if _is_tpu(profile):
+        warnings.append("Flexible filament grips tightly inside a bore — use pliers carefully or prefer a teardrop roof")
+    warnings.append(f"Top gap is baked to {gap_z:.2f} mm ({gap_layers} layer{'s' if gap_layers != 1 else ''} at {lh:g} mm layers) — slice with supports off")
+
+    title = f"Pull-out plug for the sideways Ø{d:.1f} mm hole"
+    desc = (f"Adds a slim {eff_thick:g} mm vertical blade inside the Ø{d:.1f} mm hole, stopping {gap_z:.2f} mm "
+            f"({gap_layers} layer{'s' if gap_layers != 1 else ''}) below the top arch so it stays round"
+            + (f", with a {tab:g} mm self-supporting tab sticking out to pull it free with pliers." if tab >= 0.5 else ".")
+            + " Slice with supports turned off.")
+    edit = _edit(
+        edit_id, "hand_hole_plug", title, desc, pieces, op="add", param=None,
+        intent=_intent("rib", {
+            "diameter_mm": round(d, 2), "thickness_mm": eff_thick, "z_gap_mm": gap_z,
+            "gap_layers": gap_layers, "xy_gap_mm": gap_xy, "pull_tab_mm": tab,
+            "length_mm": round(s_mouth - s_back, 2),
+        }, shapes, regions=[f["region"]]),
+        role="designed_support",
+        support_meta={"kind": "hole_plug", "z_gap_mm": gap_z, "hole_diameter_mm": round(d, 2)},
+    )
+    edit.update(
+        diameter_mm=round(d, 2), thickness_mm=eff_thick, z_gap_mm=gap_z, gap_layers=gap_layers,
+        xy_gap_mm=gap_xy, pull_tab_mm=tab, warnings=warnings,
+    )
+    return edit
+
+
+# ---------------------------------------------------------------- T-711 label plate (raised / recessed multi-line badge)
+
+LABEL_STYLES = ("raised", "recessed")
+LABEL_ALIGNS = ("left", "center", "right")
+LABEL_MAX_LINES = 5
+LABEL_MAX_CHARS = 80
+LABEL_LINE_STEP = 1.45  # line-to-line pitch as a multiple of capital height (unverified layout rule, research/tools_round3.md §C.10)
+LABEL_DEFAULT_RAISED_MM = 1.2  # raised pad height (~6 layers at 0.2 mm; unverified, research/tools_round3.md §C.10)
+LABEL_DEFAULT_RECESSED_MM = 0.8  # recessed plaque depth (~4 layers at 0.2 mm; unverified, research/tools_round3.md §C.10)
+LABEL_DEFAULT_MARGIN_MM = 2.5  # clear margin round text inside badge (unverified, research/tools_round3.md §C.10)
+LABEL_CORNER_CHAMFER_MM = 1.5  # 45° corner clip on the badge outline
+
+
+def _chamfered_rect(hw: float, hh: float, chamfer: float) -> Polygon:
+    """Counter-clockwise rectangle [-hw, hw] × [-hh, hh] with 45° chamfered corners."""
+    c = float(min(max(chamfer, 0.0), hw * 0.4, hh * 0.4))
+    if c < 0.05:
+        return Polygon([(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)])
+    return Polygon([
+        (-hw + c, -hh), (hw - c, -hh),
+        (hw, -hh + c), (hw, hh - c),
+        (hw - c, hh), (-hw + c, hh),
+        (-hw, hh - c), (-hw, -hh + c),
+    ])
+
+
+def label_plate_edit(
+    mesh: Mesh,
+    point,
+    text: str,
+    up,
+    style: str = "raised",
+    align: str = "center",
+    height: float = 6.0,
+    plate_height: float | None = None,
+    depth: float | None = None,
+    margin: float = LABEL_DEFAULT_MARGIN_MM,
+    border: bool = True,
+    angle: float = 0.0,
+    line_width: float = 0.42,
+    layer_height: float = 0.2,
+    first_layer: float | None = None,
+    edit_id: str = "hand-labelplate",
+) -> dict:
+    """Multi-line label plate (T-711) on a flat face: a ``"raised"`` nameplate pad with raised letters (and optional
+    raised border rim) or a ``"recessed"`` plaque pocket with raised letters inside it. Reuses ``textfont`` and
+    ``handedits`` letter triangulation; reports the 1-based filament colour-swap layer (``swap_layer`` / ``swap_z_mm``)
+    when the badge faces up. Exact prisms for the STEP write-back."""
+    from shapely.geometry import LineString
+    from shapely.geometry.polygon import orient as poly_orient
+    from shapely.ops import unary_union
+
+    from .features import _edit, _intent, _polygon_prism, _prism, _prism_shape
+    from .handedits import (
+        TEXT_DEFAULT_DEPTH,
+        TEXT_DEPTH_LAYERS,
+        TEXT_MIN_STROKES,
+        _face_frame,
+        _on_face,
+        letter_pieces,
+    )
+    from .textfont import layout, unsupported
+
+    if style not in LABEL_STYLES:
+        raise ValueError(f"style must be one of {LABEL_STYLES}")
+    if align not in LABEL_ALIGNS:
+        raise ValueError(f"align must be one of {LABEL_ALIGNS}")
+
+    raw_lines = [
+        " ".join(ln.split())
+        for ln in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    ]
+    lines = [ln for ln in raw_lines if ln][:LABEL_MAX_LINES]
+    joined = "\n".join(lines)
+    if len(joined) > LABEL_MAX_CHARS:
+        # Trim the last line(s) cleanly rather than crashing on long pastes.
+        trimmed, budget = [], LABEL_MAX_CHARS
+        for ln in lines:
+            if budget <= 0:
+                break
+            trimmed.append(ln[:budget].rstrip())
+            budget -= len(trimmed[-1]) + 1
+        lines = [ln for ln in trimmed if ln]
+    if not lines:
+        raise ValueError("Type at least one line of text first")
+
+    p, n = clicked_face(mesh, point, "label plate")
+    up_n = np.asarray(up, float)
+    up_n = up_n / max(float(np.linalg.norm(up_n)), 1e-12)
+    lh = float(max(layer_height, 0.05))
+    fl = float(first_layer) if first_layer else lh
+    lw = float(max(line_width, 0.1))
+
+    height = float(np.clip(height, 1.5, 100.0))
+    stroke = max(2.0 * lw, height / 8.0)
+    depth_val = float(depth) if depth not in (None, "") else max(TEXT_DEFAULT_DEPTH, TEXT_DEPTH_LAYERS * lh)
+    depth_val = float(np.clip(depth_val, 0.2, 4.0))
+    if plate_height in (None, ""):
+        plate_h = LABEL_DEFAULT_RAISED_MM if style == "raised" else max(LABEL_DEFAULT_RECESSED_MM, depth_val)
+    else:
+        plate_h = float(np.clip(plate_height, 0.4, 5.0))
+    if style == "recessed" and plate_h < depth_val:
+        plate_h = depth_val
+    margin = float(np.clip(margin, 1.0, 15.0))
+
+    missing = unsupported(" ".join(lines))
+    laid = [layout(ln, height, min_gap_mm=stroke * 1.6) for ln in lines]
+    max_w = max((w for _, w in laid), default=0.0)
+    line_step = height * LABEL_LINE_STEP
+    all_geoms = []
+    n_lines = len(lines)
+    for i, (strokes, w) in enumerate(laid):
+        y_off = ((n_lines - 1) / 2.0 - i) * line_step
+        x_off = 0.0 if align == "center" else (-(max_w - w) / 2.0 if align == "left" else (max_w - w) / 2.0)
+        for st in strokes:
+            pts = st + np.array([x_off, y_off], float)
+            g = LineString(pts) if len(pts) > 1 else Point(pts[0])
+            all_geoms.append(shapely.buffer(g, stroke / 2.0, quad_segs=3))
+    if not all_geoms:
+        raise ValueError("No letters to make — try capitals, digits or common signs")
+
+    text_shape = unary_union(all_geoms)
+    text_polys = [
+        poly_orient(g, 1.0)
+        for g in getattr(text_shape, "geoms", [text_shape])
+        if isinstance(g, Polygon) and not g.is_empty and g.area > 1e-4
+    ]
+    if not text_polys:
+        raise ValueError("No letters to make")
+
+    tx0, ty0, tx1, ty1 = text_shape.bounds
+    rim_w = max(2.0 * lw, 0.8) if (style == "raised" and border) else 0.0
+    hw = max(abs(tx0), abs(tx1)) + margin + rim_w
+    hh = max(abs(ty0), abs(ty1)) + margin + rim_w
+    plate_poly = poly_orient(_chamfered_rect(hw, hh, min(LABEL_CORNER_CHAMFER_MM, margin * 0.6)), 1.0)
+    plate_w, plate_h_2d = round(2.0 * hw, 2), round(2.0 * hh, 2)
+
+    u, v = _face_frame(n, up_n, float(angle))
+    to_part = lambda pts: p + pts[:, :1] * u + pts[:, 1:2] * v + pts[:, 2:3] * n
+
+    pieces: list[np.ndarray] = []
+    shapes: list[dict] = []
+    warnings: list[str] = []
+    facing_dot = float(n @ up_n)
+    side_bevel = False
+
+    if style == "raised":
+        # 1. Flat raised nameplate pad
+        for q in letter_pieces(plate_poly, -OUT_MM, plate_h):
+            pieces.append(to_part(q.reshape(-1, 3)).reshape(-1, 3, 3))
+        shapes.append(_polygon_prism(plate_poly, to_part, -OUT_MM, plate_h, add=True))
+
+        # 2. On vertical side faces, add a 45° self-supporting bevel wedge under the pad's bottom edge
+        if abs(facing_dot) < 0.7:
+            v_up = up_n - n * facing_dot
+            v_len = float(np.linalg.norm(v_up))
+            if v_len > 0.3:
+                v_up = v_up / v_len
+                u_side = np.cross(v_up, n)
+                u_side /= max(float(np.linalg.norm(u_side)), 1e-12)
+                ring_xy = np.asarray(plate_poly.exterior.coords)[:-1, :2]
+                ring_3d = p + ring_xy[:, :1] * u + ring_xy[:, 1:2] * v
+                rel = ring_3d - p
+                us = rel @ u_side
+                vs = rel @ v_up
+                v_bot = float(vs.min())
+                bot_u = us[vs <= v_bot + 0.05]
+                if len(bot_u) >= 2 and float(bot_u.max() - bot_u.min()) > 1.0:
+                    s0, s1 = float(bot_u.min()), float(bot_u.max())
+                    mid_s = 0.5 * (s0 + s1)
+                    half_s = 0.5 * (s1 - s0)
+                    # Cross-section in (n, v_up): 45° slope from (n=-OUT_MM, v=v_bot-plate_h) to (n=plate_h, v=v_bot)
+                    tri_2d = [
+                        (-OUT_MM, v_bot + 0.05),
+                        (plate_h, v_bot + 0.05),
+                        (-OUT_MM, v_bot - plate_h),
+                    ]
+                    tri_mid = [p + u_side * mid_s + n * dn + v_up * dv for dn, dv in tri_2d]
+                    half_vec = u_side * half_s
+                    pieces.append(_prism(tri_mid, half_vec))
+                    shapes.append(_prism_shape([q - half_vec for q in tri_mid], 2.0 * half_vec, add=True))
+                    side_bevel = True
+
+        # 3. Optional raised border rim at the same height as the letters (takes the second colour cleanly)
+        if border and rim_w > 0:
+            inner = plate_poly.buffer(-rim_w, join_style="mitre")
+            if isinstance(inner, Polygon) and not inner.is_empty and inner.area > 1.0:
+                rim_geom = plate_poly.difference(inner)
+                for g in getattr(rim_geom, "geoms", [rim_geom]):
+                    if isinstance(g, Polygon) and not g.is_empty and g.area > 1e-4:
+                        gp = poly_orient(g, 1.0)
+                        for q in letter_pieces(gp, plate_h - OUT_MM, plate_h + depth_val):
+                            pieces.append(to_part(q.reshape(-1, 3)).reshape(-1, 3, 3))
+                        shapes.append(_polygon_prism(gp, to_part, plate_h - OUT_MM, plate_h + depth_val, add=True))
+
+        # 4. Raised letters on top of the pad
+        for poly in text_polys:
+            for q in letter_pieces(poly, plate_h - OUT_MM, plate_h + depth_val):
+                pieces.append(to_part(q.reshape(-1, 3)).reshape(-1, 3, 3))
+            shapes.append(_polygon_prism(poly, to_part, plate_h - OUT_MM, plate_h + depth_val, add=True))
+        op = "add"
+    else:
+        # Recessed plaque: verify enough solid wall behind the clicked face first.
+        min_back = max(2.0 * lw, 0.8)
+        wall_t = thickness_at(mesh, p, -n)
+        if wall_t < plate_h + min_back - 1e-6:
+            raise ValueError(
+                f"The wall is only {wall_t:.1f} mm thick here: a {plate_h:.1f} mm recessed badge needs at least "
+                f"{plate_h + min_back:.1f} mm of plastic behind it — make it shallower or use a raised badge"
+            )
+        # Cut cavity around the letters so the letters stand raised inside the recess (pure cut: works cleanly in STEP).
+        shave = max(0.0, plate_h - depth_val)
+        cav_z1 = (-shave + 0.05) if shave > 1e-3 else OUT_MM
+        cavity = plate_poly.difference(text_shape)
+        cav_polys = [
+            poly_orient(g, 1.0)
+            for g in getattr(cavity, "geoms", [cavity])
+            if isinstance(g, Polygon) and not g.is_empty and g.area > 1e-4
+        ]
+        if not cav_polys:
+            raise ValueError("The text fills the whole badge — make the margin larger or the letters smaller")
+        for poly in cav_polys:
+            for q in letter_pieces(poly, -plate_h, cav_z1):
+                pieces.append(to_part(q.reshape(-1, 3)).reshape(-1, 3, 3))
+            shapes.append(_polygon_prism(poly, to_part, -plate_h, cav_z1, add=False))
+        if shave > 1e-3:
+            for q in letter_pieces(plate_poly, -shave, OUT_MM):
+                pieces.append(to_part(q.reshape(-1, 3)).reshape(-1, 3, 3))
+            shapes.append(_polygon_prism(plate_poly, to_part, -shave, OUT_MM, add=False))
+        op = "cut"
+
+    # Filament colour-swap layer (only meaningful when the badge lies flat facing up).
+    swap_layer = None
+    swap_z = None
+    if facing_dot > 0.7:
+        fr = PrintFrame(mesh, up_n)
+        base_pt = p + n * plate_h if style == "raised" else p - n * plate_h
+        base_z = float(fr.to_print(base_pt)[2])
+        swap_layer, swap_z = _pause_layer(base_z, lh, fl)
+
+    if missing:
+        warnings.append(f"Left out what this font doesn't have: {' '.join(missing)}")
+    if stroke < 2.0 * lw - 1e-6:
+        warnings.append(f"The strokes are thinner than 2 lines of your nozzle ({2.0 * lw:.2f} mm): they may not print")
+    if depth_val < TEXT_DEPTH_LAYERS * lh - 1e-6:
+        warnings.append(f"Less than {TEXT_DEPTH_LAYERS} layers of relief: the letters will hardly show")
+    if height < TEXT_MIN_STROKES * stroke - 1e-6:
+        warnings.append(f"Too small for strokes this wide: make the letters at least {TEXT_MIN_STROKES * stroke:.1f} mm tall "
+                        "or the holes in A, B, 8 close up")
+    if not _on_face(mesh, p, n, u, v, plate_poly):
+        warnings.append("The label plate runs past the edge of this face — shrink the text or move it inward")
+    if facing_dot < -0.7:
+        warnings.append("This face looks down toward the bed, so the badge overhangs in mid-air: place it on a top face or turn the part")
+    elif facing_dot <= 0.7:
+        if style == "raised" and depth_val > 0.8:
+            # thresholds.yaml relief.side_max_depth_mm = 0.8
+            warnings.append(f"Letters sticking {depth_val:.1f} mm out of a side wall can droop — keep relief at 0.8 mm or less on side faces")
+        warnings.append("This badge is on a side face, so a mid-print filament colour swap can't colour just the letters — place it facing up for two-colour printing")
+
+    label_summary = lines[0] if n_lines == 1 else f"{lines[0]} (+{n_lines - 1} more)"
+    kind_word = "Raised" if style == "raised" else "Recessed"
+    title = f'{kind_word} label plate "{label_summary}"'
+    if style == "raised":
+        desc = (f"{plate_w:.1f} × {plate_h_2d:.1f} mm raised badge ({plate_h:.1f} mm pad + {depth_val:.1f} mm letters"
+                f"{', framed border' if border else ''}{', 45° underside bevel' if side_bevel else ''}).")
+        if swap_layer is not None:
+            desc += f" Swap filament before layer {swap_layer} (at {swap_z:.2f} mm) to print the letters{' and border' if border else ''} in a second colour."
+    else:
+        desc = (f"{plate_w:.1f} × {plate_h_2d:.1f} mm recessed badge ({plate_h:.1f} mm deep, {depth_val:.1f} mm raised letters inside).")
+        if swap_layer is not None:
+            desc += f" Swap filament before layer {swap_layer} (at {swap_z:.2f} mm) to colour the raised letters and top rim."
+
+    edit = _edit(
+        edit_id,
+        "hand_label_plate",
+        title,
+        desc,
+        pieces,
+        op=op,
+        param=None,
+        intent=_intent(
+            "label_plate",
+            {
+                "style": style,
+                "align": align,
+                "lines": n_lines,
+                "height_mm": round(height, 2),
+                "plate_height_mm": round(plate_h, 2),
+                "depth_mm": round(depth_val, 2),
+                "margin_mm": round(margin, 2),
+                "width_mm": plate_w,
+                "plate_span_mm": plate_h_2d,
+                "border": bool(border and style == "raised"),
+            },
+            shapes,
+        ),
+    )
+    edit.update(
+        warnings=warnings,
+        size_mm=[plate_w, plate_h_2d],
+        lines=n_lines,
+        style=style,
+        swap_layer=int(swap_layer) if swap_layer is not None else None,
+        swap_z_mm=round(float(swap_z), 2) if swap_z is not None else None,
+        side_bevel=side_bevel,
+    )
+    return edit
+
+
+# ---------------------------------------------------------------- T-712 alignment pegs and matching sockets
+
+ALIGN_KINDS = ("peg", "socket", "oval")
+ALIGN_FITS = ("press", "snug", "sliding", "loose")
+ALIGN_DIAMETER_RANGE = (2.0, 16.0)
+ALIGN_LENGTH_RANGE = (1.5, 30.0)
+ALIGN_SLOT_EXTRA_RANGE = (0.5, 8.0)
+ALIGN_TIP_CHAMFER_MM = 0.5  # 45° lead-in chamfer on peg tip and socket mouth (research/tools_round3.md §C.16, unverified)
+ALIGN_FOOT_CHAMFER_MM = 0.6  # 45° root chamfer at peg base so it doesn't snap off flush
+ALIGN_BOTTOM_CLEAR_MM = 0.5  # extra socket depth so the mating peg never bottoms out (research/tools_round3.md §C.16, unverified)
+ALIGN_STADIUM_ARC_PTS = 16
+
+
+def _stadium_ring(half_span: float, r: float, arc_pts: int = ALIGN_STADIUM_ARC_PTS) -> np.ndarray:
+    """Counter-clockwise 2D stadium (slot) outline centred at origin, elongated along +X/-X by ``half_span`` each way."""
+    a_right = np.linspace(-np.pi / 2, np.pi / 2, arc_pts + 1)
+    a_left = np.linspace(np.pi / 2, 3 * np.pi / 2, arc_pts + 1)
+    right = np.column_stack([half_span + r * np.cos(a_right), r * np.sin(a_right)])
+    left = np.column_stack([-half_span + r * np.cos(a_left), r * np.sin(a_left)])
+    return np.vstack([right, left])
+
+
+def align_peg_edit(
+    mesh: Mesh,
+    point,
+    up,
+    kind: str = "peg",
+    diameter: float = 4.0,
+    length: float = 5.0,
+    fit: str = "snug",
+    slot_extra: float = 1.5,
+    angle: float = 0.0,
+    profile=None,
+    edit_id: str = "hand-align-peg",
+) -> dict:
+    """Alignment peg or matching socket (round or anti-bind oval slot) on a clicked flat face (T-712) for joining
+    two-part boxes and lids. Fit clearance comes from ``features.fit_size_messages`` / ``thresholds.yaml["fits"]``
+    (honouring the user's calibrated ``fit_gap_mm`` and sideways hole extra clearance).
+    - ``kind="peg"``: chamfered pin with 45° tip lead-in and 45° root chamfer collar (exact ring + cones in STEP).
+    - ``kind="socket"``: matching round socket with calibrated clearance, +0.5 mm bottom clearance and 45° mouth
+      lead-in chamfer (exact ring + cone in STEP).
+    - ``kind="oval"``: elongated anti-bind stadium socket (width = bore, length = bore + ``slot_extra``) so the
+      second peg on a wide box never binds from cooling shrinkage (exact prism in STEP)."""
+    from shapely.geometry.polygon import orient as poly_orient
+
+    from .features import _axis_prism, _edit, _intent, _polygon_prism, _ring_shape, fit_size_messages
+    from .handedits import _ear_clip, _face_frame, _ring_prism
+    from .profile import Profile
+
+    if kind not in ALIGN_KINDS:
+        raise ValueError(f"kind must be one of {ALIGN_KINDS}")
+    if fit not in ALIGN_FITS:
+        raise ValueError(f"fit must be one of {ALIGN_FITS}")
+
+    D = float(np.clip(diameter, *ALIGN_DIAMETER_RANGE))
+    L = float(np.clip(length, *ALIGN_LENGTH_RANGE))
+    extra_slot = float(np.clip(slot_extra, *ALIGN_SLOT_EXTRA_RANGE))
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+
+    p, n = clicked_face(mesh, point, "alignment peg" if kind == "peg" else "alignment socket")
+    up_v = np.asarray(up, float)
+    up_v = up_v / max(float(np.linalg.norm(up_v)), 1e-12)
+    warnings: list[str] = []
+
+    if kind == "peg":
+        t = thickness_at(mesh, p, -n)
+        if t < 0.4:
+            raise ValueError("The face is too thin here to anchor an alignment peg")
+        axis = n
+        f = {"center": p, "axis": axis, "radius": D / 2.0}
+        r = D / 2.0
+        tip_c = min(ALIGN_TIP_CHAMFER_MM, round(D * 0.2, 2), round(L * 0.25, 2))
+        foot_c = min(ALIGN_FOOT_CHAMFER_MM, round(L * 0.25, 2))
+        cyl_top = L - tip_c if tip_c >= 0.15 else L
+        pieces: list[np.ndarray] = [_axis_prism(f, Point(0, 0).buffer(r, HOLE_SIDES // 4), -OUT_MM, cyl_top)]
+        shapes: list[dict] = [_ring_shape(f, 0.0, r, -OUT_MM, cyl_top, True)]
+        if tip_c >= 0.15:
+            pieces.append(_cone_mesh(f, r, max(r - tip_c, 0.2), cyl_top - 0.02, L))
+            shapes.append(_cone_shape(f, r, max(r - tip_c, 0.2), cyl_top - 0.02, L, True))
+        if foot_c >= 0.15:
+            pieces.append(_cone_mesh(f, r + foot_c, r, -OUT_MM, foot_c))
+            shapes.append(_cone_shape(f, r + foot_c, r, -OUT_MM, foot_c, True))
+
+        if abs(float(n @ up_v)) > 0.7 and L > 2.0 * D + 1e-6:
+            warnings.append(f"This upright peg is {L:.1f} mm tall (> 2× Ø{D:g} mm): tall upright pins break along layer lines under side load")
+        if float(n @ up_v) < -0.7:
+            warnings.append("This peg points down into mid-air and would need support: put pegs on the upward face or print the lid flipped")
+        if abs(float(n @ up_v)) < 0.3 and L > 4.0:
+            warnings.append("This peg sticks out sideways: its underside may droop slightly — keep it short or add a matching socket instead")
+
+        title = f"Alignment peg (Ø{D:g} × {L:g} mm)"
+        desc = (f"Adds a Ø{D:g} × {L:g} mm alignment peg with a {tip_c:.1f} mm 45° self-guiding tip chamfer "
+                f"and a {foot_c:.1f} mm base chamfer. Place a matching round socket on the mating part (and an oval socket "
+                f"for the second peg on wide boxes so it never binds).")
+        edit = _edit(
+            edit_id, "hand_align_peg", title, desc, pieces, op="add", param=None,
+            intent=_intent("align_peg", {
+                "kind": "peg", "diameter_mm": round(D, 2), "length_mm": round(L, 2),
+                "fit": fit, "tip_chamfer_mm": tip_c, "foot_chamfer_mm": foot_c,
+            }, shapes),
+        )
+        edit.update(kind="peg", diameter_mm=round(D, 2), length_mm=round(L, 2), fit=fit,
+                    gap_mm=0.0, warnings=warnings)
+        return edit
+
+    # Socket (round or oval anti-bind)
+    axis = -n
+    t = thickness_at(mesh, p, axis)
+    if t < 0.8:
+        raise ValueError("The wall is too thin here for an alignment socket")
+    feat_h = {"type": "hole", "axis": axis, "diameter": D}
+    bore_d, _ = fit_size_messages(feat_h, D, fit, up_v, prof)
+    bore_d = round(float(bore_d), 2)
+    gap_mm = round(bore_d - D, 2)
+    r_bore = bore_d / 2.0
+
+    want_d = round(L + ALIGN_BOTTOM_CLEAR_MM, 2)
+    through = t <= want_d + HOLE_FLOOR_MM + 1e-6
+    cut_d = t + OUT_MM if through else want_d
+    actual_d = round(t if through else want_d, 2)
+    f = {"center": p, "axis": axis, "radius": r_bore}
+
+    if kind == "socket":
+        chamfer = min(ALIGN_TIP_CHAMFER_MM, round(actual_d * 0.25, 2))
+        if chamfer < 0.2:
+            chamfer = 0.0
+        pieces = [_axis_prism(f, Point(0, 0).buffer(r_bore, HOLE_SIDES // 4), -OUT_MM, cut_d)]
+        shapes = [_ring_shape(f, 0.0, r_bore, -OUT_MM, cut_d, False)]
+        if chamfer > 0.0:
+            pieces.append(_cone_mesh(f, r_bore + chamfer + OUT_MM, r_bore, -OUT_MM, chamfer))
+            shapes.append(_cone_shape(f, r_bore + chamfer + OUT_MM, r_bore, -OUT_MM, chamfer, False))
+        wall = _wall_round(mesh, f, actual_d / 2.0, r_bore)
+        if wall is not None and wall <= 0.05:
+            warnings.append("The socket breaks out of the side here: move it further inward")
+        elif wall is not None and wall < max(1.2, 3.0 * lw) - 1e-6:
+            warnings.append(f"Only {max(wall, 0.0):.1f} mm of wall left round the socket: at least {max(1.2, 3.0 * lw):.1f} mm holds better")
+        if abs(float(axis @ up_v)) < 0.3 and bore_d >= 5.0:
+            warnings.append("This socket lies on its side: its top may droop slightly (extra sideways clearance was added)")
+        depth_word = "through" if through else f"{actual_d:g} mm deep"
+        title = f"Alignment socket (Ø{D:g} mm, {fit})"
+        desc = (f"Cuts a Ø{bore_d:.2f} mm round socket ({depth_word}, +{gap_mm:.2f} mm {fit} clearance and "
+                f"+{ALIGN_BOTTOM_CLEAR_MM:g} mm bottom clearance) with a lead-in chamfer for a Ø{D:g} mm peg. "
+                f"On wide two-part boxes, make the second socket an oval slot so cooling shrinkage never binds.")
+        edit = _edit(
+            edit_id, "hand_align_peg", title, desc, pieces, op="cut", param=None,
+            intent=_intent("align_peg", {
+                "kind": "socket", "diameter_mm": round(D, 2), "bore_mm": bore_d,
+                "depth_mm": actual_d, "fit": fit, "gap_mm": gap_mm, "chamfer_mm": chamfer,
+            }, shapes),
+        )
+        edit.update(kind="socket", diameter_mm=round(D, 2), bore_mm=bore_d, depth_mm=actual_d,
+                    length_mm=actual_d, fit=fit, gap_mm=gap_mm, through=through, warnings=warnings)
+        if wall is not None:
+            edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
+        return edit
+
+    # Oval anti-bind socket (stadium slot along face frame u rotated by angle)
+    u, v = _face_frame(n, up_v, float(angle))
+    # to_part maps (x_slot, y_slot, z_inward) -> part coords
+    to_part = lambda pts: p + pts[..., :1] * u + pts[..., 1:2] * v + pts[..., 2:3] * axis
+    half_span = extra_slot / 2.0
+    ring2d = _stadium_ring(half_span, r_bore)
+    caps = _ear_clip(ring2d)
+    if caps is None:
+        raise ValueError("Could not build the oval socket shape there")
+    tri = to_part(_ring_prism(ring2d, caps, -OUT_MM, cut_d))
+    pieces = [tri if Mesh(tri).volume() > 0 else tri[:, ::-1]]
+    poly = poly_orient(Polygon(ring2d), 1.0)
+    shapes = [_polygon_prism(poly, to_part, -OUT_MM, cut_d, add=False)]
+
+    # Check remaining wall around both ends of the oval slot
+    walls = []
+    for sign in (-1.0, 0.0, 1.0):
+        f_end = {"center": p + u * (sign * half_span), "axis": axis, "radius": r_bore}
+        w_e = _wall_round(mesh, f_end, actual_d / 2.0, r_bore)
+        if w_e is not None:
+            walls.append(w_e)
+    wall = min(walls) if walls else None
+    if wall is not None and wall <= 0.05:
+        warnings.append("The oval socket breaks out of the side here: move it further inward or shorten the slot")
+    elif wall is not None and wall < max(1.2, 3.0 * lw) - 1e-6:
+        warnings.append(f"Only {max(wall, 0.0):.1f} mm of wall left round the oval socket: at least {max(1.2, 3.0 * lw):.1f} mm holds better")
+    if abs(float(axis @ up_v)) < 0.3 and bore_d >= 5.0:
+        warnings.append("This oval socket lies on its side: its top may droop slightly (extra sideways clearance was added)")
+
+    slot_len = round(bore_d + extra_slot, 2)
+    depth_word = "through" if through else f"{actual_d:g} mm deep"
+    title = f"Oval alignment socket (Ø{D:g} mm, {slot_len:g} mm slot)"
+    desc = (f"Cuts an elongated {bore_d:.2f} × {slot_len:.2f} mm anti-bind oval socket ({depth_word}, "
+            f"+{gap_mm:.2f} mm {fit} clearance across and +{extra_slot:g} mm play along the slot) so a second "
+            f"Ø{D:g} mm alignment peg never binds across wide box spans.")
+    edit = _edit(
+        edit_id, "hand_align_peg", title, desc, pieces, op="cut", param=None,
+        intent=_intent("align_peg", {
+            "kind": "oval", "diameter_mm": round(D, 2), "bore_mm": bore_d,
+            "slot_length_mm": slot_len, "slot_extra_mm": round(extra_slot, 2),
+            "depth_mm": actual_d, "fit": fit, "gap_mm": gap_mm, "angle_deg": round(float(angle), 1),
+        }, shapes),
+    )
+    edit.update(kind="oval", diameter_mm=round(D, 2), bore_mm=bore_d, slot_length_mm=slot_len,
+                depth_mm=actual_d, length_mm=actual_d, fit=fit, gap_mm=gap_mm, through=through, warnings=warnings)
+    if wall is not None:
+        edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
+    return edit
+
+
+# ---------------------------------------------------------------- T-713 sliding dovetail rail and slot
+
+DOVETAIL_KINDS = ("rail", "slot")
+DOVETAIL_WIDTH_RANGE = (8.0, 60.0)
+DOVETAIL_LENGTH_RANGE = (6.0, 150.0)
+DOVETAIL_DEPTH_RANGE = (2.5, 15.0)
+DOVETAIL_ANGLE_RANGE = (45.0, 65.0)  # flank angle from face plane: 45°–65° keeps overhang ≤ 45° from vertical
+DOVETAIL_CLEARANCE_RANGE = (0.1, 0.6)  # per-face sliding clearance (mm)
+DOVETAIL_DEFAULT_CLEARANCE_MM = 0.25  # per-face sliding clearance (research/tools_round3.md §C.17, unverified)
+DOVETAIL_RELIEF_MM = 0.4  # inner-corner relief pocket depth so nozzle corner rounding never jams the male rail
+
+
+def dovetail_edit(
+    mesh: Mesh,
+    point,
+    up,
+    kind: str = "rail",
+    width: float = 16.0,
+    length: float = 24.0,
+    depth: float = 4.5,
+    flank_deg: float = 45.0,
+    clearance: float | None = None,
+    end_stop: bool = False,
+    angle: float = 0.0,
+    profile=None,
+    edit_id: str = "hand-dovetail",
+) -> dict:
+    """Sliding dovetail mount on a clicked flat face (T-713):
+    - ``kind="rail"``: adds a male trapezoidal dovetail rail (wide top ``width``, height ``depth``, printable
+      ``flank_deg`` flanks from 45°–65° so overhang stays ≤ 45°) with optional positive end stop.
+    - ``kind="slot"``: cuts a matching female dovetail groove with ``clearance`` mm per-face sliding gap (default
+      from calibrated sliding fit or 0.25 mm), inner-corner relief pockets so nozzle corner rounding never jams,
+      and optional closed end stop.
+    Exact prisms for the STEP write-back."""
+    from .features import _edit, _intent, _prism, _prism_shape
+    from .handedits import _ear_clip, _face_frame, _ring_prism
+    from .profile import Profile, load_data
+
+    if kind not in DOVETAIL_KINDS:
+        raise ValueError(f"kind must be one of {DOVETAIL_KINDS}")
+    W = float(np.clip(width, *DOVETAIL_WIDTH_RANGE))
+    L = float(np.clip(length, *DOVETAIL_LENGTH_RANGE))
+    H = float(np.clip(depth, *DOVETAIL_DEPTH_RANGE))
+    flank = float(np.clip(flank_deg, *DOVETAIL_ANGLE_RANGE))
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+    max_oh = float(prof.material.get("max_overhang_deg", 45.0))
+
+    if clearance in (None, ""):
+        # Derive per-face sliding clearance from calibrated sliding fit when set, else 0.25 mm (research/tools_round3.md §C.17).
+        user_gaps = prof.material.get("fit_gap_mm") or {}
+        if "sliding" in user_gaps:
+            clr = float(np.clip(float(user_gaps["sliding"]) * 0.65, *DOVETAIL_CLEARANCE_RANGE))
+        else:
+            clr = DOVETAIL_DEFAULT_CLEARANCE_MM
+    else:
+        clr = float(np.clip(float(clearance), *DOVETAIL_CLEARANCE_RANGE))
+    clr = round(clr, 2)
+
+    rad_f = np.radians(flank)
+    w_neck = W - 2.0 * H / float(np.tan(rad_f))
+    if w_neck < 3.0:
+        max_h = round((W - 3.0) * float(np.tan(rad_f)) / 2.0, 1)
+        raise ValueError(
+            f"A {H:g} mm deep {flank:g}° dovetail leaves almost no neck on a {W:g} mm width: "
+            f"use depth ≤ {max_h:g} mm or make it wider"
+        )
+
+    p, n = clicked_face(mesh, point, "dovetail rail" if kind == "rail" else "dovetail slot")
+    up_v = np.asarray(up, float)
+    up_v = up_v / max(float(np.linalg.norm(up_v)), 1e-12)
+    u, v = _face_frame(n, up_v, float(angle))
+    # Cross-section lies in (v, n); slide axis is u.
+    stop_t = round(max(2.0, 4.0 * lw), 2)
+    warnings: list[str] = []
+
+    if kind == "rail":
+        t_back = thickness_at(mesh, p, -n)
+        if t_back < 0.6:
+            raise ValueError("The wall is too thin here to anchor a dovetail rail")
+        ring2d = np.array([
+            [-w_neck / 2.0, -OUT_MM],
+            [w_neck / 2.0, -OUT_MM],
+            [w_neck / 2.0, 0.0],
+            [W / 2.0, H],
+            [-W / 2.0, H],
+            [-w_neck / 2.0, 0.0],
+        ], float)
+        caps = _ear_clip(ring2d)
+        if caps is None:
+            raise ValueError("Could not build the dovetail rail profile")
+        to_part = lambda pts: p + pts[..., :1] * v + pts[..., 1:2] * n + pts[..., 2:3] * u
+        tri = to_part(_ring_prism(ring2d, caps, -L / 2.0, L / 2.0))
+        pieces: list[np.ndarray] = [tri if Mesh(tri).volume() > 0 else tri[:, ::-1]]
+        bot_pts = [p + v * q[0] + n * q[1] - u * (L / 2.0) for q in ring2d]
+        shapes: list[dict] = [_prism_shape(bot_pts, u * L, add=True)]
+
+        if end_stop:
+            stop_ring = np.array([
+                [-W / 2.0, -OUT_MM],
+                [W / 2.0, -OUT_MM],
+                [W / 2.0, H],
+                [-W / 2.0, H],
+            ], float)
+            scaps = _ear_clip(stop_ring)
+            s_lo, s_hi = -L / 2.0 - stop_t, -L / 2.0 + 0.1
+            stri = to_part(_ring_prism(stop_ring, scaps, s_lo, s_hi))
+            pieces.append(stri if Mesh(stri).volume() > 0 else stri[:, ::-1])
+            sbot = [p + v * q[0] + n * q[1] + u * s_lo for q in stop_ring]
+            shapes.append(_prism_shape(sbot, u * (s_hi - s_lo), add=True))
+
+        # Printability orientation warnings
+        overhang_from_v = 90.0 - flank
+        nd = float(n @ up_v)
+        if nd < -0.7:
+            warnings.append("This dovetail rail faces down toward the bed and will overhang in mid-air: put it on a top or side face")
+        elif nd > 0.7 and overhang_from_v > max_oh + 1.0:
+            warnings.append(f"The {flank:g}° flanks overhang {overhang_from_v:.0f}° from vertical (above {max_oh:g}° for this material): raise the flank angle")
+        elif abs(nd) <= 0.7 and abs(float(u @ up_v)) < 0.5:
+            # Sliding horizontally along a vertical wall: the lower flank overhangs at flank_deg from vertical.
+            if flank > max_oh + 1.0:
+                warnings.append(f"Sliding horizontally on a side wall puts a {flank:g}° overhang under the rail: turn it 90° to slide vertically for zero overhang")
+
+        title = f"Dovetail rail ({W:g} × {L:g} mm, {flank:g}°)"
+        desc = (f"Adds a male {W:g} mm wide × {H:g} mm tall × {L:g} mm long sliding dovetail rail ({w_neck:.1f} mm neck, "
+                f"{flank:g}° flanks{', with end stop' if end_stop else ''}). Pair with a matching {W:g} × {H:g} mm "
+                f"dovetail slot on the mating part.")
+        edit = _edit(
+            edit_id, "hand_dovetail", title, desc, pieces, op="add", param=None,
+            intent=_intent("dovetail", {
+                "kind": "rail", "width_mm": round(W, 2), "neck_mm": round(w_neck, 2),
+                "length_mm": round(L, 2), "depth_mm": round(H, 2), "flank_deg": round(flank, 1),
+                "clearance_mm": clr, "end_stop": bool(end_stop), "angle_deg": round(float(angle), 1),
+            }, shapes),
+        )
+        edit.update(kind="rail", width_mm=round(W, 2), neck_mm=round(w_neck, 2), length_mm=round(L, 2),
+                    depth_mm=round(H, 2), flank_deg=round(flank, 1), clearance_mm=clr, end_stop=bool(end_stop),
+                    warnings=warnings)
+        return edit
+
+    # Female dovetail slot (op="cut")
+    axis = -n
+    t_back = thickness_at(mesh, p, axis)
+    slot_d = round(H + clr, 2)
+    relief = DOVETAIL_RELIEF_MM
+    min_back = max(1.2, 3.0 * lw)
+    if t_back < slot_d + relief + min_back - 1e-6:
+        raise ValueError(
+            f"The wall is only {t_back:.1f} mm thick here: a {H:g} mm dovetail slot needs at least "
+            f"{slot_d + relief + min_back:.1f} mm of plastic behind it — make it shallower or pick a thicker face"
+        )
+    # Perpendicular clearance offset along the angled flanks: horizontal shift = clr / sin(flank).
+    off_v = clr / float(np.sin(rad_f))
+    hw_mouth = w_neck / 2.0 + off_v
+    hw_floor = W / 2.0 + off_v
+    rel_w = min(0.8, hw_floor * 0.25)
+
+    # 12-point CCW cross-section in (v, z_in): trapezoid + twin corner relief notches at the acute floor corners.
+    ring2d = np.array([
+        [-hw_mouth, -OUT_MM],
+        [hw_mouth, -OUT_MM],
+        [hw_mouth, 0.0],
+        [hw_floor, slot_d],
+        [hw_floor, slot_d + relief],
+        [hw_floor - rel_w, slot_d + relief],
+        [hw_floor - rel_w, slot_d],
+        [-hw_floor + rel_w, slot_d],
+        [-hw_floor + rel_w, slot_d + relief],
+        [-hw_floor, slot_d + relief],
+        [-hw_floor, slot_d],
+        [-hw_mouth, 0.0],
+    ], float)
+    caps = _ear_clip(ring2d)
+    if caps is None:
+        raise ValueError("Could not build the dovetail slot profile")
+    s_lo = (-L / 2.0 + stop_t) if end_stop else (-L / 2.0)
+    s_hi = L / 2.0
+    if s_hi - s_lo < 2.0:
+        raise ValueError("The dovetail slot is too short for an end stop: increase its length")
+
+    to_part = lambda pts: p + pts[..., :1] * v + pts[..., 1:2] * axis + pts[..., 2:3] * u
+    tri = to_part(_ring_prism(ring2d, caps, s_lo, s_hi))
+    pieces = [tri if Mesh(tri).volume() > 0 else tri[:, ::-1]]
+    bot_pts = [p + v * q[0] + axis * q[1] + u * s_lo for q in ring2d]
+    shapes = [_prism_shape(bot_pts, u * (s_hi - s_lo), add=False)]
+
+    # Printability & thickness checks
+    wall_behind = round(t_back - (slot_d + relief), 2)
+    overhang_from_v = 90.0 - flank
+    nd = float(n @ up_v)
+    if nd < -0.7:
+        warnings.append("This dovetail slot opens downward: its wide floor bridges across the opening — print it facing up or vertically")
+    elif nd > 0.7 and overhang_from_v > max_oh + 1.0:
+        warnings.append(f"The {flank:g}° slot walls lean {overhang_from_v:.0f}° from vertical (above {max_oh:g}° for this material): raise the flank angle")
+    elif abs(nd) <= 0.7 and abs(float(u @ up_v)) < 0.5:
+        if flank > max_oh + 1.0:
+            warnings.append(f"A horizontal dovetail slot on a side wall has a {flank:g}° ceiling overhang: turn it 90° to slide vertically for zero overhang")
+
+    title = f"Dovetail slot ({W:g} × {L:g} mm, {clr:g} mm gap)"
+    desc = (f"Cuts a female {W:g} × {H:g} mm sliding dovetail groove ({slot_d:g} mm deep with {clr:g} mm per-face "
+            f"sliding clearance, {flank:g}° printable flanks, {relief:g} mm inner-corner relief pockets"
+            f"{', closed end stop' if end_stop else ''}).")
+    edit = _edit(
+        edit_id, "hand_dovetail", title, desc, pieces, op="cut", param=None,
+        intent=_intent("dovetail", {
+            "kind": "slot", "width_mm": round(W, 2), "neck_mm": round(w_neck, 2),
+            "length_mm": round(L, 2), "depth_mm": slot_d, "flank_deg": round(flank, 1),
+            "clearance_mm": clr, "end_stop": bool(end_stop), "angle_deg": round(float(angle), 1),
+        }, shapes),
+    )
+    edit.update(kind="slot", width_mm=round(W, 2), neck_mm=round(w_neck, 2), length_mm=round(L, 2),
+                depth_mm=slot_d, flank_deg=round(flank, 1), clearance_mm=clr, end_stop=bool(end_stop),
+                wall_left_mm=wall_behind, warnings=warnings)
+    return edit
+
+
+# ---------------------------------------------------------------- T-714 cable channel / snap-in wire groove
+
+CABLE_PROFILES = ("snap", "open")
+CABLE_DIAMETER_RANGE = (1.5, 15.0)
+CABLE_MAX_POINTS = 12
+CABLE_CLEARANCE_FACTOR = 1.12  # +12% clearance over cable OD (research/tools_round3.md §C.8, unverified)
+CABLE_SNAP_MOUTH_RATIO = 0.84  # mouth opening ~84% of cable OD for snap retention (research/tools_round3.md §C.8, unverified)
+
+
+def _cable_profile_2d(half_rz: list[tuple[float, float]]) -> np.ndarray:
+    """Mirror a half-profile ``[(0, z0), (r1, z1), ..., (0, z_end)]`` into a full CCW cross-section ``(v, z)``."""
+    right = [(r, z) for r, z in half_rz if r > 1e-9]
+    left = [(-r, z) for r, z in reversed(right)]
+    ring = np.array(right + left, float)
+    from .handedits import _signed_area
+    return ring if _signed_area(ring) > 0 else ring[::-1]
+
+
+def cable_channel_edit(
+    mesh: Mesh,
+    points,
+    up,
+    diameter: float = 4.0,
+    profile_kind: str = "snap",
+    depth: float | None = None,
+    profile=None,
+    edit_id: str = "hand-cable-channel",
+) -> dict:
+    """Cable routing channel or snap-in wire groove along a multi-point path on a flat face (T-714).
+    - ``profile_kind="snap"``: groove with 45° printable snap-in retention lips (narrowed mouth ~84% of cable OD,
+      45° lead-in chamfer and 45° internal flare so it prints without support when facing up).
+    - ``profile_kind="open"``: open chamfered U-trough (+12% cable clearance), automatically adding a 45° roof
+      slope on horizontal segments cut into vertical walls.
+    Interior path bends use revolved solid joints (``revol``) matching the straight ``prism`` segments for exact
+    STEP write-back."""
+    from .features import _edit, _intent, _prism_shape
+    from .handedits import _ear_clip, _ring_prism, _signed_area
+    from .profile import Profile
+
+    if profile_kind not in CABLE_PROFILES:
+        raise ValueError(f"profile_kind must be one of {CABLE_PROFILES}")
+    raw_pts = [np.asarray(pt, float) for pt in (points or [])][:CABLE_MAX_POINTS]
+    if len(raw_pts) < 2:
+        raise ValueError("Click at least two points on a flat face to trace the cable channel")
+
+    D = float(np.clip(diameter, *CABLE_DIAMETER_RANGE))
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+    p0, n = clicked_face(mesh, raw_pts[0], "cable channel")
+    axis = -n
+    up_v = np.asarray(up, float)
+    up_v = up_v / max(float(np.linalg.norm(up_v)), 1e-12)
+
+    # Project all clicks onto the first face plane and deduplicate closely spaced points.
+    path: list[np.ndarray] = [p0]
+    for pt in raw_pts[1:]:
+        off = float((pt - p0) @ n)
+        if abs(off) > 0.8:
+            raise ValueError("Click every point of the cable path on the same flat face")
+        proj = pt - off * n
+        if float(np.linalg.norm(proj - path[-1])) >= 0.5:
+            path.append(proj)
+    if len(path) < 2:
+        raise ValueError("Pick points at least 1 mm apart along the face for the cable channel")
+    total_len = sum(float(np.linalg.norm(b - a)) for a, b in zip(path[:-1], path[1:]))
+    if total_len < 1.5:
+        raise ValueError("Trace a cable path at least 1.5 mm long")
+
+    W = round(max(D * CABLE_CLEARANCE_FACTOR, D + 0.3), 2)
+    r_ch = W / 2.0
+    if profile_kind == "snap":
+        w_mouth = round(max(min(D * CABLE_SNAP_MOUTH_RATIO, W - 0.5), max(1.0, D - 1.2)), 2)
+        r_mouth = w_mouth / 2.0
+        lip_h = round(max(r_ch - r_mouth, 0.2), 2)
+        lead = round(min(0.4, lip_h * 0.8), 2)
+        throat = 0.4
+        min_dep = round(lead + throat + lip_h + 0.65 * W, 2)
+        dep = round(lead + throat + lip_h + 0.75 * W, 2) if depth in (None, "") else round(float(np.clip(depth, min_dep, 25.0)), 2)
+        half_rz = [
+            (0.0, -OUT_MM),
+            (r_mouth + lead + OUT_MM, -OUT_MM),
+            (r_mouth + lead, 0.0),
+            (r_mouth, lead),
+            (r_mouth, lead + throat),
+            (r_ch, lead + throat + lip_h),
+            (r_ch, dep),
+            (0.0, dep),
+        ]
+    else:
+        w_mouth = W
+        dep = round(W, 2) if depth in (None, "") else round(float(np.clip(depth, max(1.5, 0.75 * W), 25.0)), 2)
+        cham = round(min(0.25 * W, dep * 0.35), 2)
+        half_rz = [
+            (0.0, -OUT_MM),
+            (r_ch, -OUT_MM),
+            (r_ch, dep - cham),
+            (r_ch - cham, dep),
+            (0.0, dep),
+        ]
+
+    # Check wall thickness along every vertex and segment midpoint.
+    samples = list(path) + [0.5 * (a + b) for a, b in zip(path[:-1], path[1:])]
+    min_back = max(1.0, 2.0 * lw)
+    thicks = [thickness_at(mesh, q, axis) for q in samples]
+    min_t = min(thicks) if thicks else 0.0
+    if min_t < dep + min_back - 1e-6:
+        raise ValueError(
+            f"The wall is only {min_t:.1f} mm thick along this path: a {dep:.1f} mm deep channel needs at least "
+            f"{dep + min_back:.1f} mm of plastic — pick a thicker face or a smaller cable size"
+        )
+
+    sym_ring = _cable_profile_2d(half_rz)
+    pieces: list[np.ndarray] = []
+    shapes: list[dict] = []
+    nd = float(n @ up_v)
+    side_roof_added = False
+
+    for a, b in zip(path[:-1], path[1:]):
+        seg = b - a
+        seg_len = float(np.linalg.norm(seg))
+        if seg_len < 1e-3:
+            continue
+        t_dir = seg / seg_len
+        v_dir = np.cross(axis, t_dir)
+        v_len = float(np.linalg.norm(v_dir))
+        if v_len < 1e-9:
+            continue
+        v_dir /= v_len
+
+        ring2d = sym_ring
+        # On a vertical side wall with an open horizontal segment, add a 45° upper roof so the ceiling doesn't droop.
+        if profile_kind == "open" and abs(nd) < 0.3 and abs(float(t_dir @ up_v)) < 0.5:
+            up_sign = 1.0 if float(v_dir @ up_v) >= 0.0 else -1.0
+            cham = round(min(0.25 * W, dep * 0.35), 2)
+            # Upper roof slopes outward from (r_ch, dep) to (r_ch + dep, 0) at 45° so it prints support-free.
+            if up_sign > 0:
+                roof_pts = [
+                    (r_ch + dep + OUT_MM, -OUT_MM),
+                    (r_ch + dep, 0.0),
+                    (r_ch, dep),
+                    (-r_ch + cham, dep),
+                    (-r_ch, dep - cham),
+                    (-r_ch, -OUT_MM),
+                ]
+            else:
+                roof_pts = [
+                    (r_ch, -OUT_MM),
+                    (r_ch, dep - cham),
+                    (r_ch - cham, dep),
+                    (-r_ch, dep),
+                    (-(r_ch + dep), 0.0),
+                    (-(r_ch + dep + OUT_MM), -OUT_MM),
+                ]
+            cand = np.array(roof_pts, float)
+            ring2d = cand if _signed_area(cand) > 0 else cand[::-1]
+            side_roof_added = True
+
+        caps = _ear_clip(ring2d)
+        if caps is None:
+            raise ValueError("Could not build the cable channel cross-section")
+        to_part = lambda pts, a0=a, vd=v_dir, td=t_dir: a0 + pts[..., :1] * vd + pts[..., 1:2] * axis + pts[..., 2:3] * td
+        tri = to_part(_ring_prism(ring2d, caps, 0.0, seg_len))
+        pieces.append(tri if Mesh(tri).volume() > 0 else tri[:, ::-1])
+        bot_pts = [a + v_dir * q[0] + axis * q[1] for q in ring2d]
+        shapes.append(_prism_shape(bot_pts, t_dir * seg_len, add=False))
+
+    # Revolved smooth corner joint at every interior path vertex so turns join cleanly with no wedge gap.
+    for mid_pt in path[1:-1]:
+        f_bend = {"center": mid_pt, "axis": axis, "radius": r_ch}
+        pieces.append(_revol_mesh(f_bend, half_rz, sides=32))
+        shapes.append(_revol_shape(f_bend, half_rz, add=False))
+
+    warnings: list[str] = []
+    mat_id = prof.material_id
+    base_mat = prof.material.get("based_on") or mat_id
+    if profile_kind == "snap" and (mat_id in ("pla", "pla_plus", "pa_cf") or base_mat in ("pla", "pla_plus", "pa_cf")):
+        warnings.append("PLA is stiff and brittle, so tight snap-in lips can crack or wear fast: PETG or TPU flexes better, or switch to an open channel")
+    if nd < -0.7:
+        warnings.append("This channel opens downward toward the bed: its floor bridges across the opening — print it facing up if possible")
+    if profile_kind == "snap" and abs(nd) <= 0.7:
+        warnings.append("Snap-in lips on a side wall have overhangs inside the groove — place them on a top face or use an open channel on side walls")
+
+    segs = len(path) - 1
+    kind_word = "Snap-in cable groove" if profile_kind == "snap" else "Open cable channel"
+    title = f"{kind_word} (Ø{D:g} mm, {total_len:.0f} mm)"
+    desc = (f"Cuts a {W:.1f} × {dep:.1f} mm {'snap-in wire groove' if profile_kind == 'snap' else 'cable channel'} "
+            f"along {segs} segment{'s' if segs != 1 else ''} ({total_len:.1f} mm total) for a Ø{D:g} mm cable"
+            + (f", with {w_mouth:.1f} mm 45° support-free snap lips." if profile_kind == "snap"
+               else (", with a 45° printable roof on the vertical wall." if side_roof_added else ".")))
+    edit = _edit(
+        edit_id, "hand_cable_channel", title, desc, pieces, op="cut", param=None,
+        intent=_intent("cable_channel", {
+            "profile_kind": profile_kind, "cable_mm": round(D, 2), "width_mm": W,
+            "mouth_mm": w_mouth, "depth_mm": dep, "length_mm": round(total_len, 1),
+            "segments": segs,
+        }, shapes),
+    )
+    edit.update(
+        profile_kind=profile_kind, cable_mm=round(D, 2), width_mm=W, mouth_mm=w_mouth,
+        depth_mm=dep, length_mm=round(total_len, 1), segments=segs,
+        wall_left_mm=round(max(0.0, float(min_t - dep)), 2),
+        side_roof=side_roof_added, warnings=warnings,
+    )
+    return edit
+
+
+# ---------------------------------------------------------------- T-715 modelled coarse 45°-flank threads
+
+THREAD_KINDS = ("external", "internal")
+THREAD_MIN_DIAMETER_MM = 8.0  # below M8, heat-set inserts / captive nuts beat printed threads (TASKS.md T-715)
+THREAD_DIAMETER_RANGE = (8.0, 80.0)
+THREAD_PITCH_RANGE = (1.25, 5.0)
+THREAD_LENGTH_RANGE = (4.0, 60.0)
+THREAD_CLEARANCE_RANGE = (0.15, 0.6)
+THREAD_PRESETS = {
+    "M8": (8.0, 1.5),
+    "M10": (10.0, 2.0),
+    "M12": (12.0, 2.0),
+    "M16": (16.0, 2.5),
+    "Cap 24": (24.0, 3.0),
+}
+THREAD_SEGS_PER_TURN = 36
+
+
+def _helix_mesh(f: dict, r_in: float, r_crest: float, pitch: float, z_start: float, z_end: float,
+                crest_flat: float, base_half: float, segs_per_turn: int = THREAD_SEGS_PER_TURN) -> np.ndarray:
+    """Watertight, outward-wound helical 45°-flank trapezoidal thread coil mesh around ``f['axis']``."""
+    from .features import _frame
+
+    c, u, s_vec, axis = _frame(f)
+    turns = (z_end - z_start) / pitch
+    n_steps = max(12, int(np.ceil(turns * segs_per_turn)))
+    thetas = np.linspace(0.0, 2.0 * np.pi * turns, n_steps + 1)
+    zs = z_start + (z_end - z_start) * (np.arange(n_steps + 1) / n_steps)
+    rad = np.cos(thetas)[:, None] * u + np.sin(thetas)[:, None] * s_vec  # (N+1, 3)
+
+    # 4-vertex cross-section ring at each angular step: (r_in, z-bh), (r_crest, z-cf/2), (r_crest, z+cf/2), (r_in, z+bh)
+    cf2 = crest_flat / 2.0
+    v0 = c + rad * r_in + (zs - base_half)[:, None] * axis
+    v1 = c + rad * r_crest + (zs - cf2)[:, None] * axis
+    v2 = c + rad * r_crest + (zs + cf2)[:, None] * axis
+    v3 = c + rad * r_in + (zs + base_half)[:, None] * axis
+    rings = np.stack([v0, v1, v2, v3], axis=1)  # (N+1, 4, 3)
+
+    tris = []
+    for k in range(n_steps):
+        a, b = rings[k], rings[k + 1]
+        for j in range(4):
+            jn = (j + 1) % 4
+            tris.append([a[j], b[j], b[jn]])
+            tris.append([a[j], b[jn], a[jn]])
+    # End caps: match opposite edge orientation of tube sides (a0: j->jn, a1: jn->j) so mesh is strictly manifold.
+    a0, a1 = rings[0], rings[-1]
+    tris += [[a0[0], a0[1], a0[2]], [a0[0], a0[2], a0[3]]]
+    tris += [[a1[0], a1[2], a1[1]], [a1[0], a1[3], a1[2]]]
+    t = np.asarray(tris, float)
+    return t if Mesh(t).volume() > 0 else t[:, ::-1]
+
+
+def _helix_shape(f: dict, r_in: float, r_core: float, r_crest: float, pitch: float, z_start: float, z_end: float,
+                 crest_flat: float, base_half: float, add: bool) -> dict:
+    """Exact CAD helical thread coil (``BRepOffsetAPI_MakePipeShell`` in web/brep.js)."""
+    from .features import _r
+
+    return {
+        "kind": "helix",
+        "center": _r(f["center"]),
+        "axis": _r(f["axis"]),
+        "r_in": _r(r_in),
+        "r_core": _r(r_core),
+        "r_crest": _r(r_crest),
+        "pitch": _r(pitch),
+        "z_start": _r(z_start),
+        "z_end": _r(z_end),
+        "crest_flat": _r(crest_flat),
+        "base_half": _r(base_half),
+        "add": bool(add),
+    }
+
+
+def thread_edit(
+    mesh: Mesh,
+    point,
+    up,
+    kind: str = "external",
+    diameter: float = 10.0,
+    pitch: float | None = None,
+    length: float = 10.0,
+    clearance: float | None = None,
+    profile=None,
+    edit_id: str = "hand-thread",
+) -> dict:
+    """Modelled coarse 45°-flank FDM thread on a flat face (T-715): external threaded stud/neck (``kind="external"``)
+    or internal threaded hole (``kind="internal"``) from M8 (Ø8 mm) upwards for large fasteners, knobs and caps.
+    Refuses below 8 mm and recommends the Screw hole / heat-set insert tool instead. Uses 45° flanks (90° included)
+    with blunted crests so upright threads print without support, and sweeps an exact helical B-rep solid in STEP
+    (``kind: "helix"`` in web/brep.js)."""
+    from .features import _axis_prism, _edit, _intent, _ring_shape
+    from .profile import Profile, load_data
+
+    if kind not in THREAD_KINDS:
+        raise ValueError(f"kind must be one of {THREAD_KINDS}")
+    raw_d = float(diameter)
+    if raw_d < THREAD_MIN_DIAMETER_MM - 1e-6:
+        raise ValueError(
+            f"Modelled threads smaller than M8 (8 mm) print rough and bind on FDM printers: "
+            f"for Ø{raw_d:g} mm, use the Screw hole, insert or nut tool (heat-set inserts or captive nuts hold far better)"
+        )
+    D = round(float(np.clip(raw_d, *THREAD_DIAMETER_RANGE)), 2)
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+    lh = float(prof.layer_height)
+    T = load_data("thresholds")
+    th_cfg = T["threads"]
+
+    if pitch in (None, ""):
+        # Default coarse printable pitch (≥ 5 layers, matching standard coarse FDM cap/stud pitches).
+        auto_p = round(max(1.5, min(3.5, D * 0.16)), 2)
+        P = float(np.clip(max(auto_p, 5.0 * lh), *THREAD_PITCH_RANGE))
+    else:
+        P = float(np.clip(float(pitch), *THREAD_PITCH_RANGE))
+    P = round(P, 2)
+
+    if clearance in (None, ""):
+        # thresholds.yaml threads.clearance_mm (0.3 mm, Prusa KB), or user's calibrated sliding fit gap when set.
+        user_gaps = prof.material.get("fit_gap_mm") or {}
+        clr = float(user_gaps.get("sliding", th_cfg["clearance_mm"]))
+    else:
+        clr = float(clearance)
+    clr = round(float(np.clip(clr, *THREAD_CLEARANCE_RANGE)), 2)
+
+    L = round(float(np.clip(length, *THREAD_LENGTH_RANGE)), 2)
+    if L < 1.8 * P - 1e-6:
+        raise ValueError(f"Make the thread at least {1.8 * P:.1f} mm long so at least one full turn fits at {P:g} mm pitch")
+
+    # 45°-flank trapezoidal tooth profile with blunted crest and non-overlapping root gap so every coil is support-free.
+    crest_flat = round(max(0.25, 0.18 * P), 3)
+    root_gap = round(max(0.18, 0.14 * P), 3)
+    tooth_h = round(0.5 * (P - root_gap - crest_flat), 3)
+    base_half = round(crest_flat / 2.0 + tooth_h, 3)
+
+    p, n = clicked_face(mesh, point, "threaded stud" if kind == "external" else "threaded hole")
+    up_v = np.asarray(up, float)
+    up_v = up_v / max(float(np.linalg.norm(up_v)), 1e-12)
+    warnings: list[str] = []
+
+    if P / max(lh, 0.05) < float(th_cfg["min_layers_per_pitch"]) + 1.0 - 1e-6:
+        warnings.append(f"At {lh:g} mm layers, a {P:g} mm pitch has only {P / lh:.1f} layers per turn: use thinner layers or a coarser pitch for crisp threads")
+
+    if kind == "external":
+        t_back = thickness_at(mesh, p, -n)
+        if t_back < 0.6:
+            raise ValueError("The face is too thin here to anchor a threaded stud")
+        axis = n
+        r_crest = round(D / 2.0 - clr / 4.0, 3)  # half diametral clearance on stud -> mating pair gets full clr
+        r_core = round(r_crest - tooth_h, 3)
+        if r_core < 2.0:
+            raise ValueError("Pitch is too coarse for this diameter — choose a larger diameter or finer pitch")
+        f = {"center": p, "axis": axis, "radius": r_crest}
+        z_start = round(P * 0.5, 3)
+        z_end = round(L - P * 0.5, 3)
+        tip_c = round(min(tooth_h, 0.6, L * 0.15), 3)
+        cyl_top = round(L - tip_c, 3) if tip_c >= 0.2 else L
+
+        pieces: list[np.ndarray] = [_axis_prism(f, Point(0, 0).buffer(r_core, HOLE_SIDES // 4), -OUT_MM, cyl_top)]
+        shapes: list[dict] = [_ring_shape(f, 0.0, r_core, -OUT_MM, cyl_top, True)]
+        if tip_c >= 0.2:
+            pieces.append(_cone_mesh(f, r_core, max(r_core - tip_c, 0.5), cyl_top - 0.02, L))
+            shapes.append(_cone_shape(f, r_core, max(r_core - tip_c, 0.5), cyl_top - 0.02, L, True))
+
+        r_in = round(max(0.5, r_core - 0.15), 3)
+        pieces.append(_helix_mesh(f, r_in, r_crest, P, z_start, z_end, crest_flat, base_half))
+        shapes.append(_helix_shape(f, r_in, r_core, r_crest, P, z_start, z_end, crest_flat, base_half, True))
+
+        if abs(float(axis @ up_v)) < 0.94:  # tilted > ~20° from upright
+            warnings.append("This threaded stud is not upright: sideways or tilted threads print with stair-stepped flanks and bind — print the thread axis vertical")
+        if float(axis @ up_v) < -0.7:
+            warnings.append("This stud points downward into mid-air and needs support — put it on an upward face")
+
+        turns = round((z_end - z_start) / P, 1)
+        title = f"External thread (Ø{D:g} × {P:g} mm, {L:g} mm)"
+        desc = (f"Adds a Ø{D:g} mm coarse 45°-flank threaded stud ({P:g} mm pitch, ~{turns:g} turns, {L:g} mm long, "
+                f"major Ø{2 * r_crest:.2f} mm, {clr:g} mm mating clearance) that prints upright without support.")
+        edit = _edit(
+            edit_id, "hand_thread", title, desc, pieces, op="add", param=None,
+            intent=_intent("thread", {
+                "kind": "external", "diameter_mm": D, "pitch_mm": P, "length_mm": L,
+                "clearance_mm": clr, "major_mm": round(2 * r_crest, 2), "minor_mm": round(2 * r_core, 2),
+                "turns": turns,
+            }, shapes),
+        )
+        edit.update(kind="external", diameter_mm=D, pitch_mm=P, length_mm=L, clearance_mm=clr,
+                    major_mm=round(2 * r_crest, 2), minor_mm=round(2 * r_core, 2), turns=turns, warnings=warnings)
+        return edit
+
+    # Internal threaded hole (op="cut")
+    axis = -n
+    t_back = thickness_at(mesh, p, axis)
+    if t_back < 1.8 * P + 0.4:
+        raise ValueError(f"The wall is only {t_back:.1f} mm thick here: a {P:g} mm pitch internal thread needs at least {1.8 * P + 0.4:.1f} mm")
+    through = t_back <= L + HOLE_FLOOR_MM + 1e-6
+    cut_d = t_back + OUT_MM if through else L
+    actual_d = round(t_back if through else L, 2)
+    if actual_d < 1.8 * P - 1e-6:
+        raise ValueError(f"Only {actual_d:.1f} mm of thread depth fits here: need at least {1.8 * P:.1f} mm for a {P:g} mm pitch")
+
+    r_crest = round(D / 2.0 + clr / 4.0, 3)  # half diametral clearance on hole -> total mating clearance = clr
+    r_core = round(r_crest - tooth_h, 3)
+    if r_core < 2.0:
+        raise ValueError("Pitch is too coarse for this diameter — choose a larger diameter or finer pitch")
+    f = {"center": p, "axis": axis, "radius": r_crest}
+    z_start = round(P * 0.5, 3)
+    z_end = round(actual_d - P * 0.5, 3)
+    cham = round(min(tooth_h + 0.2, actual_d * 0.2), 3)
+
+    pieces = [_axis_prism(f, Point(0, 0).buffer(r_core, HOLE_SIDES // 4), -OUT_MM, cut_d)]
+    shapes = [_ring_shape(f, 0.0, r_core, -OUT_MM, cut_d, False)]
+    if cham >= 0.2:
+        pieces.append(_cone_mesh(f, r_core + cham + OUT_MM, r_core, -OUT_MM, cham))
+        shapes.append(_cone_shape(f, r_core + cham + OUT_MM, r_core, -OUT_MM, cham, False))
+
+    r_in = round(max(0.5, r_core - 0.15), 3)
+    pieces.append(_helix_mesh(f, r_in, r_crest, P, z_start, z_end, crest_flat, base_half))
+    shapes.append(_helix_shape(f, r_in, r_core, r_crest, P, z_start, z_end, crest_flat, base_half, False))
+
+    wall = _wall_round(mesh, f, actual_d / 2.0, r_crest)
+    if wall is not None and wall <= 0.05:
+        warnings.append("The threaded hole breaks out of the side here: move it further inward")
+    elif wall is not None and wall < max(2.0, 4.0 * lw) - 1e-6:
+        warnings.append(f"Only {max(wall, 0.0):.1f} mm of wall left outside the thread root: at least {max(2.0, 4.0 * lw):.1f} mm keeps it from splitting")
+    if abs(float(axis @ up_v)) < 0.94:
+        warnings.append("This threaded hole is not upright: sideways or tilted threads print with stair-stepped flanks and bind — print the thread axis vertical")
+
+    turns = round((z_end - z_start) / P, 1)
+    depth_word = "through" if through else f"{actual_d:g} mm deep"
+    title = f"Internal thread (Ø{D:g} × {P:g} mm, {depth_word})"
+    desc = (f"Cuts a Ø{D:g} mm coarse 45°-flank internal thread ({P:g} mm pitch, ~{turns:g} turns, {depth_word}, "
+            f"root Ø{2 * r_crest:.2f} mm, {clr:g} mm mating clearance) with a mouth lead-in chamfer.")
+    edit = _edit(
+        edit_id, "hand_thread", title, desc, pieces, op="cut", param=None,
+        intent=_intent("thread", {
+            "kind": "internal", "diameter_mm": D, "pitch_mm": P, "length_mm": actual_d,
+            "clearance_mm": clr, "major_mm": round(2 * r_crest, 2), "minor_mm": round(2 * r_core, 2),
+            "turns": turns,
+        }, shapes),
+    )
+    edit.update(kind="internal", diameter_mm=D, pitch_mm=P, length_mm=actual_d, depth_mm=actual_d,
+                clearance_mm=clr, major_mm=round(2 * r_crest, 2), minor_mm=round(2 * r_core, 2),
+                turns=turns, through=through, warnings=warnings)
+    if wall is not None:
+        edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
+    return edit
+
+
+# ---------------------------------------------------------------- T-716 diamond knurling & vertical grip flutes
+
+KNURL_PATTERNS = ("diamond", "flutes")
+KNURL_PITCH_RANGE = (1.5, 8.0)  # circumferential tooth pitch (mm; research/tools_round3.md §C.18, unverified)
+KNURL_DEPTH_RANGE = (0.3, 1.8)  # groove depth (mm; ≥ 0.6 mm recommended for crisp FDM grip, research/tools_round3.md §C.18)
+KNURL_MARGIN_RANGE = (0.0, 5.0)
+KNURL_MIN_DIAMETER_MM = 6.0
+
+
+def _pick_outer_cylinder(mesh: Mesh, features: list[dict], point, up_v: np.ndarray) -> dict | None:
+    """Find the outer cylindrical face clicked at ``point``: first from detected ``boss`` features, then via
+    horizontal cross-section circle fitting (so coarse faceted STLs whose strips split across regions still work)."""
+    from .slicer import section
+
+    p = np.asarray(point, float)
+    best = None
+    best_dist = 1.5
+    for f in features or ():
+        if f.get("type") != "boss" or float(f.get("coverage", 1.0)) < 0.6:
+            continue
+        c = np.asarray(f["center"], float)
+        ax = np.asarray(f["axis"], float)
+        ax /= max(float(np.linalg.norm(ax)), 1e-12)
+        rel = p - c
+        s = float(rel @ ax)
+        half_l = float(f["length"]) / 2.0
+        if abs(s) > half_l + 1.5:
+            continue
+        r_perp = float(np.linalg.norm(rel - s * ax))
+        d_rad = abs(r_perp - float(f["radius"]))
+        if d_rad < best_dist:
+            best_dist = d_rad
+            best = {
+                "center": c, "axis": ax, "radius": float(f["radius"]),
+                "diameter": float(f["diameter"]), "length": float(f["length"]),
+                "region": f.get("region"),
+            }
+    if best is not None:
+        return best
+
+    # Fallback: slice in print frame around the click and test whether the clicked outer loop is circular.
+    fr = PrintFrame(mesh, up_v)
+    pp = fr.to_print(p)
+    geom = section(fr.mesh.triangles, float(pp[2]))
+    pt2 = Point(float(pp[0]), float(pp[1]))
+    poly = None
+    for g in getattr(geom, "geoms", [geom]):
+        if isinstance(g, Polygon) and not g.is_empty and g.exterior.distance(pt2) <= 1.2:
+            poly = g
+            break
+    if poly is None or poly.length <= 1e-6:
+        return None
+    circ = float(4.0 * np.pi * poly.area / (poly.length ** 2))
+    if circ < 0.85:
+        return None
+    coords = np.asarray(poly.exterior.coords)[:-1, :2]
+    A = np.column_stack([coords, np.ones(len(coords))])
+    sol, *_ = np.linalg.lstsq(A, -(coords ** 2).sum(axis=1), rcond=None)
+    cx, cy = float(-sol[0] / 2.0), float(-sol[1] / 2.0)
+    R = float(np.sqrt(max(cx * cx + cy * cy - float(sol[2]), 0.0)))
+    if R < 2.0:
+        return None
+    resid = np.abs(np.linalg.norm(coords - [cx, cy], axis=1) - R)
+    if float(resid.max()) > 0.08 * R + 0.15:
+        return None
+
+    # Scan up & down in print-Z to find the full constant-radius cylindrical band.
+    zs = fr.mesh.triangles[:, :, 2]
+    z_min, z_max = float(zs.min()), float(zs.max())
+    z0 = float(pp[2])
+
+    def _matches(z_q: float) -> bool:
+        if z_q <= z_min + 0.05 or z_q >= z_max - 0.05:
+            return False
+        gq = section(fr.mesh.triangles, z_q)
+        c_pt = Point(cx, cy)
+        for gp in getattr(gq, "geoms", [gq]):
+            if isinstance(gp, Polygon) and not gp.is_empty and gp.contains(c_pt):
+                pts_q = np.asarray(gp.exterior.coords)[:-1, :2]
+                rs = np.linalg.norm(pts_q - [cx, cy], axis=1)
+                return abs(float(rs.mean()) - R) < 0.25 and float(np.abs(rs - R).max()) < 0.1 * R + 0.2
+        return False
+
+    step = 0.5
+    z_lo = z0
+    while z_lo - step > z_min and _matches(z_lo - step):
+        z_lo -= step
+    if z_lo - z_min <= step + 0.15 and _matches(z_min + 0.1):
+        z_lo = z_min
+    z_hi = z0
+    while z_hi + step < z_max and _matches(z_hi + step):
+        z_hi += step
+    if z_max - z_hi <= step + 0.15 and _matches(z_max - 0.1):
+        z_hi = z_max
+
+    length = z_hi - z_lo
+    if length < 2.0:
+        return None
+    center_part = fr.to_part(np.array([cx, cy, 0.5 * (z_lo + z_hi)]))
+    axis_part = fr.dir_to_part(np.array([0.0, 0.0, 1.0]))
+    axis_part /= max(float(np.linalg.norm(axis_part)), 1e-12)
+    return {
+        "center": center_part, "axis": axis_part, "radius": R,
+        "diameter": 2.0 * R, "length": float(length), "region": None,
+    }
+
+
+def _diamond_knurl_collar_mesh(f: dict, R: float, depth: float, n_teeth: int, s_lo: float, s_hi: float) -> np.ndarray:
+    """Strictly watertight hollow cutting collar whose inner wall carries a 45° crossed diamond-knurl lattice
+    fading smoothly into ``R + 0.02`` at ``s_lo`` and ``s_hi`` (so every diamond pyramid and lead-in/lead-out slope
+    stays ≤ 45° and prints without support)."""
+    from .features import _frame
+
+    c, u, s_vec, axis = _frame(f)
+    n_t = 2 * n_teeth
+    pitch_eff = 2.0 * np.pi * R / n_teeth
+    band_h = s_hi - s_lo
+    n_z = max(2, int(round(band_h / (pitch_eff / 2.0))))
+    zs = np.linspace(s_lo, s_hi, n_z + 1)
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_t, endpoint=False)
+    rad = np.cos(thetas)[:, None] * u + np.sin(thetas)[:, None] * s_vec  # (n_t, 3)
+
+    r_peak = R + 0.02
+    r_valley = R - depth
+    r_out = R + OUT_MM
+
+    # Inner modulated rings: (n_z + 1, n_t, 3)
+    in_rings = np.empty((n_z + 1, n_t, 3), float)
+    for j in range(n_z + 1):
+        if j == 0 or j == n_z:
+            radii = np.full(n_t, r_peak)
+        else:
+            idx = np.arange(n_t)
+            radii = np.where((idx + j) % 2 == 0, r_valley, r_peak)
+        in_rings[j] = c + axis * zs[j] + rad * radii[:, None]
+
+    out_bot = c + axis * s_lo + rad * r_out
+    out_top = c + axis * s_hi + rad * r_out
+
+    tris = []
+    # 1. Inner modulated wall (normal pointing inward toward axis = outward from cutting collar)
+    for j in range(n_z):
+        row0, row1 = in_rings[j], in_rings[j + 1]
+        for i in range(n_t):
+            inext = (i + 1) % n_t
+            p00, p10 = row0[i], row0[inext]
+            p01, p11 = row1[i], row1[inext]
+            # Split along the valley-to-valley diagonal so +45°/-45° grooves stay sharp continuous V-trenches.
+            if (i + j) % 2 == 0:
+                tris.append([p00, p01, p11])
+                tris.append([p00, p11, p10])
+            else:
+                tris.append([p00, p01, p10])
+                tris.append([p10, p01, p11])
+
+    # 2. Outer smooth cylinder wall + bottom & top annular caps
+    for i in range(n_t):
+        inext = (i + 1) % n_t
+        ob0, ob1 = out_bot[i], out_bot[inext]
+        ot0, ot1 = out_top[i], out_top[inext]
+        ib0, ib1 = in_rings[0, i], in_rings[0, inext]
+        it0, it1 = in_rings[n_z, i], in_rings[n_z, inext]
+        # Outer wall (+r)
+        tris.append([ob0, ob1, ot1])
+        tris.append([ob0, ot1, ot0])
+        # Bottom cap (-axis)
+        tris.append([ib0, ib1, ob1])
+        tris.append([ib0, ob1, ob0])
+        # Top cap (+axis)
+        tris.append([ot0, ot1, it1])
+        tris.append([ot0, it1, it0])
+
+    t = np.asarray(tris, float)
+    return t if Mesh(t).volume() > 0 else t[:, ::-1]
+
+
+def knurl_edit(
+    mesh: Mesh,
+    features: list[dict],
+    point,
+    up,
+    pattern: str = "diamond",
+    pitch: float = 2.5,
+    depth: float = 0.7,
+    margin: float | None = None,
+    profile=None,
+    edit_id: str = "hand-knurl",
+) -> dict:
+    """Grip texture around a clicked upright cylindrical face (T-716: knobs, caps, handles):
+    - ``pattern="diamond"``: 45° crossed V-groove diamond knurling that prints completely without support on upright
+      cylinders (caps depth at ≤ 45° overhang automatically). Mesh-only (exports cleanly as STL/3MF; too many small
+      diamond facets for exact STEP — clearly stated to the user).
+    - ``pattern="flutes"``: vertical V-groove grip flutes along the cylinder axis, printable without support AND
+      exact in STEP (single hollow star-polygon prism)."""
+    from shapely.geometry.polygon import orient as poly_orient
+
+    from .features import _edit, _frame, _intent, _polygon_prism
+    from .handedits import letter_pieces
+    from .profile import Profile
+
+    if pattern not in KNURL_PATTERNS:
+        raise ValueError(f"pattern must be one of {KNURL_PATTERNS}")
+    pitch = round(float(np.clip(pitch, *KNURL_PITCH_RANGE)), 2)
+    req_depth = round(float(np.clip(depth, *KNURL_DEPTH_RANGE)), 2)
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+    up_v = np.asarray(up, float)
+    up_v = up_v / max(float(np.linalg.norm(up_v)), 1e-12)
+
+    cyl = _pick_outer_cylinder(mesh, features, point, up_v)
+    if cyl is None:
+        raise ValueError("Click on the curved outer side of an upright round knob or cylinder")
+
+    ax = np.asarray(cyl["axis"], float)
+    ax /= max(float(np.linalg.norm(ax)), 1e-12)
+    if float(ax @ up_v) < 0.0:
+        ax = -ax
+    if abs(float(ax @ up_v)) < 0.94:
+        raise ValueError(
+            "Knurling only prints cleanly on an upright cylinder: on a sideways cylinder the grooves overhang and smear "
+            "together. Turn the knob upright first."
+        )
+    D = round(float(cyl["diameter"]), 2)
+    R = float(cyl["radius"])
+    L = float(cyl["length"])
+    if D < KNURL_MIN_DIAMETER_MM - 1e-6:
+        raise ValueError(f"This cylinder is only Ø{D:g} mm: knurling needs at least Ø{KNURL_MIN_DIAMETER_MM:g} mm to stay crisp")
+    if L < 3.0 - 1e-6:
+        raise ValueError(f"This cylindrical face is only {L:.1f} mm tall: need at least 3 mm height for a grip band")
+
+    n_teeth = max(8, min(64, int(round(2.0 * np.pi * R / pitch))))
+    pitch_eff = round(2.0 * np.pi * R / n_teeth, 2)
+
+    warnings: list[str] = []
+    eff_depth = req_depth
+    if pattern == "diamond":
+        max_45_depth = round(0.48 * pitch_eff, 2)
+        if eff_depth > max_45_depth:
+            eff_depth = max(0.3, max_45_depth)
+            warnings.append(f"Capped diamond depth to {eff_depth:g} mm so every diamond face stays within 45° and prints without support")
+    if eff_depth < 1.5 * lw - 1e-6:
+        warnings.append(f"Groove depth {eff_depth:.2f} mm is shallower than 1.5 nozzle lines ({1.5 * lw:.2f} mm): it may feel faint")
+    if eff_depth > R * 0.25:
+        eff_depth = round(R * 0.25, 2)
+
+    default_margin = 0.8 if pattern == "diamond" else 0.0
+    m_val = default_margin if margin in (None, "") else float(np.clip(margin, *KNURL_MARGIN_RANGE))
+    m_eff = min(m_val, max(0.0, (L - 2.0) / 2.0))
+    s_lo = -L / 2.0 + m_eff
+    s_hi = L / 2.0 - m_eff
+    if pattern == "flutes" and m_eff <= 0.05:
+        s_lo -= OUT_MM
+        s_hi += OUT_MM
+    band_h = round(min(L, s_hi - s_lo), 2)
+    f = {"center": np.asarray(cyl["center"], float), "axis": ax, "radius": R}
+
+    if pattern == "diamond":
+        collar = _diamond_knurl_collar_mesh(f, R, eff_depth, n_teeth, s_lo, s_hi)
+        pieces = [collar]
+        warnings.append("Diamond knurling is mesh-only (exports cleanly as STL/3MF, skipped in exact STEP because of the many small facets — pick Vertical flutes for exact STEP)")
+        title = f"Diamond knurling (Ø{D:g} mm, {n_teeth} teeth)"
+        desc = (f"Cuts a support-free 45° diamond knurl around the Ø{D:g} mm cylinder ({n_teeth} teeth, "
+                f"{pitch_eff:g} mm pitch, {eff_depth:g} mm deep over {band_h:g} mm height). Exports cleanly as STL/3MF (mesh-only).")
+        edit = _edit(edit_id, "hand_knurl", title, desc, pieces, op="cut", param=None, intent=None)
+        edit.update(
+            pattern="diamond", diameter_mm=D, teeth=n_teeth, pitch_mm=pitch_eff, depth_mm=eff_depth,
+            band_mm=band_h, mesh_only=True, warnings=warnings,
+        )
+        return edit
+
+    # Vertical flutes (op="cut", single hollow star-polygon prism -> 100% exact in STEP!)
+    c, u, s_vec, axis = _frame(f)
+    to_part = lambda pts: c + pts[..., :1] * u + pts[..., 1:2] * s_vec + pts[..., 2:3] * axis
+    n_t = 2 * n_teeth
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_t, endpoint=False)
+    r_out = R + OUT_MM
+    r_inner = np.where(np.arange(n_t) % 2 == 0, R - eff_depth, R + 0.02)
+    outer_ring = np.column_stack([r_out * np.cos(thetas), r_out * np.sin(thetas)])
+    inner_ring = np.column_stack([r_inner * np.cos(thetas), r_inner * np.sin(thetas)])
+    collar_poly = poly_orient(Polygon(outer_ring, [inner_ring]), 1.0)
+    pieces = [to_part(q.reshape(-1, 3)).reshape(-1, 3, 3) for q in letter_pieces(collar_poly, s_lo, s_hi)]
+    shapes = [_polygon_prism(collar_poly, to_part, s_lo, s_hi, add=False)]
+
+    title = f"Vertical grip flutes (Ø{D:g} mm, {n_teeth} ribs)"
+    desc = (f"Cuts {n_teeth} vertical V-flutes around the Ø{D:g} mm cylinder ({pitch_eff:g} mm pitch, "
+            f"{eff_depth:g} mm deep over {band_h:g} mm height), support-free and exact in STEP.")
+    edit = _edit(
+        edit_id, "hand_knurl", title, desc, pieces, op="cut", param=None,
+        intent=_intent("knurl", {
+            "pattern": "flutes", "diameter_mm": D, "teeth": n_teeth,
+            "pitch_mm": pitch_eff, "depth_mm": eff_depth, "band_mm": band_h,
+        }, shapes, regions=[cyl["region"]] if cyl.get("region") is not None else None),
+    )
+    edit.update(
+        pattern="flutes", diameter_mm=D, teeth=n_teeth, pitch_mm=pitch_eff, depth_mm=eff_depth,
+        band_mm=band_h, mesh_only=False, warnings=warnings,
+    )
     return edit

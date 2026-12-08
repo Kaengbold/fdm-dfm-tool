@@ -301,3 +301,27 @@ def test_detailed_cubes_are_about_a_line_width():
     assert _grid_voxels(p, False, True) == int(5760 / p.line_width**3)
     assert _grid_voxels(p, True, True) == max(2 * int(5760 / p.line_width**3), session._grid("fine_voxels"))
     assert _grid_voxels(p, False, False) is None
+
+
+def test_a_line_across_a_cube_edge_splits_its_plastic_by_overlap():
+    """A bead lying across the boundary between two cubes puts plastic in both, in proportion to how much
+    of it lies in each (T-720), not all in the cube its centre falls in."""
+    from fdmcore.voxel import VoxelGrid
+
+    def line(ax, ay, bx, by, z):
+        e = np.hypot(bx - ax, by - ay) * W * LH / FIL_AREA
+        return [f"G0 X{ax} Y{ay} Z{z}", f"G1 X{bx} Y{by} E{e:.5f} F3000"]
+
+    text = "\n".join(["; generated for tests", "M83", "G90", ";LAYER_CHANGE", ";Z:0.2", "; FEATURE: Outer wall",
+                      *line(9.1, 2.5, 9.9, 2.5, 0.2),  # a first layer, so the test line's layer is 0.2 high
+                      ";LAYER_CHANGE", ";Z:0.4", "; FEATURE: Outer wall", *line(0.5, 1.1, 8.5, 1.1, 0.4)])
+    tp = gcode.parse(text)
+    grid = VoxelGrid(np.ones((10, 3, 3), bool), np.zeros(3), 1.0)
+    elems = np.argwhere(grid.solid)
+    dep = gcode.deposit(tp, grid, elems, lambda x, is_dir: x)
+    plastic = dep["volume"].sum(axis=1)
+    test = elems[:, 0] < 9
+    per_y = np.array([plastic[test & (elems[:, 1] == j)].sum() for j in range(3)])
+    # The bead (0.45 wide, centre y = 1.1) spans y 0.875 … 1.325: 0.125 / 0.45 of it below y = 1.
+    assert per_y / per_y.sum() == pytest.approx([0.125 / W, 1 - 0.125 / W, 0], abs=0.02)
+    assert dep["missed"] == pytest.approx(0, abs=1e-9) and plastic.sum() == pytest.approx(tp.volume.sum())

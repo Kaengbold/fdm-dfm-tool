@@ -228,11 +228,14 @@ def edit_params(params: dict | None) -> dict:
 
 
 def _edit(id_, rule, title, description, pieces: list[np.ndarray], op="cut", param=None,
-          advice: dict | None = None, intent: dict | None = None) -> dict:
+          advice: dict | None = None, intent: dict | None = None, role: str | None = None,
+          support_meta: dict | None = None) -> dict:
     """A design edit. An edit that both adds and cuts (grip fins) also gets ``piece_ops``, "add" or "cut" per
     piece; then, as for whole edits, every addition is made before any cut. ``advice`` holds exact CAD advice
     numbers built alongside the edit and popped by ``design_advice`` so edit and advice never disagree.
-    ``intent`` (see ``_intent``): the same edit as exact shapes, for a CAD engine working on the STEP part."""
+    ``intent`` (see ``_intent``): the same edit as exact shapes, for a CAD engine working on the STEP part.
+    ``role`` (e.g. ``"designed_support"``, T-687): tags edits whose deliberate gaps and thin strips should not be
+    flagged by checks, and whose volume counts as built-in support."""
     # A piece with a non-finite corner can't be built (the browser's manifold refuses it with an error, T-367):
     # leave it out rather than fail the whole change.
     pieces = [q for q in pieces if np.isfinite(q).all()]
@@ -245,6 +248,27 @@ def _edit(id_, rule, title, description, pieces: list[np.ndarray], op="cut", par
         out["_advice"] = advice
     if intent is not None:
         out["intent"] = intent
+    if role is not None:
+        out["role"] = role
+        if role == "designed_support":
+            boxes = []
+            for q in pieces:
+                if len(q):
+                    pts = q.reshape(-1, 3)
+                    boxes.append([_r(pts.min(axis=0).tolist()), _r(pts.max(axis=0).tolist())])
+            bbox = None
+            if boxes:
+                lo = np.min([b[0] for b in boxes], axis=0).tolist()
+                hi = np.max([b[1] for b in boxes], axis=0).tolist()
+                bbox = [_r(lo), _r(hi)]
+            out["support"] = {
+                "id": id_,
+                "title": title,
+                "role": role,
+                "bbox": bbox,
+                "boxes": boxes,
+                **(support_meta or {}),
+            }
     return out
 
 

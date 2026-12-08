@@ -258,6 +258,46 @@ export function shapeSolid(oc, s) {
     if (!b.IsDone()) throw new Error("could not build the cut shape");
     return b.Shape();
   }
+  if (s.kind === "helix") {
+    // Exact 45°-flank helical thread coil (T-715) swept radially via BRepOffsetAPI_MakePipeShell with axial guide.
+    const n = Math.hypot(...s.axis), axis = s.axis.map((v) => v / n);
+    const ref = Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const ux = axis[1] * ref[2] - axis[2] * ref[1];
+    const uy = axis[2] * ref[0] - axis[0] * ref[2];
+    const uz = axis[0] * ref[1] - axis[1] * ref[0];
+    const un = Math.hypot(ux, uy, uz);
+    const u = [ux / un, uy / un, uz / un];
+    const at = (r, z) => [0, 1, 2].map((i) => s.center[i] + axis[i] * z + u[i] * r);
+    const turns = (s.z_end - s.z_start) / s.pitch;
+    if (!(turns > 0.1)) throw new Error("helix too short");
+    const ax3 = new oc.gp_Ax3(pnt(oc, at(0, s.z_start)), new oc.gp_Dir(...axis), new oc.gp_Dir(...u));
+    const cylSurf = new oc.Geom_CylindricalSurface(ax3, s.r_core);
+    const line2d = new oc.Geom2d_Line(new oc.gp_Pnt2d(0, 0), new oc.gp_Dir2d(2 * Math.PI, s.pitch));
+    const uEnd = turns * Math.hypot(2 * Math.PI, s.pitch);
+    const helixEdge = new oc.BRepBuilderAPI_MakeEdge(line2d, cylSurf, 0, uEnd).Edge();
+    oc.BRepLib.BuildCurves3d(helixEdge);
+    const spine = new oc.BRepBuilderAPI_MakeWire(helixEdge).Wire();
+    const profPts = [
+      at(s.r_in, s.z_start - s.base_half),
+      at(s.r_crest, s.z_start - s.crest_flat / 2),
+      at(s.r_crest, s.z_start + s.crest_flat / 2),
+      at(s.r_in, s.z_start + s.base_half),
+    ];
+    const profWire = polygonWire(oc, profPts);
+    const auxEdge = new oc.BRepBuilderAPI_MakeEdge(
+      pnt(oc, at(0, s.z_start - s.pitch)),
+      pnt(oc, at(0, s.z_end + s.pitch)),
+    ).Edge();
+    const auxWire = new oc.BRepBuilderAPI_MakeWire(auxEdge).Wire();
+    const pipe = new oc.BRepOffsetAPI_MakePipeShell(spine);
+    pipe.SetMode(auxWire, false, oc.BRepFill_TypeOfContact.BRepFill_NoContact);
+    pipe.Add(profWire, false, false);
+    pipe.Build(progress(oc));
+    if (!pipe.IsDone() || !pipe.MakeSolid()) throw new Error("could not sweep the helical thread");
+    let sh = pipe.Shape();
+    if (volume(oc, sh) < 0) sh = sh.Reversed();
+    return sh;
+  }
   throw new Error(`unknown shape ${s.kind}`);
 }
 
@@ -409,7 +449,13 @@ const MAX_FACET_PIECES = 8;
  */
 export function applyEdits(oc, solid, edits, { exact = true } = {}) {
   const notes = new Map(edits.map((e) => [e, { id: e.id, title: e.title, how: exact && e.intent ? "exact" : "mesh" }]));
-  for (const e of edits) if (!e.intent) notes.get(e).why = "no exact description of this change";
+  for (const e of edits) {
+    if (e.mesh_only) {
+      Object.assign(notes.get(e), { how: "skipped", why: e.mesh_only_reason ?? "mesh-only texture (exports cleanly as STL/3MF; too many small faces for STEP)" });
+    } else if (!e.intent) {
+      notes.get(e).why = "no exact description of this change";
+    }
+  }
   const toMesh = (e, err) => Object.assign(notes.get(e), { how: "mesh", why: err?.message ?? String(err) });
   const isFaceCorner = (e) => CORNER_OPS.includes(e.intent?.op) && Boolean(e.intent.refs?.edges?.some((x) => x.faces));
   let shape = solid;

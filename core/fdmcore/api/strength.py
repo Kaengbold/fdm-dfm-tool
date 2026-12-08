@@ -661,8 +661,9 @@ def _printed(model, *, cache: bool = True):
     return g["printed"][id(model)]
 
 
-def _strength_on_grid(cases, up, p, sh, detailed, h, *, trial: bool = False) -> dict:
-    """Recompute print deposition and bonding for the grid used in this solve."""
+def _strength_on_grid(cases, up, p, sh, detailed, h, *, apply_heat: bool = True, trial: bool = False) -> dict:
+    """Recompute print deposition and bonding for the grid used in this solve. With a heat result ``h``
+    the layers' strength follows it only when ``apply_heat``; otherwise its cold joints are advice."""
     from dataclasses import replace
 
     from ..strength import evaluate_cases, material_for
@@ -674,13 +675,14 @@ def _strength_on_grid(cases, up, p, sh, detailed, h, *, trial: bool = False) -> 
     model = cases[0].model
     printed, missed = _printed(model, cache=not trial)
     if h is not None:
-        usual = evaluate_cases(cases, up, p, sh, printed, released=released)["safety_factor"]
         bond, source = _heat_mod._bond_per_cube(model, _S._require().gcode, h, material_for(p))
-        printed = replace(printed, bond=bond)
+        if apply_heat:
+            usual = evaluate_cases(cases, up, p, sh, printed, released=released)["safety_factor"]
+            printed = replace(printed, bond=bond)
     r = evaluate_cases(cases, up, p, sh, printed, released=released)
     r["detailed"] = {"missed_pct": round(missed * 100, 1), "fill_pct": round(float(printed.fill.mean()) * 100, 1)}
     if h is not None:
-        r["heat"] = _heat_strength(model, h, bond, source, r, usual)
+        r["heat"] = _heat_strength(model, h, bond, source, r, usual) if apply_heat else _heat_advice(model, h, bond, source, r)
     return r
 
 
@@ -697,7 +699,7 @@ def _thin_feature(model, critical_point) -> str | None:
     return "wall" if thin.any() else None
 
 
-def _strength_grid_check(cases, r, loads, up, p, sh, detailed, h):
+def _strength_grid_check(cases, r, loads, up, p, sh, detailed, h, apply_heat: bool = True):
     """Try one bounded refinement. The original result and cache survive a failed trial."""
     from ..strength import finer_grid, prepare_cases
 
@@ -714,7 +716,7 @@ def _strength_grid_check(cases, r, loads, up, p, sh, detailed, h):
         if grid is not None:
             check["status"] = "failed"
             refined = prepare_cases(s.mesh, s.regions, _resolve_loads(loads), grid=grid)
-            trial = _strength_on_grid(refined, up, p, sh, detailed, h, trial=True)
+            trial = _strength_on_grid(refined, up, p, sh, detailed, h, apply_heat=apply_heat, trial=True)
             # A finer grid can push an optional solve over its budget. Keep a successful
             # geometry check when the finer grid still calls for that check but can't finish it.
             geometry_lost = any(
@@ -770,10 +772,13 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
     changes, the coarse one can be trusted (the usual mesh-convergence check in FEA). ``detailed``
     solves on cubes about one line width across (``mesh.voxel_mm``; capped by ``detailed_voxels``) and uses the G-code from ``load_gcode`` instead of walls/infill/top/bottom: the plastic really in
     each spot and which way its lines run (lines pulled apart sideways become a third way to break).
-    ``zones``: stronger zones from optimise_strength (slicer modifier volumes). With ``detailed``,
-    use a matching heat result if available. ``heat=True`` runs the heat model if needed and
-    ``heat=False`` uses the usual layer strength. The ``heat`` result compares safety with usual
-    bonding and locates the cold joint that sets the local strength. A thin feature on the normal grid
+    ``zones``: stronger zones from optimise_strength (slicer modifier volumes). ``detailed`` alone is the
+    ideal print: the material's usual layer bond everywhere, whatever heat result exists. ``heat=True``
+    (with ``detailed``: the complete check) adds how this print cools, running the heat model if needed;
+    its estimates only change the safety once the material's heat model is tuned (the sag and snap tests,
+    ``thermal.confidence`` "tuned"). Tuned, the ``heat`` result compares safety with usual bonding and
+    locates the cold joint that sets the local strength; not tuned, the safety stays the detailed one and
+    ``heat`` names the coldest joint where it matters as advice (``applied`` False). A thin feature on the normal grid
     can trigger one bounded finer solve, described in ``grid_check``. Large movement or compression
     in a thin wall can trigger further analysis, reported in ``geometry_checks``. Quick runs include a safety
     ``range`` from rechecking the same stresses with weaker and stronger layer bonds. A matching
@@ -790,19 +795,18 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
             raise ValueError("Load the sliced G-code first (detailed check)")
         if np.dot(s.gcode["up"], np.asarray(up, float) / np.linalg.norm(up)) < 0.999:
             raise ValueError("The G-code was sliced for another orientation: slice this one, or switch back")
-        cached = s.gcode.get("heat")
-        if heat is not False and cached is not None and cached[0][0] == _heat_mod._heat_key(p):
-            h = cached[1][0]
-        elif heat:
-            h, _ = _heat_mod._heat(p)
+        if heat:
+            cached = s.gcode.get("heat")
+            h = cached[1][0] if cached is not None and cached[0][0] == _heat_mod._heat_key(p) else _heat_mod._heat(p)[0]
     elif heat:
         raise ValueError("The heat option needs the detailed check (load the sliced G-code)")
-    r = _strength_on_grid(cases, up, p, sh, detailed, h)
+    apply_heat = h is not None and _heat_tuned(p)
+    r = _strength_on_grid(cases, up, p, sh, detailed, h, apply_heat=apply_heat)
     # The optimiser can reuse these stresses on its usual grid even if the display uses a finer one.
     base_case = next(c for c in cases if c.number == r["case"])
     base_fi = r["fi"]
     if not (fine or detailed):  # the detailed grid is already about a line width (T-718); zoom boxes refine it (T-719)
-        cases, r, grid_check = _strength_grid_check(cases, r, loads, up, p, sh, detailed, h)
+        cases, r, grid_check = _strength_grid_check(cases, r, loads, up, p, sh, detailed, h, apply_heat)
         if grid_check is not None:
             r["grid_check"] = grid_check
     r["fine"] = bool(fine)
@@ -888,20 +892,43 @@ def _heat_strength(model, h, bond: np.ndarray, source: np.ndarray, r: dict, usua
     else:
         key = "strength.heat.similar"
     message = {"key": key, "params": params}
-    result = {"safety_factor": sf, "usual_safety_factor": usual, "bond_at_weakest": round(float(bond[at]), 2),
+    result = {"applied": True, "safety_factor": sf, "usual_safety_factor": usual, "bond_at_weakest": round(float(bond[at]), 2),
               "bond_min": round(float(bond.min()), 2), "message": message, "text": format_message(message)}
-    weak = at if bond[at] < 1 else int(bond.argmin())
-    if bond[weak] < 1:
-        j = source[weak]
-        p = np.array([*h.xy[j], h.joint_z[j]])
-        point = _heat_mod._gcode_to_oriented(_S._require().gcode["rot"])(p)
-        params = {"layer": int(h.layer[j]) + 1, "height": round(float(point[2]), 2),
-                  "share": round(float(bond[weak]) * 100, 1), "warm_s": round(float(h.above_tg_s[j]), 2)}
-        joint_message = {"key": "strength.heat.cold_joint", "params": params}
-        detail = format_message(joint_message)
-        result["weak_joint"] = {"point": point.tolist(), "layer": params["layer"], "strength_pct": params["share"],
-                                "message": joint_message, "detail": detail}
-        result["text"] += " " + detail
+    return _with_weak_joint(result, h, bond, source, at if bond[at] < 1 else int(bond.argmin()))
+
+
+def _heat_tuned(p: Profile) -> bool:
+    """The heat model's estimates may change a safety only once the user's sag and snap tests tuned it."""
+    from ..thermal import confidence
+
+    return confidence(p) == "tuned"
+
+
+def _heat_advice(model, h, bond: np.ndarray, source: np.ndarray, r: dict) -> dict:
+    """The heat model is not tuned for this material: the safety stays the one with usual bonding, and the
+    joint that would matter most (the most loaded cube for its bond) is named as advice only."""
+    message = {"key": "strength.heat.not_tuned", "params": {}}
+    result = {"applied": False, "message": message, "text": format_message(message)}
+    weak = np.flatnonzero(bond < 1)
+    if len(weak):
+        result = _with_weak_joint(result, h, bond, source, int(weak[np.argmax(r["fi"][weak] / bond[weak])]))
+    return result
+
+
+def _with_weak_joint(result: dict, h, bond: np.ndarray, source: np.ndarray, weak: int) -> dict:
+    """Add the cold joint crossing cube ``weak`` (where, how warm it stayed, its share of the usual bond)."""
+    if bond[weak] >= 1:
+        return result
+    j = source[weak]
+    p = np.array([*h.xy[j], h.joint_z[j]])
+    point = _heat_mod._gcode_to_oriented(_S._require().gcode["rot"])(p)
+    params = {"layer": int(h.layer[j]) + 1, "height": round(float(point[2]), 2),
+              "share": round(float(bond[weak]) * 100, 1), "warm_s": round(float(h.above_tg_s[j]), 2)}
+    joint_message = {"key": "strength.heat.cold_joint", "params": params}
+    detail = format_message(joint_message)
+    result["weak_joint"] = {"point": point.tolist(), "layer": params["layer"], "strength_pct": params["share"],
+                            "message": joint_message, "detail": detail}
+    result["text"] += " " + detail
     return result
 
 

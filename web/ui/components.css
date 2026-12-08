@@ -90,6 +90,7 @@
 .ui-num__row { display: flex; align-items: center; gap: var(--s-2); }
 .ui-num__input { flex: 1 1 0; width: 0; min-width: 0; height: 40px; padding: 0 var(--s-3); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-raised);
   color: var(--text); font: inherit; font-size: var(--fs-lg); font-weight: var(--fw-bold); font-variant-numeric: tabular-nums; }
+textarea.ui-num__input { width: 100%; height: auto; min-height: 76px; padding: var(--s-2) var(--s-3); resize: vertical; line-height: 1.35; font-size: var(--fs-md); }
 .ui-num__input:hover { border-color: var(--line-strong); }
 .ui-num__input:focus-visible { border-color: var(--focus); }
 .ui-num__unit { color: var(--text-2); font-weight: var(--fw-bold); }

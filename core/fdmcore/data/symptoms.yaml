@@ -1,10 +1,95 @@
-# "My print failed": what the user saw, its usual causes and fixes, and which of our findings predict it
-# on their part (api.diagnose). Facts from research/sourced_D_print_problems.yaml and the rules' own sources.
+# "My print failed": what the user saw, narrowing questions, candidate causes with evidence signals,
+# fixes (slicer settings, printer/process checks, geometry changes), linked rules and calibration prints.
+# Facts & numbers sourced from research/sourced_D_print_problems.yaml, research/print_failed_helper.md,
+# Prusa Knowledge Base, Bambu Lab Wiki, Simplify3D, Ellis' Print Tuning Guide, OrcaSlicer Wiki and CNC Kitchen.
+
+groups:
+  - id: bed
+    label: First layer & bed
+  - id: walls
+    label: Walls & sides
+  - id: geometry
+    label: Holes, overhangs & top
+  - id: motion
+    label: Stopped or shifted
+  - id: strength
+    label: Broke or didn't fit
+
 symptoms:
   warped_corner:
     label: A corner or edge lifted off the bed (warping)
+    group: bed
+    looks_like: Corners or ends curled upward off the plate, leaving a curved bottom
+    svg: warped_corner.svg
     why: As the layers cool they shrink, and the pull adds up along the part's length. It is strongest at the ends
       and sharp corners, where it lifts the base off the plate.
+    questions:
+      - id: where_lifted
+        prompt: Where did it lift?
+        options:
+          - {id: sharp_corners, label: At sharp corners or long ends}
+          - {id: one_side, label: Mostly on one side of the bed}
+          - {id: whole_base, label: Almost the whole bottom came up}
+      - id: enclosure_state
+        prompt: Was the printer closed up or in a draft?
+        options:
+          - {id: open_or_draft, label: Open printer or near a draft / AC}
+          - {id: enclosed, label: Inside a closed enclosure}
+          - {id: unsure, label: Not sure}
+    causes:
+      - id: shrinkage_no_enclosure
+        title: Cooling plastic shrank in open air and pulled the corners up
+        base_weight: 0.35
+        signals:
+          rules: [warping, enclosure_recommended, bed_adhesion]
+          material: {warp_risk: [medium, high]}
+          combos: [open_printer_warp_material]
+          answers: {where_lifted: [sharp_corners], enclosure_state: [open_or_draft]}
+          gcode: [fan_on_first_layers, fan_high_for_material, bed_temp_low]
+          spot: [base_corner, warp_corner, on_bed]
+        why: ABS, ASA, PC and nylon shrink hard as they cool; in open room air the upper layers pull the corners right off the plate.
+        fixes:
+          - domain: process
+            text: Print ABS, ASA, PC or nylon in a closed enclosure (45–60 °C inside) and keep drafts away from open printers.
+          - domain: slicer
+            text: Add an outer brim or mouse ears, use gyroid infill (fewer walls and less infill), and keep the part fan off for the first 3–4 layers.
+            settings: {brim_type: outer_only, brim_width: "8", sparse_infill_pattern: gyroid, close_fan_the_first_x_layers: "3"}
+          - domain: geometry
+            text: Round the base corners (3 mm or more), or add relief slots every 40–60 mm along long thick bases.
+            edit_rule: warping
+        calibration: [warping]
+      - id: aux_fan_or_early_cooling
+        title: Cooling fan blew too hard on the bottom layers
+        base_weight: 0.25
+        signals:
+          printer: {aux_fan: true}
+          answers: {where_lifted: [one_side]}
+          gcode: [fan_on_first_layers, aux_fan_high]
+          spot: [on_bed, base_corner]
+        why: A strong part fan on the first layers — or the side auxiliary fan on enclosed printers — cools one edge faster than the rest and lifts it.
+        fixes:
+          - domain: slicer
+            text: Turn off the part fan for the first 3–4 layers, and lower or turn off the side auxiliary fan for large flat parts.
+            settings: {close_fan_the_first_x_layers: "4"}
+          - domain: process
+            text: On printers with a side aux fan (like Bambu P1S/X1C), turn the aux fan down to 0–30% for PLA/PETG flat bases and 0% for ABS/ASA.
+        calibration: [warping]
+      - id: bed_grip_or_plate
+        title: Build plate grip was too weak (finger oils, cool bed, or small base)
+        base_weight: 0.30
+        signals:
+          rules: [small_bed_contact, bed_adhesion, setup_plate_too_sticky]
+          answers: {where_lifted: [whole_base]}
+          gcode: [bed_temp_low, no_brim, fast_first_layer]
+          spot: [on_bed]
+        why: Skin oils on PEI plates or a bed set too cool stop the first layer from gripping before shrinkage even builds up.
+        fixes:
+          - domain: process
+            text: Wash the plate with warm water and plain dish soap, rinse well, and don't touch the print area; use glue stick for ABS/ASA/PC/nylon.
+          - domain: slicer
+            text: Add an 8 mm outer brim and slow the first layer down to 25 mm/s.
+            settings: {brim_type: outer_only, brim_width: "8", initial_layer_speed: "25"}
+        calibration: [warping]
     fixes:
     - domain: slicer
       text: Add a brim or mouse ears, use fewer walls and less infill (or gyroid infill), and keep the fan off for
@@ -14,59 +99,166 @@ symptoms:
         an enclosure (45-60 °C inside).
     - domain: geometry
       text: Round the base corners (3 mm or more), or add relief slots every 40-60 mm along long thick bases.
-    rules: [warping, small_bed_contact, enclosure_recommended, setup_plate_too_sticky]
+    rules: [warping, small_bed_contact, enclosure_recommended, setup_plate_too_sticky, bed_adhesion]
+    calibration: [warping]
     sources:
     - Bambu Lab Wiki — ASA CF / PAHT CF usage guide (more infill and walls, more warping) — https://wiki.bambulab.com/en/filament/asacf_pahtcf
+    - Bambu Lab Wiki — PEI plate cleaning guide — https://wiki.bambulab.com/en/filament-acc/acc/pei-plate-clean-guide
     - CNC Kitchen — How to prevent warping in 3D printing — https://www.youtube.com/watch?v=HNAtHl6kB7Y
-  layer_split:
-    label: Layers split apart or cracked between layers
-    why: Layers bond only where the hot line melts into the one below. Tall thin walls cool fast in open air (most of
-      all ABS, ASA, PC, nylon), shrink, and pull the layers apart; thick layers and wet filament bond worse too.
+
+  came_loose:
+    label: The part came off the bed or was knocked over
+    group: bed
+    looks_like: Part detached mid-print, slid across the plate, or turned into spaghetti
+    svg: came_loose.svg
+    why: A small footprint gives the nozzle a long lever on a tall part, and the first layer only holds on as much
+      area as it has.
+    questions:
+      - id: when
+        prompt: When did it come loose?
+        options:
+          - {id: first_layers, label: During the first few layers}
+          - {id: mid_print, label: Partway up}
+          - {id: near_top, label: Near the top}
+      - id: curled
+        prompt: Did a corner curl up before it let go?
+        options:
+          - {id: yes, label: Yes, corners lifted}
+          - {id: no, label: No, it popped off cleanly}
+          - {id: unsure, label: Not sure}
+      - id: plate_clean
+        prompt: Was the plate washed with warm water and dish soap recently?
+        options:
+          - {id: washed, label: Yes}
+          - {id: ipa_only, label: Only wiped with alcohol}
+          - {id: no, label: Not recently}
+    causes:
+      - id: tiny_footprint_or_tall
+        title: Too little plastic touching the bed for its height
+        base_weight: 0.35
+        signals:
+          rules: [small_bed_contact, tipping_risk, tall_thin_feature, print_may_fail]
+          printer: {moving_bed: true}
+          answers: {when: [mid_print, near_top], curled: [no]}
+          gcode: [no_brim, fast_first_layer]
+          spot: [on_bed, tall_height]
+        why: Tall narrow parts act like a lever when the nozzle passes or when a moving bed shakes the part back and forth.
+        fixes:
+          - domain: slicer
+            text: Add an outer brim (8 mm) and slow the first layer to 25 mm/s.
+            settings: {brim_type: outer_only, brim_width: "8", initial_layer_speed: "25"}
+          - domain: geometry
+            text: Turn the part onto a bigger flat face, widen the base, or add a breakaway bed anchor.
+            edit_rule: small_bed_contact
+          - domain: process
+            text: On a bed-slinger printer, align the part's long side along the Y axis (front-to-back) so the bed motion doesn't tip it.
+        calibration: [warping]
+      - id: curling_warped_off
+        title: Shrinkage curled the corners until the part popped off
+        base_weight: 0.30
+        signals:
+          rules: [warping, bed_adhesion, enclosure_recommended]
+          material: {warp_risk: [medium, high]}
+          combos: [open_printer_warp_material]
+          printer: {aux_fan: true}
+          answers: {curled: [yes]}
+          gcode: [fan_on_first_layers, aux_fan_high, bed_temp_low]
+          spot: [base_corner, warp_corner]
+        why: Shrinking upper layers curl the corners up until only a tiny spot in the middle is still holding the part.
+        fixes:
+          - domain: slicer
+            text: Turn off the part fan for the first 3 layers and add an 8 mm outer brim.
+            settings: {close_fan_the_first_x_layers: "3", brim_type: outer_only, brim_width: "8"}
+          - domain: process
+            text: Keep drafts off the bed, use an enclosure for ABS/ASA/PC/nylon, and turn down the side aux fan.
+        calibration: [warping]
+      - id: grid_infill_collision
+        title: Nozzle clipped crossing infill lines and knocked the part over
+        base_weight: 0.22
+        signals:
+          answers: {when: [mid_print, near_top], curled: [no]}
+          gcode: [crossing_infill_pattern]
+        why: Grid and cubic infill cross over themselves on the same layer, building tiny bumps that the nozzle can strike at speed.
+        fixes:
+          - domain: slicer
+            text: Switch infill from Grid to Gyroid (never crosses itself on the same layer) and enable a small Z-hop (0.2–0.4 mm).
+            settings: {sparse_infill_pattern: gyroid}
+          - domain: process
+            text: Listen for a faint clicking sound during travel moves — that is the nozzle hitting infill ridges.
+      - id: dirty_plate_or_z_offset
+        title: Finger oils on the plate or first layer not pressed down enough
+        base_weight: 0.35
+        signals:
+          answers: {when: [first_layers], plate_clean: [ipa_only, no]}
+          gcode: [bed_temp_low, fast_first_layer]
+          spot: [on_bed]
+        why: Alcohol spreads skin oils instead of lifting them off PEI plates, and a slightly high nozzle leaves round lines that barely stick.
+        fixes:
+          - domain: process
+            text: Wash the build plate with warm water and plain dish soap, rinse thoroughly, and avoid touching the print surface.
+          - domain: slicer
+            text: Use a wider, slower first layer (0.5 mm line width, 25 mm/s) and verify the bed temperature matches your plastic.
+            settings: {initial_layer_line_width: "0.5", initial_layer_speed: "25"}
     fixes:
     - domain: slicer
-      text: Print 5-10 °C hotter, use wider lines (0.6 mm on a 0.4 nozzle), less part cooling, and layers no
-        thicker than 0.75 × the nozzle.
+      text: Add a brim, use a wider and slower first layer (0.5 mm lines, 20-30 mm/s).
+    - domain: geometry
+      text: Widen the base, or join tall pins with a thin sacrificial bridge.
     - domain: process
-      text: Print ABS / ASA / PC / nylon in an enclosure and out of drafts; dry the filament.
-    - domain: geometry
-      text: Thicken tall thin walls or add ribs; turn the part so the load runs along the layers, not across them.
-    rules: [enclosure_recommended, setup_layer_too_thick, dry_filament, weak_upright_pin, thin_neck, tall_thin_feature]
+      text: Clean the plate, and turn the part so a big flat face lies on the bed.
+    rules: [small_bed_contact, tipping_risk, tall_thin_feature, warping, bed_adhesion, print_may_fail]
+    calibration: [warping]
     sources:
-    - Prusa Knowledge Base — Layer separation and splitting — https://help.prusa3d.com/article/layer-separation-and-splitting-fdm_1806
-    - CNC Kitchen — The influence of extrusion temperature on layer adhesion — https://www.cnckitchen.com/blog/the-influence-of-extrusion-temperature-on-layer-adhesion
-  stringing:
-    label: Thin strings or cobwebs between parts of the print
-    why: Hot plastic oozes from the nozzle while it travels between separate areas, and moisture in the filament
-      boils and pushes more out.
-    fixes:
-    - domain: process
-      text: Dry the filament first - wet PETG, TPU and nylon string whatever the retraction is.
-    - domain: slicer
-      text: Turn on "avoid crossing walls", use a small Z hop (0.2-0.4 mm), print 5-10 °C cooler, or print several
-        parts one after another.
-    - domain: geometry
-      text: Fewer separate islands per layer (join posts with a rib), or turn the part so there are fewer.
-    rules: [dry_filament]
-    sources:
-    - Prusa Knowledge Base — Stringing and oozing — https://help.prusa3d.com/article/stringing-and-oozing_1804
-  sagging_hole:
-    label: The top of a sideways hole or a bridge sagged
-    why: The top half of a hole that lies on its side, and any flat ceiling, is printed in mid-air. Plastic sags
-      between its anchors, so holes come out oval and ceilings droopy.
-    fixes:
-    - domain: geometry
-      text: Use a teardrop or diamond top for sideways holes, or turn the part so the hole stands upright; keep
-        bridges short or add a support post.
-    - domain: slicer
-      text: More cooling and slower bridges help a little; supports inside the hole remove the sag but leave marks.
-    rules: [sideways_hole_oval, bridge_sag, long_bridge, hole_starts_midair]
-    sources:
-    - Maker's Muse — 7 ways to design holes for 3D printing — https://www.youtube.com/watch?v=j6508J94VsA
-    - Rahix — Design for 3D printing — https://blog.rahix.de/design-for-3d-printing/
+    - Bambu Lab Wiki — PEI plate cleaning guide — https://wiki.bambulab.com/en/filament-acc/acc/pei-plate-clean-guide
+    - Ellis' Print Tuning Guide — First layer squish and bed adhesion — https://ellis3dp.com/Print-Tuning-Guide/
+
   elephant_foot:
     label: The bottom layers bulge out (elephant foot)
+    group: bed
+    looks_like: A flared rim around the very bottom edge that makes bottom holes tight
+    svg: elephant_foot.svg
     why: The first layer is squashed wider to stick, and a hot bed lets the weight above press the soft bottom
       layers outward - by 0.1-0.25 mm per side.
+    questions:
+      - id: how_tall
+        prompt: How many layers bulge out?
+        options:
+          - {id: layer_one_only, label: Just the very first layer (sharp lip)}
+          - {id: first_several, label: The bottom 1–2 mm look squashed}
+    causes:
+      - id: first_layer_squish_no_comp
+        title: First layer squashed wide without elephant foot compensation
+        base_weight: 0.42
+        signals:
+          rules: [elephant_foot, first_layer_detail]
+          answers: {how_tall: [layer_one_only]}
+          spot: [on_bed]
+        why: The slicer presses layer 1 onto the bed for grip, pushing plastic 0.1–0.25 mm outward unless compensation pulls it back in.
+        fixes:
+          - domain: slicer
+            text: Set elephant foot compensation to 0.15 mm.
+            settings: {elefant_foot_compensation: "0.15"}
+          - domain: geometry
+            text: Add a 0.4–0.8 mm chamfer along the bottom edges.
+            edit_rule: elephant_foot
+          - domain: process
+            text: Check your Z-offset — if layer 1 has rough plowed ridges, raise the nozzle slightly (0.02–0.05 mm).
+        calibration: [fit]
+      - id: bed_too_hot_softening
+        title: Bed temperature kept the bottom layers soft under the part's weight
+        base_weight: 0.30
+        signals:
+          answers: {how_tall: [first_several]}
+          gcode: [bed_temp_high_elephant_foot]
+          spot: [on_bed]
+        why: When the bed stays above the plastic's softening temperature (about 55–60 °C for PLA), the weight of upper layers slowly flattens the first 1–2 mm.
+        fixes:
+          - domain: slicer
+            text: Lower the bed temperature by 5 °C after the first layer (e.g., 55 °C for PLA) and set elephant foot compensation to 0.15 mm.
+            settings: {elefant_foot_compensation: "0.15"}
+          - domain: process
+            text: Check that the build plate profile matches your real plate (textured PEI vs. cool plate).
+        calibration: [fit]
     fixes:
     - domain: slicer
       text: Set elephant foot compensation to about 0.15 mm, and keep the bed below the material's softening point
@@ -76,68 +268,431 @@ symptoms:
     - domain: geometry
       text: Add a 0.4-0.8 mm chamfer along the bottom edges.
     rules: [elephant_foot, first_layer_detail]
+    calibration: [fit]
     sources:
     - Prusa Knowledge Base — Elephant foot compensation — https://help.prusa3d.com/article/elephant-foot-compensation_114487
-  rough_overhang:
-    label: Overhangs curled up, came out rough or droopy
-    why: An overhanging edge is held only on its inner side; as it cools it curls up, and on small layers the nozzle
-      comes back before it has set and drags over it.
+
+  poor_first_layer:
+    label: Messy, gappy, or rough first layer
+    group: bed
+    looks_like: Gaps between first-layer lines, wavy ripples, or plastic not sticking evenly
+    svg: poor_first_layer.svg
+    why: The first layer needs the nozzle at the right height above a clean, level plate, moving slowly enough for plastic to bond cleanly.
+    questions:
+      - id: look
+        prompt: What does the first layer look like?
+        options:
+          - {id: gaps_round, label: Gaps between round lines (won't stick well)}
+          - {id: wavy_rough, label: Wavy ridges, torn spots, or translucent patches}
+          - {id: patchy, label: Good in some spots, bad in others}
+      - id: plate_clean
+        prompt: Was the plate washed with dish soap recently?
+        options:
+          - {id: washed, label: Yes}
+          - {id: no, label: No / only wiped with alcohol}
+    causes:
+      - id: z_offset_too_high
+        title: Nozzle started too far from the bed
+        base_weight: 0.38
+        signals:
+          answers: {look: [gaps_round]}
+          gcode: [fast_first_layer, bed_temp_low]
+          spot: [on_bed]
+        why: If the nozzle is even 0.05 mm too high, extruded lines stay round instead of squishing together, leaving gaps and weak grip.
+        fixes:
+          - domain: process
+            text: Lower the Z-offset slightly (by 0.02–0.05 mm steps) until adjacent lines fuse into a smooth sheet with no gaps.
+          - domain: slicer
+            text: Slow the first layer to 25 mm/s and use a 0.5 mm first-layer line width (for a 0.4 mm nozzle).
+            settings: {initial_layer_speed: "25", initial_layer_line_width: "0.5"}
+      - id: z_offset_too_low
+        title: Nozzle was too close to the bed and plowed through the plastic
+        base_weight: 0.32
+        signals:
+          answers: {look: [wavy_rough]}
+          spot: [on_bed]
+        why: When the nozzle is pressed too close, plastic squeezes out the sides into wavy ridges and can temporarily block extrusion.
+        fixes:
+          - domain: process
+            text: Raise the Z-offset in 0.02–0.05 mm steps until the ridges flatten out into a smooth surface.
+          - domain: slicer
+            text: Check that the slicer has the right nozzle size and bed plate type selected.
+      - id: dirty_or_unlevel_bed
+        title: Dirty build plate, debris under the sheet, or bed mesh off
+        base_weight: 0.34
+        signals:
+          answers: {look: [patchy], plate_clean: [no]}
+          gcode: [fan_on_first_layers, bed_temp_low]
+          spot: [on_bed]
+        why: Fingerprints create bare spots that refuse to stick, and a stray speck of plastic under a magnetic sheet tilts the plate locally.
+        fixes:
+          - domain: process
+            text: Wash the plate with warm water and dish soap, wipe the magnetic bed underneath for crumbs, and re-run automatic bed levelling before the print.
+          - domain: slicer
+            text: Keep the cooling fan off on layer 1 and slow layer 1 to 25 mm/s.
+            settings: {close_fan_the_first_x_layers: "2", initial_layer_speed: "25"}
+    fixes:
+    - domain: process
+      text: Wash the plate with warm water and dish soap, check under the magnetic sheet for debris, and tune Z-offset until lines fuse smoothly without ridges.
+    - domain: slicer
+      text: Slow layer 1 to 20–30 mm/s, keep the part fan off for layer 1, and widen the first layer to 0.5 mm.
+    rules: [first_layer_detail, small_bed_contact, bed_adhesion]
+    calibration: [warping]
+    sources:
+    - Ellis' Print Tuning Guide — First layer squish — https://ellis3dp.com/Print-Tuning-Guide/
+    - Bambu Lab Wiki — PEI plate cleaning guide — https://wiki.bambulab.com/en/filament-acc/acc/pei-plate-clean-guide
+
+  layer_split:
+    label: Layers split apart or cracked between layers
+    group: walls
+    looks_like: Horizontal cracks along layer lines, or the part snaps cleanly along a layer
+    svg: layer_split.svg
+    why: Layers bond only where the hot line melts into the one below. Tall thin walls cool fast in open air (most of
+      all ABS, ASA, PC, nylon), shrink, and pull the layers apart; thick layers and wet filament bond worse too.
+    questions:
+      - id: how_split
+        prompt: Did it crack on the printer, or break when you used it?
+        options:
+          - {id: on_printer, label: Cracked by itself while printing or cooling}
+          - {id: when_handled, label: Looked intact, then split easily by hand}
+      - id: cooling_feel
+        prompt: Did the wall feel glossy or dull / brittle?
+        options:
+          - {id: dull_weak, label: Dull, matte, or rough along the split}
+          - {id: normal, label: Looked normal until the crack}
+    causes:
+      - id: open_air_shrinkage
+        title: Part cooled too fast in open air and pulled the layers apart
+        base_weight: 0.35
+        signals:
+          rules: [enclosure_recommended, tall_thin_feature]
+          material: {warp_risk: [medium, high]}
+          combos: [open_printer_warp_material]
+          answers: {how_split: [on_printer]}
+          gcode: [fan_high_for_material, aux_fan_high]
+          spot: [heat_cold, area_jump]
+        why: High-shrink plastics (ABS, ASA, PC, nylon) contract strongly as they cool; without warm enclosed air, shrinkage stress pulls horizontal cracks right open.
+        fixes:
+          - domain: process
+            text: Print ABS, ASA, PC and nylon in a closed enclosure (preheated to 45–60 °C) and keep drafts away.
+          - domain: slicer
+            text: Lower part cooling fan speed, raise nozzle temperature by 5–10 °C, and add more wall loops.
+            settings: {wall_loops: "4"}
+          - domain: geometry
+            text: Thicken tall thin walls or add ribs to spread shrinkage stress.
+        calibration: [snap, layer_strength]
+      - id: cold_extrusion_or_too_fast
+        title: Plastic went down too cold or too fast to fuse into the layer below
+        base_weight: 0.32
+        signals:
+          rules: [setup_layer_too_thick, heat_weak_bond, setup_flow_too_high]
+          answers: {how_split: [when_handled], cooling_feel: [dull_weak]}
+          gcode: [nozzle_temp_low, flow_exceeds_material, layer_too_thick, fan_high_for_material]
+          spot: [heat_cold]
+        why: Printing too cold, exceeding what the hotend can melt, or using layers thicker than 0.75× the nozzle leaves weak bonds between layers.
+        fixes:
+          - domain: slicer
+            text: Print 5–10 °C hotter, keep layers at or below 0.75× the nozzle size, slow outer walls down, and reduce part cooling.
+            settings: {outer_wall_speed: "100"}
+          - domain: process
+            text: Print a temperature tower or snap test to find the temperature and fan speed where layers bond solidly.
+        calibration: [temp, snap, layer_strength]
+      - id: wet_or_weak_orientation
+        title: Wet filament or load pulling straight across the layers
+        base_weight: 0.25
+        signals:
+          rules: [dry_filament, weak_upright_pin, thin_neck]
+          material: {hygroscopic: [medium, high]}
+          answers: {how_split: [when_handled]}
+          spot: [thin_wall]
+        why: Moisture turns into steam inside the nozzle and weakens layer bonds; upright pins and thin necks also put all the load across the weakest direction.
+        fixes:
+          - domain: process
+            text: Dry the spool (especially PETG, nylon, PC, TPU) before reprinting.
+          - domain: geometry
+            text: Turn the part so the load runs along the layers instead of pulling them apart, or thicken thin necks.
+          - domain: slicer
+            text: Add more walls (4+) so thin sections are solid plastic.
+            settings: {wall_loops: "4"}
+        calibration: [layer_strength]
     fixes:
     - domain: slicer
-      text: Thinner layers there and wider outer walls, slow down for overhangs and for small layers, or supports.
-    - domain: geometry
-      text: Keep overhangs at 45° or less, round sharp overhanging corners, or turn the part.
+      text: Print 5-10 °C hotter, use wider lines (0.6 mm on a 0.4 nozzle), less part cooling, and layers no
+        thicker than 0.75 × the nozzle.
     - domain: process
-      text: Print two copies at once when the top ends in a thin spire, so each layer has time to cool.
-    rules: [support_marks, bridge_sag, long_bridge, small_layers_cooling, shallow_slope_stairs, trapped_support]
+      text: Print ABS / ASA / PC / nylon in an enclosure and out of drafts; dry the filament.
+    - domain: geometry
+      text: Thicken tall thin walls or add ribs; turn the part so the load runs along the layers, not across them.
+    rules: [enclosure_recommended, setup_layer_too_thick, dry_filament, weak_upright_pin, thin_neck, tall_thin_feature]
+    calibration: [temp, snap, layer_strength]
     sources:
-    - Prusa Knowledge Base — Variable layer height function — https://help.prusa3d.com/article/variable-layer-height-function_1750
-  came_loose:
-    label: The part came off the bed or was knocked over
-    why: A small footprint gives the nozzle a long lever on a tall part, and the first layer only holds on as much
-      area as it has.
+    - Prusa Knowledge Base — Layer separation and splitting — https://help.prusa3d.com/article/layer-separation-and-splitting-fdm_1806
+    - CNC Kitchen — The influence of extrusion temperature on layer adhesion — https://www.cnckitchen.com/blog/the-influence-of-extrusion-temperature-on-layer-adhesion
+
+  stringing:
+    label: Thin strings or cobwebs between parts of the print
+    group: walls
+    looks_like: Fine hairs, wisps, or little branches stretching across gaps
+    svg: stringing.svg
+    why: Hot plastic oozes from the nozzle while it travels between separate areas, and moisture in the filament
+      boils and pushes more out.
+    questions:
+      - id: spool_age
+        prompt: Has the spool sat out in open air, or did you hear faint popping?
+        options:
+          - {id: wet_or_old, label: Yes — open for weeks, or faint popping / steam}
+          - {id: freshly_dried, label: No — freshly dried or brand-new sealed spool}
+          - {id: unsure, label: Not sure}
+      - id: string_type
+        prompt: What do the strings look like?
+        options:
+          - {id: fine_hairs, label: Ultra-fine spiderwebs / angel hair}
+          - {id: thick_branches, label: Thick strings or little diagonal twigs}
+    causes:
+      - id: wet_filament
+        title: Moisture in the filament boiled and pushed plastic out during travel
+        base_weight: 0.35
+        signals:
+          rules: [dry_filament]
+          material: {hygroscopic: [medium, high]}
+          answers: {spool_age: [wet_or_old]}
+        why: PETG, TPU, nylon and PC absorb moisture from the air; water turns to steam in the nozzle and forces ooze out no matter what retraction you set.
+        fixes:
+          - domain: process
+            text: Dry the spool in a filament dryer (typically 55–65 °C for PETG/TPU, 70–80 °C for nylon/PC, for 4–8 hours) and store it in a sealed box with desiccant.
+          - domain: slicer
+            text: Enable wipe while retracting and avoid crossing walls to keep any remaining wisps inside the part.
+            settings: {reduce_crossing_wall: "1"}
+        calibration: [temp]
+      - id: temp_too_high_ooze
+        title: Nozzle temperature was too hot, making the plastic runny
+        base_weight: 0.32
+        signals:
+          answers: {spool_age: [freshly_dried], string_type: [thick_branches]}
+          gcode: [nozzle_temp_high]
+        why: Overheated plastic becomes watery and drips out of the nozzle during every travel move across open air.
+        fixes:
+          - domain: slicer
+            text: Drop nozzle temperature by 5–10 °C and print a temperature tower to find the cleanest temperature.
+          - domain: process
+            text: Print a temperature tower for this spool and save the cleanest temperature to My materials.
+        calibration: [temp]
+      - id: retraction_or_travels
+        title: Retraction too short or too many travel moves across open gaps
+        base_weight: 0.28
+        signals:
+          answers: {string_type: [fine_hairs, thick_branches], spool_age: [freshly_dried]}
+          gcode: [no_retraction]
+        why: Without enough retraction, wipe, or smart travel routing, the nozzle drags melted plastic across every gap between islands.
+        fixes:
+          - domain: slicer
+            text: Turn on "avoid crossing walls", check retraction length (0.4–1.0 mm on direct drive; 3–5 mm on Bowden), and enable wipe on retract.
+            settings: {reduce_crossing_wall: "1"}
+          - domain: geometry
+            text: Reduce separate islands per layer, or print multiple small parts one by one ("by object").
+        calibration: [retraction, temp]
     fixes:
-    - domain: slicer
-      text: Add a brim, use a wider and slower first layer (0.5 mm lines, 20-30 mm/s).
-    - domain: geometry
-      text: Widen the base, or join tall pins with a thin sacrificial bridge.
     - domain: process
-      text: Clean the plate, and turn the part so a big flat face lies on the bed.
-    rules: [small_bed_contact, tipping_risk, tall_thin_feature, warping]
+      text: Dry the filament first - wet PETG, TPU and nylon string whatever the retraction is.
+    - domain: slicer
+      text: Turn on "avoid crossing walls", use a small Z hop (0.2-0.4 mm), print 5-10 °C cooler, or print several
+        parts one after another.
+    - domain: geometry
+      text: Fewer separate islands per layer (join posts with a rib), or turn the part so there are fewer.
+    rules: [dry_filament]
+    calibration: [retraction, temp]
     sources:
+    - Prusa Knowledge Base — Stringing and oozing — https://help.prusa3d.com/article/stringing-and-oozing_1804
     - Bambu Lab Wiki — Filament drying recommendations — https://wiki.bambulab.com/en/filament-acc/filament/dry-filament
-  holes_wrong_size:
-    label: Holes too small, or parts don't fit together
-    why: Holes print smaller than modelled (each line is pressed outward into the hole, polygon outlines cut
-      corners), sideways holes come out oval, the bottom layers bulge in, and the whole part shrinks a little.
+
+  under_extrusion:
+    label: Gaps, spongy layers, or missing lines (under-extrusion)
+    group: walls
+    looks_like: Thin lacy walls, gaps between lines, matte weak bands, or missing plastic
+    svg: under_extrusion.svg
+    why: Less plastic came out of the nozzle than the slicer asked for — either the hotend couldn't melt fast enough, something slowed the filament feed, or the slicer profile didn't match the hardware.
+    questions:
+      - id: where_gaps
+        prompt: Where do the gaps show up?
+        options:
+          - {id: fast_sections, label: On long straight walls or fast infill (matte bands)}
+          - {id: everywhere, label: Throughout the whole print from bottom to top}
+          - {id: sudden_band, label: Suddenly partway up, then got worse}
+      - id: extruder_sound
+        prompt: Did the extruder click, skip, or grind the filament?
+        options:
+          - {id: clicking, label: Yes, heard clicking or saw filament dust}
+          - {id: quiet, label: No clicking heard}
+    causes:
+      - id: flow_above_hotend_limit
+        title: Print speed asked for more plastic than the hotend can melt
+        base_weight: 0.36
+        signals:
+          rules: [setup_flow_too_high, setup_layer_too_thick]
+          printer: {speed: [fast]}
+          answers: {where_gaps: [fast_sections], extruder_sound: [clicking]}
+          gcode: [flow_exceeds_material, nozzle_temp_low, layer_too_thick]
+        why: At high speeds or with thick layers, the volumetric flow (mm³/s) passes what the heater can melt, leaving dull matte bands and gaps.
+        fixes:
+          - domain: slicer
+            text: Lower the max volumetric speed (or slow outer walls/infill down), or raise the nozzle temperature by 5–10 °C.
+            settings: {outer_wall_speed: "120", sparse_infill_speed: "160"}
+          - domain: process
+            text: Check that you selected the right filament profile (e.g., TPU maxes out around 3 mm³/s, PETG around 12 mm³/s).
+        calibration: [temp]
+      - id: partial_clog_or_cold_nozzle
+        title: Partial nozzle clog, abrasive wear, or nozzle too cold
+        base_weight: 0.34
+        signals:
+          rules: [hardened_nozzle_required]
+          material: {abrasive: true}
+          combos: [abrasive_brass]
+          answers: {where_gaps: [sudden_band], extruder_sound: [clicking]}
+          gcode: [nozzle_temp_low, excessive_retraction]
+        why: Debris, carbon/glass fibres in a brass or 0.4 mm nozzle, or too low a temperature restrict flow and make the extruder skip.
+        fixes:
+          - domain: process
+            text: Do a cold pull (atomic method) to clear the nozzle, check that the spool turns freely without tangles, and use a hardened ≥ 0.4–0.6 mm nozzle for fibre-filled plastics.
+          - domain: slicer
+            text: Raise nozzle temperature by 5–10 °C and check that retraction on direct drive is under 1.5 mm.
+        calibration: [temp]
+      - id: wrong_flow_or_nozzle_setting
+        title: Flow ratio too low, wrong nozzle size set, or wet filament
+        base_weight: 0.26
+        signals:
+          rules: [dry_filament]
+          material: {hygroscopic: [medium, high]}
+          answers: {where_gaps: [everywhere], extruder_sound: [quiet]}
+        why: Slicing for a smaller nozzle than installed, a low flow multiplier, or steam pockets from wet filament leave thin lines everywhere.
+        fixes:
+          - domain: slicer
+            text: Confirm the slicer's nozzle diameter matches the nozzle on the printer, and check that filament flow ratio is near 0.95–1.00.
+          - domain: process
+            text: Dry hygroscopic filament (PETG, nylon, TPU) if lines look bubbly or pitted.
+        calibration: [temp]
     fixes:
-    - domain: geometry
-      text: Size holes and pegs with the fit helper in this app (it adds the gap your printer needs), or print the
-        fit test once and use its gaps.
     - domain: slicer
-      text: Use hole compensation (xy_hole_compensation) and elephant foot compensation.
+      text: Slow print speeds or lower max volumetric flow, raise nozzle temperature 5–10 °C, and verify the nozzle size in the slicer.
     - domain: process
-      text: Export a finer STL or use the STEP file when curves were exported coarse.
-    rules: [small_hole_undersized, hole_closes, sideways_hole_oval, elephant_foot, coarse_facets, shrinkage_size_error, nut_trap_tight, gap_fuses]
+      text: Do a cold pull to clear a partial clog, check the spool feeds freely, and use a hardened nozzle for CF/GF filaments.
+    rules: [setup_flow_too_high, setup_layer_too_thick, hardened_nozzle_required, dry_filament]
+    calibration: [temp]
     sources:
-    - Nophead — Hydraraptor, polyholes — https://hydraraptor.blogspot.com/2011/02/polyholes.html
-    - OrcaSlicer Wiki — Precision settings — https://github.com/OrcaSlicer/OrcaSlicer/wiki/quality_settings_precision
-  missing_detail:
-    label: Thin walls, text or small details are missing or ragged
-    why: The nozzle can't print a line narrower than about its own width; anything thinner is dropped or printed as
-      a ragged single line.
+    - Prusa Knowledge Base — Under-extrusion — https://help.prusa3d.com/article/under-extrusion_2007
+    - Ellis' Print Tuning Guide — Extrusion multiplier & max volumetric flow — https://ellis3dp.com/Print-Tuning-Guide/
+
+  ghosting_ringing:
+    label: Ripples or echo lines near corners (ringing)
+    group: walls
+    looks_like: Fading wavy copies of corners, holes, or letters trailing along the wall
+    svg: ghosting_ringing.svg
+    why: When the heavy print head or moving bed snaps around a sharp corner, the frame and belts vibrate like a plucked string and print ripples into the wall.
+    questions:
+      - id: axis_seen
+        prompt: Which side of the part shows the ripples most?
+        options:
+          - {id: front_back, label: Front and back walls (along bed motion)}
+          - {id: all_sides, label: All sides equally, after sharp corners or holes}
+    causes:
+      - id: bed_slinger_vibration
+        title: Moving bed inertia shook the part along the Y axis
+        base_weight: 0.32
+        signals:
+          printer: {moving_bed: true}
+          answers: {axis_seen: [front_back]}
+          gcode: [high_outer_wall_accel]
+        why: On a bed-slinger printer, the entire heavy bed accelerates back and forth; fast direction changes ring into the walls, especially higher up.
+        fixes:
+          - domain: slicer
+            text: Lower outer wall acceleration (to 2500–3500 mm/s²) and slow outer walls down.
+            settings: {outer_wall_acceleration: "3000", outer_wall_speed: "100"}
+          - domain: process
+            text: Put the printer on a heavy, solid surface, check Y-belt tension, and run input shaper calibration if your printer supports it.
+      - id: high_accel_and_speed
+        title: Outer wall acceleration and speed were too high for clean corners
+        base_weight: 0.36
+        signals:
+          printer: {speed: [fast]}
+          answers: {axis_seen: [all_sides]}
+          gcode: [high_outer_wall_accel]
+        why: Aggressive outer-wall acceleration pushes the frame past what input shaping can damp out, echoing every sharp 90° corner or hole.
+        fixes:
+          - domain: slicer
+            text: Lower outer wall acceleration to 3000–4000 mm/s² and outer wall speed to 100–120 mm/s.
+            settings: {outer_wall_acceleration: "3500", outer_wall_speed: "110"}
+          - domain: geometry
+            text: Add small fillets (1–2 mm) to sharp vertical corners so the nozzle curves smoothly instead of snapping 90°.
+          - domain: process
+            text: Re-run vibration / input shaper calibration after moving the printer or tightening belts.
+      - id: loose_belts_or_wobbly_desk
+        title: Loose belts, wobbly table, or uncalibrated input shaper
+        base_weight: 0.25
+        signals:
+          answers: {axis_seen: [all_sides, front_back]}
+        why: Slack belts or a shaky desk amplify every stop-and-start into visible waves on the wall.
+        fixes:
+          - domain: process
+            text: Check X and Y belt tension, tighten loose frame screws, and move the printer onto a sturdy surface.
+          - domain: slicer
+            text: Print outer walls slower so corner vibrations die out faster.
+            settings: {outer_wall_speed: "100"}
     fixes:
     - domain: slicer
-      text: Use the Arachne wall generator, a smaller nozzle, or thinner lines for the details.
+      text: Lower outer wall acceleration (3000–4000 mm/s²) and slow outer wall speed (100–120 mm/s).
+    - domain: process
+      text: Check belt tension, place the printer on a solid surface, and run vibration / input shaper calibration.
     - domain: geometry
-      text: Make walls and text strokes at least 2 × the line width (about 0.9 mm for a 0.4 nozzle).
-    rules: [too_thin_to_print, single_line_wall, fine_detail_rough, side_detail_small, shallow_relief, first_layer_detail]
+      text: Round sharp vertical corners (1–2 mm fillet) so the toolhead changes direction smoothly.
+    rules: [tall_thin_feature, floor_shrink_line]
+    calibration: [ironing]
     sources:
-    - Prusa Knowledge Base — Arachne perimeter generator — https://help.prusa3d.com/article/arachne-perimeter-generator_352769
+    - Prusa Knowledge Base — Ghosting — https://help.prusa3d.com/article/ghosting_1801
+    - Simplify3D — Vibrations and Ringing — https://www.simplify3d.com/support/print-quality-troubleshooting/
+
   seam_blobs:
     label: A line of blobs or a scar running up the side
+    group: walls
+    looks_like: Little zits, bumps, or a vertical zipper line along the outer wall
+    svg: seam_blobs.svg
     why: Every wall loop starts and ends somewhere, the seam. On a part with corners the slicer hides it there; on a
       round part it shows as a line of zits.
+    questions:
+      - id: pattern
+        prompt: Are the blobs in one vertical line, or scattered all over?
+        options:
+          - {id: one_line, label: One neat line or zipper up the side}
+          - {id: random_zits, label: Scattered zits all over the surface}
+    causes:
+      - id: visible_z_seam
+        title: Layer start/end seam was placed on a smooth or curved face
+        base_weight: 0.44
+        signals:
+          answers: {pattern: [one_line]}
+        why: Every closed wall has to start and stop somewhere; on curved or smooth surfaces that join shows up as a vertical scar unless blended or moved to a corner.
+        fixes:
+          - domain: slicer
+            text: Turn on scarf seam (external) for round parts, or set seam position to "back" / "aligned" so it hides in an unseen corner.
+            settings: {seam_slope_type: external, seam_position: back}
+          - domain: process
+            text: Mark visible faces as "keep clean" in this app so the exported 3MF keeps the seam off them.
+          - domain: geometry
+            text: Add a tiny vertical groove or rib on the back where the slicer can hide the seam.
+      - id: random_seam_or_wet_blobs
+        title: Random seam placement, wet filament pops, or uncalibrated pressure advance
+        base_weight: 0.28
+        signals:
+          rules: [dry_filament]
+          material: {hygroscopic: [medium, high]}
+          answers: {pattern: [random_zits]}
+          gcode: [nozzle_temp_high]
+        why: Random seam mode scatters starts across the whole surface, while steam bubbles in wet filament or extra pressure at loop ends leave raised pimples.
+        fixes:
+          - domain: slicer
+            text: Switch seam position from Random to Aligned/Back, and turn on wipe on loop end.
+            settings: {seam_position: aligned}
+          - domain: process
+            text: Dry the spool if you hear popping, and run pressure advance / flow dynamics calibration.
+        calibration: [temp]
     fixes:
     - domain: slicer
       text: Use the scarf seam and wipe on loops for round parts; on parts with corners, put the seam in a corner at
@@ -146,13 +701,650 @@ symptoms:
       text: Mark the faces people see as "keep clean" in this app - the 3MF then keeps the seam off them.
     - domain: geometry
       text: Add a small vertical rib or groove where the seam may go.
-    rules: []
+    rules: [dry_filament]
+    calibration: [temp]
     sources:
     - Prusa Knowledge Base — Seam position — https://help.prusa3d.com/article/seam-position_151069
+    - OrcaSlicer Wiki — Scarf seam — https://github.com/SoftFever/OrcaSlicer/wiki/quality_settings_seam
+
+  missing_detail:
+    label: Thin walls, text or small details are missing or ragged
+    group: walls
+    looks_like: Embossed letters disappeared, thin fins vanished, or small walls came out jagged
+    svg: missing_detail.svg
+    why: The nozzle can't print a line narrower than about its own width; anything thinner is dropped or printed as
+      a ragged single line.
+    questions:
+      - id: where_detail
+        prompt: Where is the missing detail?
+        options:
+          - {id: thin_wall_or_text, label: Thin walls, raised text, or fine ridges}
+          - {id: bottom_text, label: Text or pattern on the very bottom face}
+          - {id: curved_slope, label: Stair-steps on a gentle top curve}
+    causes:
+      - id: thinner_than_nozzle
+        title: Feature is thinner than the nozzle can trace cleanly
+        base_weight: 0.44
+        signals:
+          rules: [too_thin_to_print, single_line_wall, fine_detail_rough, side_detail_small, shallow_relief, wall_line_mismatch]
+          answers: {where_detail: [thin_wall_or_text]}
+          spot: [thin_wall]
+        why: Classic wall slicing drops walls narrower than ~1× nozzle width and struggles when a wall isn't an exact multiple of line width.
+        fixes:
+          - domain: slicer
+            text: Switch wall generator to Arachne (varies line width for thin details), or use a 0.2 mm nozzle for tiny text.
+            settings: {wall_generator: arachne}
+          - domain: geometry
+            text: Make walls and text strokes at least 2× the line width (about 0.9 mm for a 0.4 mm nozzle).
+            edit_rule: too_thin_to_print
+      - id: bottom_detail_squashed
+        title: First-layer squish blurred fine bottom text
+        base_weight: 0.25
+        signals:
+          rules: [first_layer_detail, elephant_foot]
+          answers: {where_detail: [bottom_text]}
+          spot: [on_bed]
+        why: Layer 1 spreads outward onto the bed, closing narrow engraved strokes and fusing close letters.
+        fixes:
+          - domain: slicer
+            text: Turn on Arachne wall generator, set elephant foot compensation to 0.15 mm, and slow layer 1.
+            settings: {wall_generator: arachne, elefant_foot_compensation: "0.15", initial_layer_speed: "20"}
+          - domain: geometry
+            text: Make bottom-face text larger (≥ 8 mm tall, ≥ 0.8 mm stroke) or put it on a top or side face.
+      - id: layer_height_too_coarse
+        title: Layer height was too thick for fine slopes or vertical detail
+        base_weight: 0.25
+        signals:
+          rules: [shallow_slope_stairs, fine_detail_rough, setup_layer_too_thick]
+          answers: {where_detail: [curved_slope]}
+          gcode: [layer_too_thick]
+        why: Thick layers turn gentle curves into visible staircases and lose small vertical steps.
+        fixes:
+          - domain: slicer
+            text: Use thinner layers (0.12 mm on a 0.4 nozzle) or variable layer height on curved tops.
+            settings: {layer_height: "0.12"}
+          - domain: process
+            text: Tilt the part or pick an orientation where the detailed face stands vertical instead of shallowly sloped.
+    fixes:
+    - domain: slicer
+      text: Use the Arachne wall generator, a smaller nozzle, or thinner lines for the details.
+    - domain: geometry
+      text: Make walls and text strokes at least 2 × the line width (about 0.9 mm for a 0.4 nozzle).
+    rules: [too_thin_to_print, single_line_wall, fine_detail_rough, side_detail_small, shallow_relief, first_layer_detail, wall_line_mismatch]
+    calibration: [fit]
+    sources:
+    - Prusa Knowledge Base — Arachne perimeter generator — https://help.prusa3d.com/article/arachne-perimeter-generator_352769
+
+  rough_overhang:
+    label: Overhangs curled up, came out rough or droopy
+    group: geometry
+    looks_like: Droopy loops, rough spaghetti-like underside, or upturned sharp overhanging edges
+    svg: rough_overhang.svg
+    why: An overhanging edge is held only on its inner side; as it cools it curls up, and on small layers the nozzle
+      comes back before it has set and drags over it.
+    questions:
+      - id: what_shape
+        prompt: What kind of spot went rough?
+        options:
+          - {id: steep_ledge, label: A steep leaning wall or underside}
+          - {id: tiny_tip, label: A small tip, spire, or narrow area that got melty}
+          - {id: rounded_bottom, label: A rounded bottom edge (fillet touching the bed)}
+    causes:
+      - id: overhang_too_steep
+        title: Overhang leaned farther than this plastic can print in mid-air
+        base_weight: 0.40
+        signals:
+          rules: [support_marks, bridge_sag, long_bridge, trapped_support]
+          answers: {what_shape: [steep_ledge, rounded_bottom]}
+          gcode: [nozzle_temp_high]
+          spot: [steep_overhang, bridge]
+        why: Each new outer line steps out past the layer below; past ~45–55° (less for PETG/ABS/TPU), the outer edge has nothing under it and droops or curls.
+        fixes:
+          - domain: slicer
+            text: Use thinner layers (0.12–0.16 mm), slow down for overhangs, increase part cooling, or turn on tree supports.
+            settings: {layer_height: "0.12", enable_support: "1", support_type: "tree(auto)"}
+          - domain: geometry
+            text: Keep overhangs at 45° or less, use a 45° chamfer instead of a bottom fillet, or turn the part.
+            edit_rule: support_marks
+          - domain: process
+            text: Print an overhang test to see the steepest clean angle for your plastic and fan.
+        calibration: [overhang, temp]
+      - id: not_enough_cooling_time
+        title: Layer was still hot and soft when the nozzle came back
+        base_weight: 0.34
+        signals:
+          rules: [small_layers_cooling, heat_too_hot, tall_thin_feature]
+          answers: {what_shape: [tiny_tip]}
+          gcode: [short_layer_time, nozzle_temp_high]
+          spot: [heat_hot, steep_overhang]
+        why: Small layers finish in a few seconds; if the plastic hasn't solidified yet, the hot nozzle drags it and edges curl upward.
+        fixes:
+          - domain: slicer
+            text: Turn on "slow down for layer cooling", lower nozzle temperature 5 °C, and maximize part cooling fan on overhangs.
+            settings: {slow_down_for_layer_cooling: "1"}
+          - domain: process
+            text: Print two copies at once (or add a small purge/cooling tower) so each layer has time to solidify.
+        calibration: [sag, overhang]
+      - id: steep_fillet_step
+        title: Bottom fillet started nearly horizontal off the bed
+        base_weight: 0.24
+        signals:
+          rules: [shallow_slope_stairs]
+          answers: {what_shape: [rounded_bottom]}
+          spot: [steep_overhang, on_bed]
+        why: A circular fillet tangent to the bed starts at an 80–90° overhang right above layer 1, which always curls.
+        fixes:
+          - domain: geometry
+            text: Replace bottom-edge fillets with a 45° chamfer (or a chamfer transitioning into a fillet).
+          - domain: slicer
+            text: Use variable layer height (finer layers at the bottom) and stronger cooling after layer 1.
+            settings: {layer_height: "0.12"}
+        calibration: [overhang]
+    fixes:
+    - domain: slicer
+      text: Thinner layers there and wider outer walls, slow down for overhangs and for small layers, or supports.
+    - domain: geometry
+      text: Keep overhangs at 45° or less, round sharp overhanging corners, or turn the part.
+    - domain: process
+      text: Print two copies at once when the top ends in a thin spire, so each layer has time to cool.
+    rules: [support_marks, bridge_sag, long_bridge, small_layers_cooling, shallow_slope_stairs, trapped_support, heat_too_hot]
+    calibration: [overhang, sag]
+    sources:
+    - Prusa Knowledge Base — Variable layer height function — https://help.prusa3d.com/article/variable-layer-height-function_1750
+    - Ellis' Print Tuning Guide — Cooling and overhangs — https://ellis3dp.com/Print-Tuning-Guide/
+
+  sagging_hole:
+    label: The top of a sideways hole or a bridge sagged
+    group: geometry
+    looks_like: Drooping strands under a flat ceiling or a flat/droopy roof inside a sideways hole
+    svg: sagging_hole.svg
+    why: The top half of a hole that lies on its side, and any flat ceiling, is printed in mid-air. Plastic sags
+      between its anchors, so holes come out oval and ceilings droopy.
+    questions:
+      - id: feature_kind
+        prompt: Is it a round sideways hole, or a flat gap / bridge?
+        options:
+          - {id: hole, label: Top of a sideways round hole}
+          - {id: bridge, label: Flat bridge or ceiling spanning a gap}
+          - {id: counterbore, label: Stepped hole (counterbore) facing down}
+    causes:
+      - id: sideways_hole_roof
+        title: Top of the sideways round hole is a flat overhang in mid-air
+        base_weight: 0.42
+        signals:
+          rules: [sideways_hole_oval, hole_starts_midair]
+          answers: {feature_kind: [hole, counterbore]}
+          spot: [sideways_hole, steep_overhang]
+        why: The crown of a horizontal circle becomes nearly flat, so the top 2–3 layers droop downward and leave the hole slightly oval.
+        fixes:
+          - domain: geometry
+            text: Add a teardrop or diamond peak to sideways holes (or a 1-layer bridge step for counterbores), or turn the part so the hole stands upright.
+            edit_rule: sideways_hole_oval
+          - domain: slicer
+            text: Slow bridges down to 25 mm/s and keep part cooling high on bridges (or add supports inside large holes).
+            settings: {bridge_speed: "25"}
+        calibration: [bridge, overhang]
+      - id: long_unsupported_bridge
+        title: Bridge span was too long or too hot/fast to stretch tight
+        base_weight: 0.36
+        signals:
+          rules: [bridge_sag, long_bridge]
+          answers: {feature_kind: [bridge]}
+          gcode: [nozzle_temp_high]
+          spot: [bridge, steep_overhang]
+        why: Melted plastic stretches like taffy across a gap; if the span is longer than the material's bridge limit or cooling is weak, the strands droop.
+        fixes:
+          - domain: slicer
+            text: Slow bridge speed to 25 mm/s with 100% part fan on bridges, or enable supports under spans over the material's bridge limit.
+            settings: {bridge_speed: "25", enable_support: "1", support_type: "tree(auto)"}
+          - domain: geometry
+            text: Shorten the span with a rib or add a small breakaway support wall/pillar underneath.
+            edit_rule: long_bridge
+        calibration: [bridge]
+    fixes:
+    - domain: geometry
+      text: Use a teardrop or diamond top for sideways holes, or turn the part so the hole stands upright; keep
+        bridges short or add a support post.
+    - domain: slicer
+      text: More cooling and slower bridges help a little; supports inside the hole remove the sag but leave marks.
+    rules: [sideways_hole_oval, bridge_sag, long_bridge, hole_starts_midair]
+    calibration: [bridge, overhang]
+    sources:
+    - Maker's Muse — 7 ways to design holes for 3D printing — https://www.youtube.com/watch?v=j6508J94VsA
+    - Rahix — Design for 3D printing — https://blog.rahix.de/design-for-3d-printing/
+
+  top_gaps_pillowing:
+    label: Holes, bumps, or gaps in the top surface (pillowing)
+    group: geometry
+    looks_like: Little craters, holes over the infill pattern, or bumpy thin skin on flat tops
+    svg: top_gaps_pillowing.svg
+    why: The first solid top layer has to bridge across the empty pockets of infill underneath; if there are too few top layers or sparse infill, the gaps never close cleanly.
+    questions:
+      - id: top_look
+        prompt: What does the top look like?
+        options:
+          - {id: holes_over_infill, label: Holes or bumpy pillows following the infill grid}
+          - {id: thin_gaps_at_walls, label: Thin gaps between the top lines and the outer wall}
+    causes:
+      - id: too_few_top_layers
+        title: Too few solid top layers over sparse infill
+        base_weight: 0.44
+        signals:
+          answers: {top_look: [holes_over_infill]}
+          gcode: [too_few_top_layers]
+        why: The first 1–2 top layers sag into the infill gaps; you normally need at least 4–5 top layers (≥ 0.8–1.0 mm) for a flat, closed top skin.
+        fixes:
+          - domain: slicer
+            text: Increase top shell layers to 5 (at least 0.8–1.0 mm total) and use at least 15% gyroid infill.
+            settings: {top_shell_layers: "5", sparse_infill_density: "15%", sparse_infill_pattern: gyroid}
+          - domain: process
+            text: Make sure the part cooling fan is running well on top bridges so the first top layer doesn't curl up into bumps.
+        calibration: [ironing]
+      - id: under_extrusion_or_top_overlap
+        title: Slight under-extrusion or too little infill/wall overlap
+        base_weight: 0.30
+        signals:
+          rules: [setup_flow_too_high]
+          answers: {top_look: [thin_gaps_at_walls]}
+          gcode: [flow_exceeds_material, nozzle_temp_low]
+        why: If extrusion flow is slightly low or top lines stop short of the perimeter, narrow gaps open up along the edges of the top surface.
+        fixes:
+          - domain: slicer
+            text: Slow top surface speed, add an extra top layer, and try top ironing for a sealed, smooth finish.
+            settings: {top_shell_layers: "5", ironing_type: topmost}
+          - domain: process
+            text: Print the ironing test or check extrusion flow if lines don't touch each other.
+        calibration: [ironing]
+    fixes:
+    - domain: slicer
+      text: Use at least 4–5 top shell layers (≥ 0.8–1.0 mm) and ≥ 15% infill; ensure good part cooling on top bridges.
+    - domain: process
+      text: Check that extrusion flow isn't low and the part fan blows cleanly across the top.
+    rules: [setup_flow_too_high]
+    calibration: [ironing]
+    sources:
+    - Prusa Knowledge Base — Pillowing / gaps in top layers — https://help.prusa3d.com/article/pillowing_1808
+    - Simplify3D — Holes and Gaps in the Top Layers — https://www.simplify3d.com/support/print-quality-troubleshooting/
+
+  support_scarring:
+    label: Supports stuck tight or scarred the underside
+    group: geometry
+    looks_like: Supports fused to the part, needed pliers to tear off, or left a rough gouged underside
+    svg: support_scarring.svg
+    why: Supports have to sit close enough to catch drooping plastic, yet far enough away (typically 0.15–0.25 mm) to break off without welding to the part.
+    questions:
+      - id: how_stuck
+        prompt: How hard were the supports to remove?
+        options:
+          - {id: welded_solid, label: Welded on solid — couldn't snap them off cleanly}
+          - {id: came_off_rough, label: Came off, but left a rough stringy underside}
+          - {id: trapped_inside, label: Stuck inside a pocket or hole I can't reach}
+    causes:
+      - id: support_gap_too_small
+        title: Top Z gap between support and part was too small
+        base_weight: 0.42
+        signals:
+          rules: [setup_support_gap_zero, support_marks]
+          answers: {how_stuck: [welded_solid]}
+          gcode: [support_gap_zero, nozzle_temp_high]
+          spot: [steep_overhang, bridge]
+        why: When the top Z distance is 0 mm or smaller than one layer (especially with sticky PETG), the part fuses straight onto the support interface.
+        fixes:
+          - domain: slicer
+            text: Set support top Z distance to 0.20 mm (0.25 mm for PETG) and use tree supports so less surface is touched.
+            settings: {support_top_z_distance: "0.2", support_type: "tree(auto)"}
+          - domain: process
+            text: Print the Support Gap Test 3MF to find the exact gap that snaps off cleanly for your plastic.
+        calibration: [support_gap]
+      - id: orientation_or_trapped_support
+        title: Orientation put supports on a visible face or inside a tight pocket
+        base_weight: 0.34
+        signals:
+          rules: [trapped_support, support_marks]
+          answers: {how_stuck: [trapped_inside, came_off_rough]}
+          spot: [steep_overhang]
+        why: Any same-material support leaves a rougher underside than a flat bed face, and supports inside narrow cavities are almost impossible to clear.
+        fixes:
+          - domain: geometry
+            text: Turn the part so the overhang faces up, chamfer the ledge to 45°, or replace slicer supports with a clean breakaway designed support.
+            edit_rule: support_marks
+          - domain: slicer
+            text: Switch to "support on build plate only" or, on multi-material printers, print the support interface in a non-bonding material (e.g., PETG under PLA).
+            settings: {support_type: "tree(auto)", support_top_z_distance: "0.2"}
+        calibration: [support_gap]
+      - id: support_gap_too_large_or_hot
+        title: Support gap too wide or too hot, leaving droopy loops on the underside
+        base_weight: 0.26
+        signals:
+          answers: {how_stuck: [came_off_rough]}
+          gcode: [nozzle_temp_high]
+          spot: [steep_overhang, bridge]
+        why: A large gap (> 0.28 mm) makes removal easy, but the supported layer bridges in mid-air before touching the interface.
+        fixes:
+          - domain: slicer
+            text: Tune support top Z distance down in 0.05 mm steps (try 0.16–0.20 mm for PLA) and lower nozzle temp 5 °C.
+            settings: {support_top_z_distance: "0.18"}
+          - domain: process
+            text: Run the Support Gap Test 3MF and pick the smallest gap that still snaps off cleanly.
+        calibration: [support_gap]
+    fixes:
+    - domain: slicer
+      text: Tune support top Z distance (typically 0.18–0.22 mm for PLA, 0.22–0.28 mm for PETG), use tree supports, or use a dedicated interface material.
+    - domain: geometry
+      text: Re-orient the part to avoid supports on visible faces, or add 45° chamfers / designed breakaway supports.
+    - domain: process
+      text: Print the Support Gap Test 3MF to measure the cleanest breakaway gap for your filament.
+    rules: [setup_support_gap_zero, support_marks, trapped_support]
+    calibration: [support_gap]
+    sources:
+    - Prusa Knowledge Base — Supports — https://help.prusa3d.com/article/support-material_1698
+    - Bambu Lab Wiki — Support settings — https://wiki.bambulab.com/en/software/bambu-studio/support
+
+  layer_shift:
+    label: Print shifted sideways partway up (layer shift)
+    group: motion
+    looks_like: Everything above one height is neatly offset sideways by a few millimetres
+    svg: layer_shift.svg
+    why: The printer lost track of its X or Y position — usually because the nozzle collided with a curled edge or crossing infill, or a belt/motor skipped during a fast move.
+    questions:
+      - id: which_axis
+        prompt: Which way did it shift?
+        options:
+          - {id: front_back, label: Front-to-back (Y axis)}
+          - {id: left_right, label: Left-to-right (X axis) or diagonal}
+          - {id: unsure, label: Not sure}
+      - id: heard_hit
+        prompt: Did the print have a curled corner, rough overhang, or did you hear a thump?
+        options:
+          - {id: collision, label: Yes — curled edge or audible hit}
+          - {id: smooth_shift, label: No — clean walls, just jumped sideways}
+    causes:
+      - id: nozzle_collision_infill_or_curl
+        title: Nozzle hit crossing infill or a curled-up overhang/corner
+        base_weight: 0.38
+        signals:
+          rules: [warping, small_layers_cooling, support_marks]
+          answers: {heard_hit: [collision]}
+          gcode: [crossing_infill_pattern, short_layer_time]
+          spot: [steep_overhang, warp_corner, heat_hot]
+        why: Grid infill builds high intersection bumps and uncooled overhangs curl upward; when the nozzle strikes them at travel speed, the stepper motor skips steps.
+        fixes:
+          - domain: slicer
+            text: Switch infill from Grid to Gyroid, enable Z-hop (0.2–0.4 mm), and slow down for overhangs and small layers.
+            settings: {sparse_infill_pattern: gyroid, slow_down_for_layer_cooling: "1"}
+          - domain: process
+            text: Check whether a corner warped up or a support broke loose and got caught under the nozzle.
+      - id: bed_slinger_y_skip
+        title: Fast bed motion or acceleration caused a Y-axis skip
+        base_weight: 0.30
+        signals:
+          printer: {moving_bed: true}
+          answers: {which_axis: [front_back]}
+          gcode: [high_outer_wall_accel]
+        why: Moving a heavy bed plus a heavy print rapidly back and forth can exceed the Y motor's torque or slip a slightly slack Y belt.
+        fixes:
+          - domain: slicer
+            text: Lower travel/wall acceleration (to 3000 mm/s²) and print speed on heavy parts.
+            settings: {outer_wall_acceleration: "3000", outer_wall_speed: "100"}
+          - domain: process
+            text: Check Y-belt tension, make sure the bed cable isn't snagging on the back wall, and check the pulley grub screws.
+      - id: belt_pulley_or_accel
+        title: Loose belt, slipping pulley, or travel acceleration too high
+        base_weight: 0.30
+        signals:
+          printer: {speed: [fast]}
+          answers: {heard_hit: [smooth_shift], which_axis: [left_right, unsure]}
+          gcode: [high_outer_wall_accel]
+        why: A slack belt, loose set-screw on a motor pulley, or overly aggressive acceleration makes the belt jump teeth on sudden direction reversals.
+        fixes:
+          - domain: process
+            text: Check X and Y belt tension, inspect motor pulley grub screws, and make sure nothing physically blocks the gantry or build plate.
+          - domain: slicer
+            text: Lower acceleration and avoid crossing infill patterns (use Gyroid).
+            settings: {outer_wall_acceleration: "3500", sparse_infill_pattern: gyroid}
+    fixes:
+    - domain: slicer
+      text: Switch from Grid to Gyroid infill, enable a small Z-hop (0.2–0.4 mm), and reduce acceleration if the part is tall or heavy.
+    - domain: process
+      text: Check X/Y belt tension, pulley screws, and make sure cables or curled edges aren't catching the toolhead or bed.
+    rules: [warping, small_layers_cooling, tipping_risk]
+    calibration: [overhang]
+    sources:
+    - Prusa Knowledge Base — Layer shifting — https://help.prusa3d.com/article/layer-shifting_2020
+    - Simplify3D — Layer Shifting — https://www.simplify3d.com/support/print-quality-troubleshooting/
+
+  clog_heat_creep:
+    label: Stopped extruding mid-print (clog or heat creep)
+    group: motion
+    looks_like: Printer kept moving in mid-air with nothing coming out, or filament jammed in the extruder
+    svg: clog_heat_creep.svg
+    why: Melted plastic either softened too high up inside the cold zone (heat creep) and jammed the extruder, or solid debris/fibres blocked the nozzle tip.
+    questions:
+      - id: enclosure_door
+        prompt: Was the printer door / top lid closed during the print?
+        options:
+          - {id: closed, label: Yes, completely closed}
+          - {id: open, label: No, open printer or lid/door propped open}
+      - id: when_stopped
+        prompt: When did extrusion stop?
+        options:
+          - {id: after_30min, label: After 30+ minutes or during lots of retractions}
+          - {id: right_away, label: Early in the print or right after a filament swap}
+    causes:
+      - id: pla_heat_creep_enclosure
+        title: Warm enclosed chamber softened low-temp plastic above the nozzle (heat creep)
+        base_weight: 0.30
+        signals:
+          printer: {enclosure: [passive, heated]}
+          combos: [pla_in_enclosure]
+          answers: {enclosure_door: [closed], when_stopped: [after_30min]}
+          gcode: [nozzle_temp_high, excessive_retraction]
+        why: PLA softens around 45–55 °C; inside a closed chamber the warm air prevents the heatsink fan from cooling the heatbreak, so the filament swells and jams before the nozzle.
+        fixes:
+          - domain: process
+            text: Open the front door or prop the top glass lid open whenever printing PLA or TPU in an enclosed printer.
+          - domain: slicer
+            text: Keep nozzle temperature within the normal range and keep direct-drive retraction under 1.2 mm.
+        calibration: [temp]
+      - id: excessive_retraction_jam
+        title: Retraction pulled hot plastic up into the cold zone
+        base_weight: 0.28
+        signals:
+          answers: {when_stopped: [after_30min]}
+          gcode: [excessive_retraction, nozzle_temp_high]
+        why: Long repeated retractions (> 1.5–2.0 mm on a direct-drive extruder) drag molten plastic up into the cool heatbreak where it freezes into a plug.
+        fixes:
+          - domain: slicer
+            text: Keep direct-drive retraction short (0.4–1.0 mm) and avoid excessive nozzle temperature.
+          - domain: process
+            text: Clear the jam with a cold pull or declogging pin, and check that the hotend heatsink fan is spinning freely.
+      - id: abrasive_or_debris_clog
+        title: Fibre-filled filament or debris blocked the nozzle tip
+        base_weight: 0.32
+        signals:
+          rules: [hardened_nozzle_required]
+          material: {abrasive: true}
+          combos: [abrasive_brass]
+          answers: {when_stopped: [right_away]}
+          gcode: [nozzle_temp_low]
+        why: Carbon/glass fibres, glitter/wood particles, or leftover high-temp plastic from an earlier spool (e.g., ABS residue when printing PLA) easily block a 0.4 mm nozzle.
+        fixes:
+          - domain: process
+            text: Flush the nozzle at the previous higher-temp material's temperature, do a cold pull, and use a 0.6 mm hardened nozzle for fibre- or particle-filled filaments.
+          - domain: slicer
+            text: Check that nozzle temperature isn't set too low for the loaded filament.
+        calibration: [temp]
+    fixes:
+    - domain: process
+      text: Prop open the door/lid for PLA in enclosed printers, verify the hotend fan spins, and clear the nozzle with a cold pull (use a 0.6 mm hardened nozzle for CF/GF filaments).
+    - domain: slicer
+      text: Keep direct-drive retraction ≤ 1.0–1.5 mm and verify nozzle temperature matches the loaded plastic.
+    rules: [hardened_nozzle_required, setup_flow_too_high]
+    calibration: [temp]
+    sources:
+    - Bambu Lab Wiki — Extruder clog troubleshooting — https://wiki.bambulab.com/en/x1/troubleshooting/extruder-clog
+    - Prusa Knowledge Base — Clogged nozzle / hotend — https://help.prusa3d.com/article/clogged-nozzle-hotend-mk3-5-mk3s-mk2-5s_2008
+
+  holes_wrong_size:
+    label: Holes too small, or parts don't fit together
+    group: strength
+    looks_like: Bolts won't thread in, bearings don't fit, or mating tabs jam tight
+    svg: holes_wrong_size.svg
+    why: Holes print smaller than modelled (each line is pressed outward into the hole, polygon outlines cut
+      corners), sideways holes come out oval, the bottom layers bulge in, and the whole part shrinks a little.
+    questions:
+      - id: which_hole
+        prompt: Which part didn't fit?
+        options:
+          - {id: upright_hole, label: Upright round holes came out too tight}
+          - {id: sideways_hole, label: Sideways hole came out oval / tight at the top}
+          - {id: bottom_only, label: Only tight right at the bottom edge}
+          - {id: whole_part, label: Whole part or mating slot is slightly off size}
+    causes:
+      - id: hole_undersize_and_polygons
+        title: Printed holes naturally shrink inward (especially small ones)
+        base_weight: 0.42
+        signals:
+          rules: [small_hole_undersized, hole_closes, coarse_facets, nut_trap_tight]
+          answers: {which_hole: [upright_hole]}
+        why: Extruded plastic drags slightly inward around tight curves, and faceted STL circles cut chords across the opening — usually 0.1–0.3 mm undersize.
+        fixes:
+          - domain: slicer
+            text: Set X-Y hole compensation to 0.10–0.15 mm (and turn on Polyholes in OrcaSlicer).
+            settings: {xy_hole_compensation: "0.15", hole_to_polyhole: "1"}
+          - domain: geometry
+            text: Size holes with the fit helper in this app, or export a finer STL / STEP file.
+            edit_rule: small_hole_undersized
+          - domain: process
+            text: Print the Fit Test once and save your printer's measured gaps under My materials.
+        calibration: [fit]
+      - id: sideways_hole_oval_sag
+        title: Sideways hole sagged at its top crown
+        base_weight: 0.34
+        signals:
+          rules: [sideways_hole_oval]
+          answers: {which_hole: [sideways_hole]}
+          spot: [sideways_hole]
+        why: The top arc of a horizontal hole is printed almost flat in mid-air, so it sags down by 0.2–0.4 mm.
+        fixes:
+          - domain: geometry
+            text: Use a teardrop top for sideways holes, or turn the part so the hole stands upright.
+            edit_rule: sideways_hole_oval
+          - domain: slicer
+            text: Slow bridges and use finer layers so the crown steps smoothly.
+            settings: {bridge_speed: "25"}
+        calibration: [fit]
+      - id: elephant_foot_tight_bottom
+        title: Bottom layer bulge closed up the mouth of the hole
+        base_weight: 0.30
+        signals:
+          rules: [elephant_foot]
+          answers: {which_hole: [bottom_only]}
+          gcode: [bed_temp_high_elephant_foot]
+          spot: [on_bed]
+        why: First-layer squish bulges inward into bottom holes just as much as outward on the perimeter.
+        fixes:
+          - domain: slicer
+            text: Set elephant foot compensation to 0.15 mm.
+            settings: {elefant_foot_compensation: "0.15"}
+          - domain: geometry
+            text: Add a small chamfer (0.4–0.8 mm) around bottom hole openings.
+            edit_rule: elephant_foot
+        calibration: [fit]
+      - id: material_shrinkage_or_gap
+        title: Thermal shrinkage or mating clearance too tight
+        base_weight: 0.26
+        signals:
+          rules: [shrinkage_size_error, gap_fuses, flat_gap_fuses]
+          material: {warp_risk: [medium, high]}
+          answers: {which_hole: [whole_part]}
+        why: Plastics shrink 0.3–0.8% as they cool (most in ABS/ASA/PC), and moving parts need 0.2–0.4 mm clearance so adjacent walls don't fuse.
+        fixes:
+          - domain: slicer
+            text: Turn on Precise outer wall and check X-Y contour/hole compensation or filament shrinkage % in the slicer.
+            settings: {precise_outer_wall: "1", xy_hole_compensation: "0.15"}
+          - domain: geometry
+            text: Leave at least 0.2 mm gap for a snug fit or 0.3–0.4 mm for sliding parts (measure with the Fit Test).
+            edit_rule: gap_fuses
+        calibration: [fit]
+    fixes:
+    - domain: geometry
+      text: Size holes and pegs with the fit helper in this app (it adds the gap your printer needs), or print the
+        fit test once and use its gaps.
+    - domain: slicer
+      text: Use hole compensation (xy_hole_compensation) and elephant foot compensation.
+    - domain: process
+      text: Export a finer STL or use the STEP file when curves were exported coarse.
+    rules: [small_hole_undersized, hole_closes, sideways_hole_oval, elephant_foot, coarse_facets, shrinkage_size_error, nut_trap_tight, gap_fuses, flat_gap_fuses]
+    calibration: [fit]
+    sources:
+    - Nophead — Hydraraptor, polyholes — https://hydraraptor.blogspot.com/2011/02/polyholes.html
+    - OrcaSlicer Wiki — Precision settings — https://github.com/OrcaSlicer/OrcaSlicer/wiki/quality_settings_precision
+
   broke_in_use:
     label: It broke when used
+    group: strength
+    looks_like: Snapped at a corner, pin, or thin neck under load, or softened and bent over time
+    svg: broke_in_use.svg
     why: Printed parts are weakest across the layers, at sharp inside corners and at thin necks; heat (a car, the sun)
       and a load that stays on make PLA give way over time.
+    questions:
+      - id: how_broke
+        prompt: How did it fail?
+        options:
+          - {id: along_layers, label: Snapped cleanly straight along a layer line}
+          - {id: at_corner_or_thin, label: Broke at a sharp corner, screw hole, or thin section}
+          - {id: softened_bent, label: Slowly bent, sagged, or softened in warmth}
+    causes:
+      - id: load_across_layers
+        title: Load pulled across the layer lines (the weakest direction)
+        base_weight: 0.40
+        signals:
+          rules: [weak_upright_pin, snap_fit_upright, living_hinge, enclosure_recommended, setup_layer_too_thick, heat_weak_bond]
+          combos: [open_printer_warp_material]
+          answers: {how_broke: [along_layers]}
+          gcode: [nozzle_temp_low, fan_high_for_material, layer_too_thick]
+          spot: [thin_wall, heat_cold]
+        why: Layer bonds are typically only 30–60% as strong as plastic printed flat; upright pins, clips and hooks snap cleanly along the seam.
+        fixes:
+          - domain: geometry
+            text: Turn the part (or split it into two glued pieces) so the load runs along the layers instead of pulling them apart.
+          - domain: slicer
+            text: Increase walls to 4–5 loops, raise nozzle temp 5–10 °C, and reduce cooling fan so layers fuse better.
+            settings: {wall_loops: "5", sparse_infill_density: "25%", sparse_infill_pattern: gyroid}
+          - domain: process
+            text: Print the Layer Strength dog-bone test to measure your actual upright vs. flat strength.
+        calibration: [layer_strength, snap]
+      - id: stress_concentration_or_thin
+        title: Sharp inside corner, thin neck, or too few walls around the load
+        base_weight: 0.36
+        signals:
+          rules: [stress_at_inside_corner, thin_neck, load_bearing_wall_thin, screw_wall_thin, insert_wall_thin, compression_buckling, large_deflection]
+          answers: {how_broke: [at_corner_or_thin]}
+          spot: [thin_wall, area_jump]
+        why: Sharp 90° inside corners focus bending stress into a single line where cracks start; hollow 2-wall prints crack far earlier than parts with 4+ walls.
+        fixes:
+          - domain: slicer
+            text: Add more wall loops (4–5 walls add far more strength than raising infill) and use 25% gyroid infill.
+            settings: {wall_loops: "5", sparse_infill_density: "25%", sparse_infill_pattern: gyroid}
+          - domain: geometry
+            text: Round sharp inside corners (2–4 mm fillet), add gussets, and thicken necks or walls around bolts/inserts.
+            edit_rule: stress_at_inside_corner
+        calibration: [layer_strength]
+      - id: heat_or_creep
+        title: Plastic softened from warmth or crept under a constant load
+        base_weight: 0.28
+        signals:
+          rules: [too_hot_in_use]
+          material: {softening_max_c: 55}
+          answers: {how_broke: [softened_bent]}
+        why: PLA loses stiffness around 55–60 °C (a sunny windowsill or car) and slowly bends under permanent hanging loads even at room temperature.
+        fixes:
+          - domain: process
+            text: Switch from PLA to PETG (up to ~75 °C), ASA/ABS (up to ~95–100 °C), or PC/PA-CF for hot spots or constant loads.
+          - domain: geometry
+            text: Thicken the loaded beam or add ribs to cut the stress in half.
+        calibration: [creep]
     fixes:
     - domain: geometry
       text: Round inside corners, thicken necks, and turn the part so the load runs along the layers.
@@ -160,6 +1352,8 @@ symptoms:
       text: More walls (they add more strength than infill), and check the strength with your load in this app.
     - domain: process
       text: For heat or a constant load use PETG, ASA or PC instead of PLA.
-    rules: [weak_upright_pin, thin_neck, stress_at_inside_corner, too_hot_in_use, snap_fit_upright, living_hinge, setup_layer_too_thick]
+    rules: [weak_upright_pin, thin_neck, stress_at_inside_corner, too_hot_in_use, snap_fit_upright, living_hinge, setup_layer_too_thick, load_bearing_wall_thin, screw_wall_thin, insert_wall_thin]
+    calibration: [layer_strength, creep]
     sources:
     - CNC Kitchen — The strongest hook (more walls beat more infill) — https://cnckitchen.com/blog/how-designs-the-strongest-hook-polymaker-competition
+    - CNC Kitchen — The influence of extrusion temperature on layer adhesion — https://www.cnckitchen.com/blog/the-influence-of-extrusion-temperature-on-layer-adhesion

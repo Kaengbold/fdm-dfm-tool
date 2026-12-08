@@ -51,8 +51,10 @@ export class Picker {
     canvas.addEventListener("pointerdown", (e) => { this.down = [e.clientX, e.clientY]; });
     canvas.addEventListener("click", (e) => {
       // A drag turns the camera; only a click (no movement) picks.
-      if (!this.enabled || !this.hit || (this.down && Math.hypot(e.clientX - this.down[0], e.clientY - this.down[1]) > 4)) return;
-      this.listeners.pick.forEach((fn) => fn(this.hit, e.clientX, e.clientY));
+      if (!this.enabled || (this.down && Math.hypot(e.clientX - this.down[0], e.clientY - this.down[1]) > 4)) return;
+      const hit = this.hit ?? this.pickAt(e.clientX, e.clientY);
+      if (!hit) return;
+      this.listeners.pick.forEach((fn) => fn(hit, e.clientX, e.clientY));
     });
     stage.onRecolor = () => this.recolor();
   }

@@ -1,10 +1,11 @@
 // Start screen (T-531, plan §3, §15.4, §16.5): what would you like to do? Three big cards (Optimize; Tools = design
-// changes by hand, T-661; Fix your broken prints = Coming soon, not clickable and not a tab stop), a slim Settings & calibration card, and "Continue" when
+// changes by hand, T-661; Fix your broken prints = the failed-print helper, T-694), a slim Settings & calibration card, and "Continue" when
 // this browser has unfinished work.
 import { h, icon } from "../ui/dom.js";
 import { registerScreen } from "../shell.js";
 import { t } from "../i18n.js";
 import { nextStep } from "../flow.js";
+import { openFix } from "./fix.js";
 
 const CUBE = ["M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z", "m4 7.5 8 4.5 8-4.5M12 12v9"];
 const WRENCH = "M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4 2.6-2.6Z";
@@ -31,10 +32,12 @@ registerScreen("start", ({ root, store, go, openRoute, services }) => {
     h("span", { class: "big-title" }, t("start.tools")),
     h("span", { class: "big-line" }, t("start.toolsLine")),
     h("span", { class: "big-cta" }, t("start.go"), icon(ARROW)));
-  const fix = h("div", { class: "big-card is-soon", "aria-disabled": "true" },
+  const fix = h("button", { type: "button", class: "big-card is-go", dataset: { role: "start-fix" },
+    onclick: () => openFix({ store, openRoute, services, from: "start" }) },
     h("span", { class: "big-icon" }, icon(WRENCH)),
-    h("span", { class: "big-title" }, t("start.fix"), h("span", { class: "soon-badge" }, t("start.soon"))),
-    h("ul", { class: "soon-list" }, ["start.soon1", "start.soon2", "start.soon3"].map((k) => h("li", {}, t(k)))));
+    h("span", { class: "big-title" }, t("start.fix")),
+    h("span", { class: "big-line" }, t("start.fixLine")),
+    h("span", { class: "big-cta" }, t("start.go"), icon(ARROW)));
   const settings = h("button", { type: "button", class: "slim-card", onclick: () => openRoute("settings") },
     icon(GEAR), h("span", { class: "slim-text" }, h("b", {}, t("shell.settings")), h("span", {}, t("start.settingsLine"))), icon(CHEVRON));
   const recent = h("section", { class: "recent", hidden: true });
