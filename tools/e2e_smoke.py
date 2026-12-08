@@ -1818,14 +1818,14 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         # example stays in view while the list scrolls to its last card.
         assert "Point at a tool" in page.locator("[data-role=shop-demo]").inner_text()
         page.locator("[data-tool=sidebrace]").hover()
-        page.wait_for_selector("[data-role=shop-demo][data-tool=sidebrace] [data-role=tool-demo] svg .td-click")
+        page.wait_for_selector("[data-role=shop-demo][data-demo=sidebrace] [data-role=tool-demo] svg .td-click")
         demo_text = page.locator("[data-role=shop-demo]").inner_text()
         assert "Breakaway side brace" in demo_text and "wobble" in demo_text, demo_text
         page.locator("[data-tool=magnet]").focus()
-        page.wait_for_selector("[data-role=shop-demo][data-tool=magnet] [data-role=tool-demo]")
+        page.wait_for_selector("[data-role=shop-demo][data-demo=magnet] [data-role=tool-demo]")
         page.locator("[data-tool=knurl]").scroll_into_view_if_needed()
         page.locator("[data-tool=knurl]").hover()
-        page.wait_for_selector("[data-role=shop-demo][data-tool=knurl]")
+        page.wait_for_selector("[data-role=shop-demo][data-demo=knurl]")
         demo_box = page.locator("[data-role=shop-demo]").bounding_box()
         panel_box = page.locator(".panel-body").bounding_box()
         assert demo_box and panel_box and demo_box["y"] >= panel_box["y"] - 1 and demo_box["y"] + demo_box["height"] <= panel_box["y"] + panel_box["height"], (demo_box, panel_box)

@@ -403,11 +403,11 @@ function demoContent(id) {
 }
 
 function toolCards(go, store, services) {
-  const demo = h("div", { class: "shop-demo", dataset: { role: "shop-demo", tool: demoId ?? "" }, "aria-live": "polite" }, ...demoContent(demoId));
+  const demo = h("div", { class: "shop-demo", dataset: { role: "shop-demo", demo: demoId ?? "" }, "aria-live": "polite" }, ...demoContent(demoId));
   const showDemo = (id) => {
-    if (demo.dataset.tool === id) return;
+    if (demo.dataset.demo === id) return;
     demoId = id;
-    demo.dataset.tool = id;
+    demo.dataset.demo = id;
     demo.replaceChildren(...demoContent(id));
   };
   const card = (c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id },

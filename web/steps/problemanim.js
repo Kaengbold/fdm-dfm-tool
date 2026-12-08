@@ -487,7 +487,7 @@ export function toolDemo(id) {
       ring.setAttribute("cy", String(b.y + b.height / 2));
     } catch { /* not laid out (hidden): the centre will do */ }
   });
-  return h("figure", { class: "tool-demo", dataset: { role: "tool-demo", tool: id } },
+  return h("figure", { class: "tool-demo", dataset: { role: "tool-demo", demo: id } },
     art,
     h("span", { class: "tool-demo__badge", "aria-hidden": "true" },
       h("span", { class: "td-before" }, t("workshop.demo.before")),
