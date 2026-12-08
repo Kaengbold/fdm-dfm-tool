@@ -2502,6 +2502,15 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"bed anchor not exact in STEP: {notes}"
         done.append(f"{title} +{added_anc:.1f} mm³, exact in the STEP")
+        # Support pillar (T-691) under hook.step's hanging arm: stacked rings, separate body, exact in STEP.
+        _tools_open(page, site, "Wall hook", "hook.step")
+        title = _tools_place(page, "pillar", [0, 15, 5.5])
+        assert "support pillar" in title.lower(), title
+        added_pil = _tools_apply(page)
+        assert 40 < added_pil < 80, added_pil  # foot + Ø3.5 shaft + Ø1.2 tip under z=5.5
+        notes = _tools_step(page)
+        assert not notes, f"support pillar not exact in STEP: {notes}"
+        done.append(f"{title} +{added_pil:.1f} mm³, exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

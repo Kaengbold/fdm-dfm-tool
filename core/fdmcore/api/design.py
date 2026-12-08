@@ -584,6 +584,27 @@ def hand_bed_anchor(point, up, diameter: float | None = None, pad_layers: int | 
     return _hand(edit)
 
 
+def hand_support_pillar(point, up, diameter: float | None = None, z_gap: float | None = None,
+                        tip: float | None = None, foot: float | None = None, profile: dict | None = None) -> dict:
+    """The Tools mode's Support pillar (T-691): places a snap-off post with a wide bed foot (or narrow bottom
+    tip when landing on the part) and small contact cap stopping a snapped 1–2 layer Z gap below the clicked
+    downward overhang spot ``point``. Tagged ``role: "designed_support"``; exact stacked STEP cylinders."""
+    from ..handshapes import support_pillar_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    d = None if diameter in (None, "") else float(diameter)
+    zg = None if z_gap in (None, "") else float(z_gap)
+    tp = None if tip in (None, "") else float(tip)
+    ft = None if foot in (None, "") else float(foot)
+    edit = support_pillar_edit(
+        s.mesh, point, up, d, zg, tp, ft, p,
+        edit_id=_hand_id("support-pillar", [round(v, 2) for v in point], d, zg, tp, ft),
+    )
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

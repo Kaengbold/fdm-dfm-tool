@@ -1499,6 +1499,20 @@ def add_bed_anchor(point: list[float], output_path: str, up: list[float], diamet
 
 
 @server.tool()
+def add_support_pillar(point: list[float], output_path: str, up: list[float], diameter: float | None = None,
+                       z_gap: float | None = None, tip: float | None = None, foot: float | None = None,
+                       printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Support pillar (T-691): places a snap-off post with a wide bed foot and small
+    contact cap under a small downward overhang at ``point`` (part coordinates) for build direction ``up``,
+    stopping a snapped 1–2 layer Z gap below it. Saved as STL at ``output_path`` and loaded together as the part."""
+    edit = api.hand_support_pillar(point, up, diameter, z_gap, tip, foot, _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "diameter_mm": edit["diameter_mm"], "tip_mm": edit["tip_mm"], "foot_mm": edit["foot_mm"],
+            "height_mm": edit["height_mm"], "z_gap_mm": edit["z_gap_mm"], "on_bed": edit["on_bed"],
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1613,6 +1627,7 @@ API_TOOLS = {
     "hand_side_brace": "add_side_brace",
     "hand_support_walls": "add_support_walls",
     "hand_bed_anchor": "add_bed_anchor",
+    "hand_support_pillar": "add_support_pillar",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }
