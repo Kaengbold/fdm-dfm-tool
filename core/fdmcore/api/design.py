@@ -702,6 +702,24 @@ def hand_dovetail(point, up, kind: str = "rail", width: float = 16.0, length: fl
     return _hand(edit)
 
 
+def hand_cable_channel(points, up, diameter: float = 4.0, profile_kind: str = "snap", depth: float | None = None,
+                       profile: dict | None = None) -> dict:
+    """The Tools mode's Cable channel / snap-in wire groove (T-714): cuts an open U-trough or 45° snap-in wire
+    groove along the clicked multi-point path ``points`` (2–12 spots on one flat face, part coordinates) for a
+    Ø``diameter`` mm cable. Exact prisms + revolved corners for STEP."""
+    from ..handshapes import cable_channel_edit
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    pts = [[float(v) for v in q] for q in points]
+    dep = None if depth in (None, "") else float(depth)
+    edit = cable_channel_edit(
+        s.mesh, pts, up, float(diameter), profile_kind, dep, p,
+        edit_id=_hand_id("cable", [[round(v, 2) for v in q] for q in pts], round(float(diameter), 2), profile_kind, dep),
+    )
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while

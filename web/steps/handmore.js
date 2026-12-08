@@ -909,4 +909,69 @@ const dovetailPlace = createPlacement(dovetailTool, { pattern: true });
 dovetailTool.fresh = () => ({ point: null });
 dovetailTool.onPick = (hit, store, services) => dovetailPlace.pick(hit, store, services);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool, labelplate: labelPlateTool, alignpeg: alignPegTool, dovetail: dovetailTool };
+// ---------- Cable channel / snap-in wire groove (T-714) ----------
+
+const cableState = { profileKind: "snap", diameter: 4, depth: null, points: [], edit: null, error: null, busy: false };
+const cableReady = () => cableState.points.length >= 2;
+export const cableTool = makeTool("cable", cableState,
+  (s, services) => call(services, "hand_cable_channel", {
+    points: cableState.points, up: TOOLS_UP, diameter: cableState.diameter,
+    profile_kind: cableState.profileKind, depth: cableState.depth, profile: toolsProfile(s),
+  }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const set = (patch) => { Object.assign(st, patch); if (cableReady()) tool.ask(store, services); else services.rerender(); };
+    const optNum = (key, label, opts) => NumberField({
+      label, value: st[key] ?? "", units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null)) set({ [key]: v }); },
+    });
+    body.append(
+      h("p", { class: "ui-hint" }, t("hand.cable.how")),
+      SegmentedControl({
+        label: t("hand.cable.profile"), size: "small", value: st.profileKind,
+        options: ["snap", "open"].map((v) => ({ value: v, label: t(`hand.cable.${v}`) })),
+        onChange: (v) => set({ profileKind: v }),
+      }),
+      h("p", { class: "ui-hint" }, t(`hand.cable.${st.profileKind}.line`)),
+      h("div", { class: "shop-fields" },
+        NumberField({
+          label: t("hand.cable.diameter"), value: st.diameter, min: 1.5, max: 15, units: [{ value: "mm", label: "mm" }],
+          onChange: (v) => { if (v != null && v !== st.diameter) set({ diameter: v }); },
+        }),
+        optNum("depth", t("hand.cable.depth"), { min: 1.5, max: 25 })),
+      h("p", { class: "ui-hint" }, t("hand.cable.depthHint")),
+    );
+    cablePlace.render({ body, store, services });
+    const prompt = st.points.length === 0 ? t("hand.cable.pickStart")
+      : st.points.length === 1 ? t("hand.cable.pickNext")
+      : t("hand.cable.pickMore", { count: st.points.length });
+    status(tool, body, store, services, prompt);
+    if (st.points.length) {
+      body.append(h("div", { class: "row" },
+        Button({
+          label: t("hand.cable.undoPoint"), size: "small", variant: "ghost",
+          onClick: () => {
+            st.points = st.points.slice(0, -1);
+            if (cableReady()) tool.ask(store, services);
+            else { st.edit = null; st.error = null; if (!st.points.length) cablePlace.clear(); services.rerender(); }
+          },
+        }),
+        Button({
+          label: t("hand.cable.clear"), size: "small", variant: "ghost",
+          onClick: () => { tool.reset(services); services.rerender(); },
+        })));
+    }
+  });
+const cablePlace = createPlacement(cableTool, {
+  getPoint: (st) => st.points.at(-1) ?? null,
+  setPoint: (st, pt) => { if (st.points.length) st.points = [...st.points.slice(0, -1), pt]; },
+  ready: cableReady,
+});
+cableTool.fresh = () => ({ points: [] });
+cableTool.onPick = (hit, store, services) => {
+  if (cableState.points.length >= 12) return;
+  cableState.points = [...cableState.points, hit.point];
+  cablePlace.pick(hit, store, services);
+};
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool, labelplate: labelPlateTool, alignpeg: alignPegTool, dovetail: dovetailTool, cable: cableTool };

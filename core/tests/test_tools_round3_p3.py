@@ -319,3 +319,85 @@ def test_dovetail_step_exact_and_mcp(tmp_path):
     assert res["edits"]["dt-slot"]["exact"]["notes"][0]["how"] == "exact"
     assert res["edits"]["dt-slot"]["exact"]["valid"] and res["edits"]["dt-slot"]["exact"]["dV"] < -700.0
     assert res["written"]["valid"]
+
+
+# ---------------------------------------------------------------- T-714 cable channel / snap-in wire groove
+
+
+def test_cable_channel_snap_open_bend_and_warnings():
+    from fdmcore.booleans import apply_edits
+    from fdmcore.profile import Profile
+
+    m = _box(60.0, 50.0, 15.0)
+    # 1. 3-point L-bend snap-in wire groove for Ø4 mm cable on top face (PLA warns; PETG clean)
+    pts = [[-15.0, -8.0, 15.0], [5.0, -8.0, 15.0], [5.0, 10.0, 15.0]]
+    snap_pla = handshapes.cable_channel_edit(m, pts, [0, 0, 1], diameter=4.0, profile_kind="snap")
+    assert snap_pla["op"] == "cut"
+    assert snap_pla["segments"] == 2
+    assert snap_pla["mouth_mm"] < 4.0 < snap_pla["width_mm"]
+    assert snap_pla["length_mm"] == pytest.approx(38.0, abs=0.2)
+    assert any("pla" in w.lower() for w in snap_pla["warnings"])
+    # 2 straight prisms + 1 revolved corner joint
+    kinds = [s["kind"] for s in snap_pla["intent"]["shapes"]]
+    assert kinds == ["prism", "prism", "revol"]
+    snap_pla["placed_by_user"] = True
+    refused = []
+    out_s = apply_edits(m, [snap_pla], refused)
+    assert not refused
+    assert m.volume() - out_s.volume() > 500.0
+
+    # PETG gets no brittle-PLA warning
+    petg = Profile.from_dict({"material": "petg"})
+    snap_petg = handshapes.cable_channel_edit(m, pts, [0, 0, 1], diameter=4.0, profile_kind="snap", profile=petg)
+    assert not snap_petg["warnings"]
+
+    # 2. Horizontal open trough on a vertical side wall adds 45° support-free roof automatically
+    tall = _box(50.0, 20.0, 30.0)
+    side_open = handshapes.cable_channel_edit(
+        tall, [[-15.0, -10.0, 15.0], [15.0, -10.0, 15.0]], [0, 0, 1], diameter=4.0, profile_kind="open",
+    )
+    assert side_open["side_roof"] is True
+    side_open["placed_by_user"] = True
+    refused = []
+    out_side = apply_edits(tall, [side_open], refused)
+    assert not refused
+    assert tall.volume() - out_side.volume() > 500.0
+
+    # 3. Thin wall refusal and off-face point refusal
+    thin = _box(50.0, 40.0, 3.0)
+    with pytest.raises(ValueError, match="thick"):
+        handshapes.cable_channel_edit(thin, [[-10.0, 0.0, 3.0], [10.0, 0.0, 3.0]], [0, 0, 1], diameter=4.0)
+    with pytest.raises(ValueError, match="same flat face"):
+        handshapes.cable_channel_edit(m, [[-10.0, 0.0, 15.0], [10.0, 0.0, 10.0]], [0, 0, 1], diameter=4.0)
+
+
+def test_cable_channel_step_exact_and_mcp(tmp_path):
+    pytest.importorskip("mcp")
+    pytest.importorskip("manifold3d")
+    from fdmcore import mcp_server as mcp
+
+    mcp.load_part(str(SAMPLES / "hole_block.stl"))
+    out_stl = tmp_path / "cable.stl"
+    # hole_block is 40x40x40 (z=0..40) or similar; test on solid_block via box / load_part on l_bracket.stl?
+    # l_bracket base is 5 mm thick -> Ø2.5 mm open trough (depth 2.8 mm + 1.0 back = 3.8 <= 5.0)
+    mcp.load_part(str(SAMPLES / "l_bracket.stl"))
+    r = mcp.add_cable_channel([[-5.0, -8.0, 5.0], [15.0, -8.0, 5.0], [15.0, 6.0, 5.0]], str(out_stl), [0, 0, 1],
+                              diameter=2.5, profile_kind="open")
+    assert r["segments"] == 2 and r["length_mm"] > 30.0
+    assert load_stl(out_stl.read_bytes()).face_count > 0
+
+    solid_box = _box(40.0, 30.0, 20.0)
+    snap = handshapes.cable_channel_edit(
+        solid_box, [[-14.0, -6.0, 20.0], [4.0, -6.0, 20.0], [4.0, 8.0, 20.0]], [0, 0, 1],
+        diameter=4.0, profile_kind="snap", edit_id="cc-snap",
+    )
+    open_ch = handshapes.cable_channel_edit(
+        solid_box, [[-14.0, 0.0, 0.0], [14.0, 0.0, 0.0]], [0, 0, 1],
+        diameter=4.0, profile_kind="open", edit_id="cc-open",
+    )
+    res = _run_brep_step(FIXTURES / "solid_block.step", [snap, open_ch], tmp_path)
+    assert res["edits"]["cc-snap"]["exact"]["notes"][0]["how"] == "exact"
+    assert res["edits"]["cc-snap"]["exact"]["valid"] and res["edits"]["cc-snap"]["exact"]["dV"] < -450.0
+    assert res["edits"]["cc-open"]["exact"]["notes"][0]["how"] == "exact"
+    assert res["edits"]["cc-open"]["exact"]["valid"] and res["edits"]["cc-open"]["exact"]["dV"] < -450.0
+    assert res["written"]["valid"]
