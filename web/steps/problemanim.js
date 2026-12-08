@@ -465,10 +465,10 @@ export function toolPicture(id) {
     h("figcaption", { class: "tool-pic__cap" }, t(`hand.pic.${id}`)));
 }
 
-// The parts of a tool scene that are the change itself; the rest is the part as it was (T-717).
+// The parts of a tool scene that are the change itself; the rest is the part as it was (T-728).
 const CHANGE = ".pa-fix-add, .pa-fix-cut, .tp-drop-piece, .tp-wall-ring, .tp-accent-arrow, .tp-pause-line, .tp-layer-line, .tp-pin";
 
-/** Looping worked example for the tool list (T-717): the part as it is, a click where the tool goes, then the part
+/** Looping worked example for the tool list (T-728): the part as it is, a click where the tool goes, then the part
  * with the change, so "what does this do?" is answered before the tool is opened. Same drawing as the open tool's
  * picture; CSS runs the loop (and shows the result still when the user asks for less motion). */
 export function toolDemo(id) {

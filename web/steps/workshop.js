@@ -72,7 +72,7 @@ export const TOOL_CARDS = [
 const GROUPS = ["strong", "print", "fit", "label"];
 const isInsideTool = (id) => Boolean(TOOL_CARDS.find((c) => c.hand === id)?.inside);
 let active = null; // the hand tool open in the panel (TOOLS key)
-let demoId = null; // the tool whose example plays above the tool list (T-717); kept across re-renders
+let demoId = null; // the tool whose example plays above the tool list (T-728); kept across re-renders
 let wired = false;
 let settingView = false;
 let lastPick = null; // {point, normal} of the last surface pick for the open tool (Cut view anchor, T-682)
@@ -395,7 +395,7 @@ function viewBar(services) {
   return wrap;
 }
 
-/** The example box above the tool list (T-717): pointing at or tabbing to a card plays that tool's worked example
+/** The example box above the tool list (T-728): pointing at or tabbing to a card plays that tool's worked example
  * (part, click, result) with a sentence on how it works. Updated in place, so hovering never re-renders the panel. */
 function demoContent(id) {
   if (!id) return [h("p", { class: "shop-demo__hint" }, t("workshop.demo.hint"))];

@@ -1814,7 +1814,7 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         card_count = page.locator("[data-role=shop-tools] [data-tool]").count()
         icon_count = page.locator("[data-role=shop-tools] [data-tool] svg[data-icon]").count()
         assert card_count >= 20 and icon_count == card_count, (card_count, icon_count)
-        # T-717: pointing at a card plays its worked example above the list; keyboard focus does the same, and the
+        # T-728: pointing at a card plays its worked example above the list; keyboard focus does the same, and the
         # example stays in view while the list scrolls to its last card.
         assert "Point at a tool" in page.locator("[data-role=shop-demo]").inner_text()
         page.locator("[data-tool=sidebrace]").hover()

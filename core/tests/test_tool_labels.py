@@ -119,7 +119,7 @@ def test_every_tool_card_has_icon_picture_and_message_key():
 
 
 def test_tool_card_lines_are_short_and_plain():
-    """T-717: the line under each tool card says what it does in one short, plain sentence (hobbyists, not engineers);
+    """T-728: the line under each tool card says what it does in one short, plain sentence (hobbyists, not engineers);
     the how-it-works detail lives in the example shown on hover."""
     ws = (ROOT / "web" / "steps" / "workshop.js").read_text(encoding="utf-8")
     card_ids = re.findall(r'id:\s*"([^"]+)"', re.search(r"export const TOOL_CARDS = \[(.*?)\];", ws, re.S).group(1))

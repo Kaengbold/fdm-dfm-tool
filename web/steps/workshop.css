@@ -9,7 +9,7 @@
 .shop-tool { display: grid; gap: var(--s-1); align-content: start; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r);
   background: var(--surface-raised); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .shop-tool:hover { border-color: var(--accent); background: var(--accent-soft); }
-/* T-717: the worked example of the tool under the pointer (or keyboard focus), kept in view while the list scrolls. */
+/* T-728: the worked example of the tool under the pointer (or keyboard focus), kept in view while the list scrolls. */
 .shop-demo { position: sticky; top: 0; z-index: 2; display: grid; grid-template-rows: 72px minmax(0, 1fr); gap: var(--s-2);
   height: 176px; overflow: hidden; padding: var(--s-2) var(--s-3); border: 1px solid var(--line); border-radius: var(--r);
   background: var(--surface-raised); }  /* a fixed height, so pointing at a card never moves the cards */
