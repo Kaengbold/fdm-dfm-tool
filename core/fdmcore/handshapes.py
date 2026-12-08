@@ -3563,7 +3563,7 @@ def _ds_z_gap(profile, override: float | None = None) -> tuple[float, int]:
     lh = float(profile.layer_height) if profile else 0.2
     raw = float(override) if override is not None else float(DS.get(_ds_mat_key(profile), DS["default"]))
     raw = float(np.clip(raw, lh, max(0.60, 3.0 * lh)))
-    n_layers = max(1, int(round(raw / lh)))
+    n_layers = max(1, int(np.floor(raw / lh + 0.5 + 1e-6)))  # round half-up so 0.30 mm @ 0.20 mm layers -> 2 layers
     return round(n_layers * lh, 4), n_layers
 
 
@@ -3810,5 +3810,220 @@ def side_brace_edit(mesh: Mesh, point, up, thickness: float | None = None, reach
     edit.update(
         thickness_mm=thick, reach_mm=info1["reach_mm"], height_mm=info1["height_mm"],
         xy_gap_mm=gap, tines=total_tines, sides=sides_made, warnings=warnings,
+    )
+    return edit
+
+
+# ---------------------------------------------------------------- T-689 breakaway support walls
+
+
+SUPPORT_WALL_THICK_RANGE = (0.8, 2.5)
+SUPPORT_WALL_SPACING_RANGE = (4.0, 16.0)
+SUPPORT_WALL_XY_RANGE = (0.3, 1.5)
+
+
+def _is_closed_cavity_under(fr: PrintFrame, ceiling: Polygon, zc: float, lh: float) -> bool:
+    """True when the void under ``ceiling`` is enclosed on all sides by the part down to a floor (trapped support)."""
+    from .slicer import parts, section
+
+    if ceiling.area < 1.0:
+        return False
+    zs = np.linspace(max(0.1, zc - max(0.3, lh)), max(0.05, lh / 2), max(4, min(20, int(zc / max(lh, 0.2)))))
+    for z in zs:
+        g = section(fr.mesh.triangles, float(z))
+        if g.is_empty:
+            return False  # opens to the bed
+        void = _safe_overlay(shapely.difference, ceiling, g)
+        if void.area < 0.05 * ceiling.area:
+            return True  # reached a floor while staying enclosed
+        filled = shapely.union_all([Polygon(p.exterior) for p in parts(g)])
+        if _safe_overlay(shapely.difference, void, filled).area > 0.05 * void.area:
+            return False  # opens to the outside
+    return False  # reaches the bed
+
+
+def support_walls_edit(mesh: Mesh, point, up, z_gap: float | None = None, spacing: float | None = None,
+                       thickness: float | None = None, xy_gap: float | None = None, connect_base: bool = True,
+                       profile=None, edit_id: str = "hand-support-walls") -> dict:
+    """Breakaway support walls under a flat overhang (T-689, research/designed_supports.md §5 Rank 2):
+    places a comb of thin parallel vertical walls under the clicked downward face with a snapped 1–2 layer
+    Z gap at the top (wider for PETG), XY clearance from adjacent walls, and an optional 2-layer connecting
+    pad on the bed. Tagged ``role: "designed_support"``; exact STEP prisms."""
+    from .additions import extrude
+    from .features import _edit, _intent, _polygon_prism
+    from .slicer import section
+
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    fr = PrintFrame(mesh, up)
+    p = fr.to_print(point)
+    lh = float(profile.layer_height) if profile else 0.2
+    nozzle = float(profile.nozzle) if profile else 0.4
+    max_bridge = float(profile.material["max_bridge_mm"]) if profile else 15.0
+    DS = _ds_thresholds()["support_walls"]
+
+    hit = _ceiling_at(fr.mesh, p, lh)
+    if hit is None:
+        raise ValueError("Click a flat downward-facing overhang or bridge underside")
+    zc, ceiling = hit
+    if zc <= 2.0 * lh + 0.1:
+        raise ValueError("This underside sits right on the bed and needs no support walls")
+    if _is_closed_cavity_under(fr, ceiling, zc, lh):
+        raise ValueError("This overhang sits inside a closed cavity — breakaway walls printed there couldn't be removed")
+
+    gap_z, gap_layers = _ds_z_gap(profile, z_gap)
+    gap_xy = _ds_xy_gap(profile, "xy_gap_wall_mm", xy_gap, *SUPPORT_WALL_XY_RANGE)
+    thick = round(float(np.clip(thickness if thickness is not None else DS["thickness_mm"] * (nozzle / 0.4),
+                                *SUPPORT_WALL_THICK_RANGE)), 2)
+    default_space = min(float(DS["spacing_mm"]), max(4.0, 0.5 * max_bridge))
+    space = round(float(np.clip(spacing if spacing is not None else default_space, *SUPPORT_WALL_SPACING_RANGE)), 2)
+    pad_h = _snap_layers(DS["base_pad_layers"] * lh, lh, min_layers=1)
+
+    z_top = round(zc - gap_z, 4)
+    if z_top < max(0.6, 2.0 * lh):
+        raise ValueError("This overhang is too low above the bed for breakaway support walls")
+
+    # Stay gap_xy clear of any solid wall immediately below the overhang.
+    below = section(fr.mesh.triangles, max(0.05, zc - max(0.25, gap_z)))
+    ceil_trim = ceiling.buffer(-0.15, quad_segs=QUAD)
+    if ceil_trim.is_empty or ceil_trim.area < 1.0:
+        ceil_trim = ceiling
+    zone = _safe_overlay(shapely.difference, ceil_trim, below.buffer(gap_xy, quad_segs=QUAD)) if not below.is_empty else ceil_trim
+    if zone.is_empty or zone.area < 2.0:
+        raise ValueError("Not enough clear space under this overhang for breakaway support walls")
+
+    # Pick strip axes from ceiling's minimum rotated rectangle: walls run parallel to v, spaced along u.
+    rect = ceiling.minimum_rotated_rectangle
+    rc = np.asarray(rect.exterior.coords)[:4]
+    e0, e1 = rc[1] - rc[0], rc[2] - rc[1]
+    l0, l1 = float(np.linalg.norm(e0)), float(np.linalg.norm(e1))
+    if l0 < 1e-6 or l1 < 1e-6:
+        u_dir, v_dir = np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    elif l0 >= l1:
+        u_dir, v_dir = e0 / l0, e1 / l1
+    else:
+        u_dir, v_dir = e1 / l1, e0 / l0
+    if u_dir[0] * v_dir[1] - u_dir[1] * v_dir[0] < 0:
+        v_dir = -v_dir
+
+    pts_z = shapely.get_coordinates(zone)
+    us, vs = pts_z @ u_dir, pts_z @ v_dir
+    u0, u1 = float(us.min()), float(us.max())
+    v0, v1 = float(vs.min()), float(vs.max())
+    span_u = u1 - u0
+    n_walls = max(2, int(np.ceil(max(span_u - thick, 0.0) / space)) + 1) if span_u > thick + 1.5 else 1
+    u_centers = ([0.5 * (u0 + u1)] if n_walls == 1
+                 else np.linspace(u0 + thick / 2.0, u1 - thick / 2.0, n_walls).tolist())
+
+    pieces, shapes = [], []
+    wall_count = 0
+    on_part_count = 0
+    bed_wall_strips = []
+    min_z_bot = z_top
+
+    for uc in u_centers:
+        band = Polygon([
+            u_dir * (uc - thick / 2.0) + v_dir * (v0 - 1.0),
+            u_dir * (uc + thick / 2.0) + v_dir * (v0 - 1.0),
+            u_dir * (uc + thick / 2.0) + v_dir * (v1 + 1.0),
+            u_dir * (uc - thick / 2.0) + v_dir * (v1 + 1.0),
+        ])
+        cut = _safe_overlay(shapely.intersection, zone, band)
+        for strip in _parts(cut):
+            if strip.area < 0.4:
+                continue
+            strip = shapely.geometry.polygon.orient(strip.simplify(0.05, preserve_topology=True), 1.0)
+            if strip.is_empty or not strip.is_valid or strip.area < 0.4:
+                continue
+            # Check whether this strip reaches the bed or lands on a lower shelf of the part.
+            coords = np.asarray(strip.exterior.coords)[:-1]
+            rp = strip.representative_point()
+            probes = [np.array([rp.x, rp.y])]
+            if len(coords) >= 2:
+                probes.append(coords[0] * 0.8 + np.array([rp.x, rp.y]) * 0.2)
+                probes.append(coords[len(coords) // 2] * 0.8 + np.array([rp.x, rp.y]) * 0.2)
+            floor_z = 0.0
+            for qxy in probes:
+                dn = [z_top - 0.05 - dist for dist, _ in ray_hits(fr.mesh, np.array([qxy[0], qxy[1], z_top - 0.05]),
+                                                                  np.array([0.0, 0.0, -1.0])) if dist > 0.02]
+                above = [zh for zh in dn if 0.25 < zh < z_top - 0.2]
+                if above:
+                    floor_z = max(floor_z, max(above))
+            if floor_z > 0.25:
+                z_bot = round(floor_z + gap_z, 4)
+                on_part_count += 1
+            else:
+                z_bot = 0.0
+                bed_wall_strips.append(strip)
+            if z_top - z_bot < max(0.6, 2.0 * lh):
+                continue
+            tris = extrude(strip, z_bot, z_top)
+            if tris is None or not len(tris):
+                continue
+            pieces.append(fr.to_part(tris))
+            shapes.append(_polygon_prism(strip, fr.to_part, z_bot, z_top, add=True))
+            wall_count += 1
+            min_z_bot = min(min_z_bot, z_bot)
+
+    if wall_count == 0:
+        raise ValueError("Not enough vertical room under this overhang for breakaway support walls")
+
+    # Optional 2-layer connecting pad on the bed so all walls stand together and peel off as one comb.
+    connected = False
+    if connect_base and bed_wall_strips:
+        first_layer = section(fr.mesh.triangles, min(0.5 * lh, 0.1))
+        bed_clear = (_safe_overlay(shapely.difference, ceil_trim, first_layer.buffer(gap_xy, quad_segs=QUAD))
+                     if not first_layer.is_empty else ceil_trim)
+        if not bed_clear.is_empty:
+            for pad_poly in _parts(bed_clear):
+                if pad_poly.area < 2.0:
+                    continue
+                if not any(pad_poly.intersects(s) for s in bed_wall_strips):
+                    continue
+                pad_poly = shapely.geometry.polygon.orient(pad_poly.simplify(0.05, preserve_topology=True), 1.0)
+                if pad_poly.is_empty or not pad_poly.is_valid:
+                    continue
+                tris = extrude(pad_poly, 0.0, pad_h)
+                if tris is None or not len(tris):
+                    continue
+                pieces.append(fr.to_part(tris))
+                shapes.append(_polygon_prism(pad_poly, fr.to_part, 0.0, pad_h, add=True))
+                connected = True
+
+    # Support coverage box in part coords: spans the ceiling's XY footprint from min_z_bot to z_top so the
+    # short bridges between walls count as supported on re-check (T-687).
+    bx0, by0, bx1, by1 = ceiling.bounds
+    cov_corners = np.array([
+        fr.to_part([x, y, z])
+        for x in (bx0, bx1) for y in (by0, by1) for z in (min_z_bot, z_top)
+    ])
+    cov_box = [cov_corners.min(axis=0).round(4).tolist(), cov_corners.max(axis=0).round(4).tolist()]
+
+    warnings: list[str] = []
+    if _is_tpu(profile):
+        warnings.append("Flexible filament welds strongly — plan to cut these walls away with flush cutters instead of snapping")
+    if on_part_count:
+        warnings.append(f"{on_part_count} wall{'s' if on_part_count != 1 else ''} rest above a lower face of the part with a {gap_z:.2f} mm gap underneath too")
+    warnings.append(f"Top gap is baked to {gap_z:.2f} mm ({gap_layers} layer{'s' if gap_layers != 1 else ''} at {lh:g} mm layers) — slice at {lh:g} mm with supports off")
+
+    title = f"Breakaway support walls ({wall_count} walls, {gap_z:.2f} mm gap)"
+    desc = (f"Places {wall_count} thin parallel wall{'s' if wall_count != 1 else ''} ({thick:g} mm thick, ~{space:g} mm apart) "
+            f"under the overhang at {zc:.1f} mm, stopping {gap_z:.2f} mm ({gap_layers} layer{'s' if gap_layers != 1 else ''}) short "
+            f"of the underside and {gap_xy:.2f} mm clear of side walls"
+            + (", tied together on a thin bed pad." if connected else ".")
+            + " Slice with supports turned off and snap the comb out by hand.")
+    edit = _edit(
+        edit_id, "hand_support_walls", title, desc, pieces, op="add", param=None,
+        intent=_intent("rib", {
+            "wall_count": wall_count, "z_gap_mm": gap_z, "gap_layers": gap_layers,
+            "spacing_mm": space, "thickness_mm": thick, "xy_gap_mm": gap_xy,
+            "connect_base": connected, "ceiling_z_mm": round(zc, 2),
+        }, shapes),
+        role="designed_support",
+        support_meta={"kind": "support_walls", "boxes": [cov_box], "z_gap_mm": gap_z, "xy_pad_mm": max(0.8, gap_xy + 0.3)},
+    )
+    edit.update(
+        wall_count=wall_count, z_gap_mm=gap_z, gap_layers=gap_layers, spacing_mm=space,
+        thickness_mm=thick, xy_gap_mm=gap_xy, connect_base=connected, ceiling_z_mm=round(zc, 2),
+        warnings=warnings,
     )
     return edit

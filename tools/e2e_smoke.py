@@ -2481,6 +2481,18 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"side brace not exact in STEP: {notes}"
         done.append(f"{title} +{added_brace:.0f} mm³ (tipping dropped), exact in the STEP")
+        # Breakaway support walls (T-689) on mushroom.step: overhang reads as supported after re-check, exact in STEP.
+        _tools_open(page, site, "Mushroom", "mushroom.step")
+        assert "support" in page.locator("[data-role=shop-problems]").inner_text().lower()
+        title = _tools_place(page, "supportwalls", [12, 12, 20])
+        assert "support walls" in title.lower(), title
+        added_walls = _tools_apply(page)
+        assert added_walls > 2000, added_walls
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        assert "supported underside" not in page.locator("[data-role=shop-problems]").inner_text().lower()
+        notes = _tools_step(page)
+        assert not notes, f"support walls not exact in STEP: {notes}"
+        done.append(f"{title} +{added_walls:.0f} mm³ (overhang supported), exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:

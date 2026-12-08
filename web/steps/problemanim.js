@@ -171,6 +171,7 @@ export const TOOL_ICONS = {
   footchamfer: ["M4 19h16", "M7 19l-2-2V6h14v11l-2 2z"],
   bridge: ["M4 6h16v13H4z", "M8 19v-6h8v6", "M10 13V6h4v7", "M8 13h8"],
   sidebrace: ["M6 19V5h4v14z", "M12 19V7l7 12z", "M10 10h2", "M10 14h2", "M4 19h16"],
+  supportwalls: ["M4 5h16v4H4z", "M6 19v-8", "M10 19v-8", "M14 19v-8", "M18 19v-8", "M5 19h14"],
   vent: ["M4 6l16 0", "M5 10l4-2 4 2v4l-4 2-4-2z", "M13 10l4-2 2 1v6l-2 1-4-2z"],
   tolerances: ["M8 5v14", "M16 5v14", "M8 12h8", "M10 9l-2 3 2 3", "M14 9l2 3-2 3"],
   hole: ["M4 5h16v14H4z", "M9 5v9h6V5", "M9 14l3 2 3-2"],
@@ -273,6 +274,15 @@ function drawToolScene(id) {
         s("rect", { x: 92, y: 24, width: 10, height: 3, class: "pa-fix-add" }),
         s("rect", { x: 92, y: 38, width: 10, height: 3, class: "pa-fix-add" }),
         s("rect", { x: 92, y: 52, width: 10, height: 3, class: "pa-fix-add" }));
+    case "supportwalls":
+      return svg(base,
+        s("line", { x1: 16, y1: 64, x2: 204, y2: 64, class: "pa-bed" }),
+        s("path", { d: "M38 64 L38 14 L182 14 L182 26 L68 26 L68 64 Z", class: "pa-part" }),
+        s("rect", { x: 78, y: 31, width: 6, height: 30, class: "pa-fix-add" }),
+        s("rect", { x: 108, y: 31, width: 6, height: 30, class: "pa-fix-add" }),
+        s("rect", { x: 138, y: 31, width: 6, height: 30, class: "pa-fix-add" }),
+        s("rect", { x: 168, y: 31, width: 6, height: 30, class: "pa-fix-add" }),
+        s("rect", { x: 76, y: 60, width: 100, height: 4, class: "pa-fix-add" }));
     case "vent":
       return svg(base,
         s("rect", { x: 34, y: 12, width: 152, height: 52, rx: 4, class: "pa-part" }),
@@ -556,6 +566,14 @@ export function ghostLabels(toolId, edit, translate = t) {
       }
       if (edit.xy_gap_mm != null && edit.tines != null) {
         push(translate("hand.label.gapTabs", { gap: fmt2(edit.xy_gap_mm), count: edit.tines }), "info");
+      }
+      break;
+    case "supportwalls":
+      if (edit.wall_count != null && edit.spacing_mm != null) {
+        push(translate("hand.label.supportWalls", { count: edit.wall_count, spacing: fmt1(edit.spacing_mm) }), "main");
+      }
+      if (edit.z_gap_mm != null && edit.gap_layers != null) {
+        push(translate("hand.label.zGapLayers", { mm: fmt2(edit.z_gap_mm), count: edit.gap_layers }), "info");
       }
       break;
     default:
