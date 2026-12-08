@@ -56,7 +56,8 @@ same (`fdmdfm --help`; JSON on stdout, errors as one line on stderr).
   breaks.
 - Strength, warping and heat are **rough estimates** from a coarse simulation: good for comparing
   options, not for safety-critical parts. `fine=True` or a sliced G-code (`load_gcode`,
-  `detailed_strength`) gets closer.
+  `detailed_strength`) gets closer. `detailed_strength(heat=True)` includes cooling only when the material's
+  heat model is tuned (sag and snap tests); otherwise its cold-joint note is a rough hint, not a result.
 - Severity: "problem" (fix it before printing), "warn" (check it), "info" (a tip).
 
 ## Talking to the user
