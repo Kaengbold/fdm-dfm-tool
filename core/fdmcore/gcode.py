@@ -861,43 +861,50 @@ def deposit(tp: Toolpath, grid: VoxelGrid, elems: np.ndarray, to_grid) -> dict:
     printed (s). ``to_grid(points or directions, is_direction)`` maps printer coordinates to the
     grid's frame.
 
-    Each extruded line is spread across three transverse offsets (−w/3, 0, +w/3) of its real bead
-    width w = volume / (length · layer_height) in printer XY: otherwise on fine grids (h ≲ 0.5 mm)
-    a zero-width centreline leaves fake empty gaps between adjacent walls and in thin outer voxels."""
+    Each line is cut into pieces (at most h/3 long, two strips across its real bead width
+    w = volume / (length · layer_height)), and each piece is a small box of that length, half the
+    width and the layer's height. Its plastic is split between the cubes the box overlaps, in
+    proportion to the overlap along each grid axis. Giving a piece wholly to the cube its centre falls
+    in made surface cubes swing between ~0.6 and ~1.2 of the plastic their room holds, depending on
+    where the lines happened to fall against the grid (T-720)."""
     which = tp.part()
     a, b = bead_centres(tp)
     a, b = a[which], b[which]
     d = b - a
     length = np.linalg.norm(d, axis=1)
-    n_seg = np.maximum(np.ceil(length / (grid.h / 2)).astype(int), 1)
+    n_seg = np.maximum(np.ceil(length / (grid.h / 3)).astype(int), 1)
     seg = np.repeat(np.arange(len(a)), n_seg)
     k = np.arange(n_seg.sum()) - np.repeat(np.cumsum(n_seg) - n_seg, n_seg)
     f = (k + 0.5) / n_seg[seg]
     idx_tp = np.flatnonzero(which)[seg]
     pts0 = a[seg] + d[seg] * f[:, None]
     dirs0 = d[seg] / np.maximum(length[seg], 1e-12)[:, None]
-    vol0 = tp.volume[idx_tp] / n_seg[seg]
-    kind0 = tp.kind[idx_tp]
-    time0 = tp.t0[idx_tp] + (tp.t1[idx_tp] - tp.t0[idx_tp]) * f
-    width = np.clip(tp.volume[idx_tp] / (np.maximum(length[seg], 1e-6) * np.maximum(tp.layer_height[idx_tp], 0.05)), 0.1, 2.0)
+    lh = np.maximum(tp.layer_height[idx_tp], 0.05)
+    width = np.clip(tp.volume[idx_tp] / (np.maximum(length[seg], 1e-6) * lh), 0.1, 2.0)
     perp = np.stack([-dirs0[:, 1], dirs0[:, 0], np.zeros_like(dirs0[:, 0])], axis=1)
     pnorm = np.linalg.norm(perp, axis=1, keepdims=True)
     perp = np.where(pnorm > 1e-9, perp / np.maximum(pnorm, 1e-9), 0.0)
-    offsets = (-1.0 / 3.0, 0.0, 1.0 / 3.0)
+    offsets = (-0.25, 0.25)  # the middles of the bead's two halves
+    pieces = len(pts0)
     pts = to_grid(np.concatenate([pts0 + perp * (off * width[:, None]) for off in offsets], axis=0), False)
-    dirs = to_grid(np.tile(dirs0, (len(offsets), 1)), True)
-    vol_all = np.tile(vol0 / len(offsets), len(offsets))
-    kind_all = np.tile(kind0, len(offsets))
-    time_all = np.tile(time0, len(offsets))
-    idx = grid.index_of(pts)
+    # The piece's box (length × w/2 × layer height), measured along each grid axis.
+    along, across, up = to_grid(dirs0, True), to_grid(perp, True), to_grid(np.array([[0.0, 0.0, 1.0]]), True)
+    half = 0.5 * (np.abs(along) * (length[seg] / n_seg[seg])[:, None] + np.abs(across) * (width / 2)[:, None]
+                  + np.abs(up) * lh[:, None])
+    src, cell, share = _split_boxes(grid, pts, np.tile(half, (len(offsets), 1)))
+    piece = src % pieces
+    e = np.full(len(src), -1)
     shape = np.array(grid.solid.shape)
-    ok = np.all((idx >= 0) & (idx < shape), axis=1)
+    ok = np.all((cell >= 0) & (cell < shape), axis=1)
     elem_id = np.full(grid.solid.shape, -1)
     elem_id[tuple(elems.T)] = np.arange(len(elems))
-    e = np.full(len(pts), -1)
-    e[ok] = elem_id[tuple(idx[ok].T)]
+    e[ok] = elem_id[tuple(cell[ok].T)]
+    vol_all = tp.volume[idx_tp][piece] / n_seg[seg][piece] / len(offsets) * share
     hit = e >= 0
-    e, vol, dirs, kind, time = e[hit], vol_all[hit], dirs[hit], kind_all[hit], time_all[hit]
+    e, vol, piece = e[hit], vol_all[hit], piece[hit]
+    dirs = to_grid(dirs0[piece], True)
+    kind = tp.kind[idx_tp][piece]
+    time = (tp.t0[idx_tp] + (tp.t1[idx_tp] - tp.t0[idx_tp]) * f)[piece]
     n = len(elems)
     by_kind = np.stack([np.bincount(e, vol * (kind == k), minlength=n) for k in PART_KINDS], axis=1)
     pairs = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))
@@ -911,6 +918,28 @@ def deposit(tp: Toolpath, grid: VoxelGrid, elems: np.ndarray, to_grid) -> dict:
     return {"volume": by_kind, "tensor": tensor, "wall_tensor": wall_tensor, "solid_tensor": solid_tensor,
             "first_s": first, "last_s": last,
             "missed": float(vol_all[~hit].sum() / max(vol_all.sum(), 1e-12))}
+
+
+def _split_boxes(grid: VoxelGrid, centres: np.ndarray, half: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Split boxes (``centres`` ± ``half`` per grid axis, half at most h/2) between the cubes they overlap.
+    Returns, per (box, cube) pair, the box's index, the cube's grid index and the box's share in it; the
+    shares of each box add up to 1. One axis at a time, so a box that lies inside one cube stays one pair."""
+    u = (centres - grid.origin) / grid.h
+    r = np.clip(half / grid.h, 1e-9, 0.5)
+    src = np.arange(len(centres))
+    cell = np.floor(u - r).astype(int)
+    share = np.ones(len(centres))
+    for axis in range(3):
+        lo = u[src, axis] - r[src, axis]
+        first = np.clip((cell[:, axis] + 1 - lo) / (2 * r[src, axis]), 0.0, 1.0)  # share in the lower cube
+        cross = first < 1.0
+        upper = cell[cross].copy()
+        upper[:, axis] += 1
+        src = np.concatenate([src, src[cross]])
+        cell = np.concatenate([cell, upper])
+        share = np.concatenate([share * first, share[cross] * (1.0 - first[cross])])
+    keep = share > 0
+    return src[keep], cell[keep], share[keep]
 
 
 SPOT_MM = 2.0  # line-by-line heat: the bed is split into cells this wide, per layer
