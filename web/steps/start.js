@@ -1,5 +1,5 @@
 // Start screen (T-531, plan §3, §15.4, §16.5): what would you like to do? Three big cards (Optimize; Tools = design
-// changes by hand, T-661; Fix your broken prints = Coming soon, not clickable and not a tab stop), a slim Settings & calibration card, and "Continue" when
+// changes by hand, T-661; Fix your broken prints = the failed-print helper, T-694), a slim Settings & calibration card, and "Continue" when
 // this browser has unfinished work.
 import { h, icon } from "../ui/dom.js";
 import { registerScreen } from "../shell.js";
