@@ -150,6 +150,12 @@ for (const file of files) {
     ];
     const made = hand.map(([m, a]) => call(m, a).title);
     console.log(`ok ${name}: hand tools ${made.join(" / ")} in ${secs(t)} s`);
+    const syms = call("diagnose", {});
+    const diag = call("diagnose", { symptom: "layer_split", up, profile: { material: "abs", printer: "bambu_a1" }, answers: { how_split: "on_printer" } });
+    if (syms.symptoms.length < 18 || !diag.ranked_causes.length || !diag.ai_brief) {
+      throw new Error(`${name}: unexpected diagnose result (${syms.symptoms.length}, ${diag.ranked_causes.length})`);
+    }
+    console.log(`ok ${name}: diagnose ${syms.symptoms.length} symptoms, top=${diag.ranked_causes[0].id}`);
   }
   // Placed split (T-675): axis-aligned and turned 45° cuts with pins and dovetail on Pyodide's older GEOS.
   if (name === "dumbbell.stl") {

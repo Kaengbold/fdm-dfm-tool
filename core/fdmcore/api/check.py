@@ -254,23 +254,37 @@ def _clean_face_findings(mesh: Mesh, up, p: Profile, marked: dict | None, rotati
     return out
 
 
-def diagnose(symptom: str | None = None, up=None, profile: dict | None = None, findings: list[dict] | None = None) -> dict:
-    """"My print failed": for what the user saw (``symptom``, a key of symptoms.yaml; None lists them), its usual
-    causes and fixes, and ``on_your_part``: the findings that predicted it on this part - from ``findings``
-    (the last check's, as the app has them) or a check in direction ``up``. Sorted most serious first."""
-    data = load_data("symptoms")["symptoms"]
+def diagnose(
+    symptom: str | None = None,
+    up=None,
+    profile: dict | None = None,
+    findings: list[dict] | None = None,
+    answers: dict[str, str] | None = None,
+    spot: dict | None = None,
+    gcode_flags: list[dict] | None = None,
+) -> dict:
+    """"My print failed": for what the user saw (``symptom``, a key of symptoms.yaml; None lists them),
+    ranked causes for this printer, material, part, answers, spot and G-code clues, fixes, calibration prints,
+    a paste-ready AI-chat brief, and ``on_your_part`` (backward-compatible severity-sorted matching findings)."""
+    from ..diagnose import diagnose_print, list_symptoms
+
+    p = Profile.from_dict(profile)
     if symptom is None:
-        return {"symptoms": [{"id": k, "label": v["label"]} for k, v in data.items()]}
-    if symptom not in data:
-        raise ValueError(f"symptom must be one of {', '.join(data)}")
-    entry = data[symptom]
+        if findings is None and up is not None and _S._session is not None:
+            findings = check(up, profile)["findings"]
+        return list_symptoms(p, findings=findings, gcode_flags=gcode_flags)
     if findings is None and up is not None:
         findings = check(up, profile)["findings"]
-    rank = {"problem": 0, "warn": 1, "info": 2}
-    mine = sorted((f for f in findings or [] if f.get("rule") in entry["rules"]), key=lambda f: rank.get(f.get("severity"), 3))
-    return {"symptom": symptom, "label": entry["label"], "why": entry["why"], "fixes": entry["fixes"], "sources": entry["sources"],
-            "on_your_part": [{"rule": f["rule"], "title": f.get("title") or load_data("rules")["rules"][f["rule"]]["title"],
-                              "detail": f.get("detail", ""), "severity": f.get("severity")} for f in mine]}
+    part_name = _S._session.name if _S._session is not None else None
+    return diagnose_print(
+        symptom,
+        p,
+        findings=findings,
+        answers=answers,
+        spot=spot,
+        gcode_flags=gcode_flags,
+        part_name=part_name,
+    )
 
 
 CLEARANCE_MAP_MM = 1.0  # the heat map's range: touching (red) to this far apart (cool)
