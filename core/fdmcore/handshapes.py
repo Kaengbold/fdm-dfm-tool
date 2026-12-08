@@ -4796,3 +4796,210 @@ def label_plate_edit(
         side_bevel=side_bevel,
     )
     return edit
+
+
+# ---------------------------------------------------------------- T-712 alignment pegs and matching sockets
+
+ALIGN_KINDS = ("peg", "socket", "oval")
+ALIGN_FITS = ("press", "snug", "sliding", "loose")
+ALIGN_DIAMETER_RANGE = (2.0, 16.0)
+ALIGN_LENGTH_RANGE = (1.5, 30.0)
+ALIGN_SLOT_EXTRA_RANGE = (0.5, 8.0)
+ALIGN_TIP_CHAMFER_MM = 0.5  # 45° lead-in chamfer on peg tip and socket mouth (research/tools_round3.md §C.16, unverified)
+ALIGN_FOOT_CHAMFER_MM = 0.6  # 45° root chamfer at peg base so it doesn't snap off flush
+ALIGN_BOTTOM_CLEAR_MM = 0.5  # extra socket depth so the mating peg never bottoms out (research/tools_round3.md §C.16, unverified)
+ALIGN_STADIUM_ARC_PTS = 16
+
+
+def _stadium_ring(half_span: float, r: float, arc_pts: int = ALIGN_STADIUM_ARC_PTS) -> np.ndarray:
+    """Counter-clockwise 2D stadium (slot) outline centred at origin, elongated along +X/-X by ``half_span`` each way."""
+    a_right = np.linspace(-np.pi / 2, np.pi / 2, arc_pts + 1)
+    a_left = np.linspace(np.pi / 2, 3 * np.pi / 2, arc_pts + 1)
+    right = np.column_stack([half_span + r * np.cos(a_right), r * np.sin(a_right)])
+    left = np.column_stack([-half_span + r * np.cos(a_left), r * np.sin(a_left)])
+    return np.vstack([right, left])
+
+
+def align_peg_edit(
+    mesh: Mesh,
+    point,
+    up,
+    kind: str = "peg",
+    diameter: float = 4.0,
+    length: float = 5.0,
+    fit: str = "snug",
+    slot_extra: float = 1.5,
+    angle: float = 0.0,
+    profile=None,
+    edit_id: str = "hand-align-peg",
+) -> dict:
+    """Alignment peg or matching socket (round or anti-bind oval slot) on a clicked flat face (T-712) for joining
+    two-part boxes and lids. Fit clearance comes from ``features.fit_size_messages`` / ``thresholds.yaml["fits"]``
+    (honouring the user's calibrated ``fit_gap_mm`` and sideways hole extra clearance).
+    - ``kind="peg"``: chamfered pin with 45° tip lead-in and 45° root chamfer collar (exact ring + cones in STEP).
+    - ``kind="socket"``: matching round socket with calibrated clearance, +0.5 mm bottom clearance and 45° mouth
+      lead-in chamfer (exact ring + cone in STEP).
+    - ``kind="oval"``: elongated anti-bind stadium socket (width = bore, length = bore + ``slot_extra``) so the
+      second peg on a wide box never binds from cooling shrinkage (exact prism in STEP)."""
+    from shapely.geometry.polygon import orient as poly_orient
+
+    from .features import _axis_prism, _edit, _intent, _polygon_prism, _ring_shape, fit_size_messages
+    from .handedits import _ear_clip, _face_frame, _ring_prism
+    from .profile import Profile
+
+    if kind not in ALIGN_KINDS:
+        raise ValueError(f"kind must be one of {ALIGN_KINDS}")
+    if fit not in ALIGN_FITS:
+        raise ValueError(f"fit must be one of {ALIGN_FITS}")
+
+    D = float(np.clip(diameter, *ALIGN_DIAMETER_RANGE))
+    L = float(np.clip(length, *ALIGN_LENGTH_RANGE))
+    extra_slot = float(np.clip(slot_extra, *ALIGN_SLOT_EXTRA_RANGE))
+    prof = profile if profile is not None else Profile.from_dict(None)
+    lw = float(prof.line_width)
+
+    p, n = clicked_face(mesh, point, "alignment peg" if kind == "peg" else "alignment socket")
+    up_v = np.asarray(up, float)
+    up_v = up_v / max(float(np.linalg.norm(up_v)), 1e-12)
+    warnings: list[str] = []
+
+    if kind == "peg":
+        t = thickness_at(mesh, p, -n)
+        if t < 0.4:
+            raise ValueError("The face is too thin here to anchor an alignment peg")
+        axis = n
+        f = {"center": p, "axis": axis, "radius": D / 2.0}
+        r = D / 2.0
+        tip_c = min(ALIGN_TIP_CHAMFER_MM, round(D * 0.2, 2), round(L * 0.25, 2))
+        foot_c = min(ALIGN_FOOT_CHAMFER_MM, round(L * 0.25, 2))
+        cyl_top = L - tip_c if tip_c >= 0.15 else L
+        pieces: list[np.ndarray] = [_axis_prism(f, Point(0, 0).buffer(r, HOLE_SIDES // 4), -OUT_MM, cyl_top)]
+        shapes: list[dict] = [_ring_shape(f, 0.0, r, -OUT_MM, cyl_top, True)]
+        if tip_c >= 0.15:
+            pieces.append(_cone_mesh(f, r, max(r - tip_c, 0.2), cyl_top - 0.02, L))
+            shapes.append(_cone_shape(f, r, max(r - tip_c, 0.2), cyl_top - 0.02, L, True))
+        if foot_c >= 0.15:
+            pieces.append(_cone_mesh(f, r + foot_c, r, -OUT_MM, foot_c))
+            shapes.append(_cone_shape(f, r + foot_c, r, -OUT_MM, foot_c, True))
+
+        if abs(float(n @ up_v)) > 0.7 and L > 2.0 * D + 1e-6:
+            warnings.append(f"This upright peg is {L:.1f} mm tall (> 2× Ø{D:g} mm): tall upright pins break along layer lines under side load")
+        if float(n @ up_v) < -0.7:
+            warnings.append("This peg points down into mid-air and would need support: put pegs on the upward face or print the lid flipped")
+        if abs(float(n @ up_v)) < 0.3 and L > 4.0:
+            warnings.append("This peg sticks out sideways: its underside may droop slightly — keep it short or add a matching socket instead")
+
+        title = f"Alignment peg (Ø{D:g} × {L:g} mm)"
+        desc = (f"Adds a Ø{D:g} × {L:g} mm alignment peg with a {tip_c:.1f} mm 45° self-guiding tip chamfer "
+                f"and a {foot_c:.1f} mm base chamfer. Place a matching round socket on the mating part (and an oval socket "
+                f"for the second peg on wide boxes so it never binds).")
+        edit = _edit(
+            edit_id, "hand_align_peg", title, desc, pieces, op="add", param=None,
+            intent=_intent("align_peg", {
+                "kind": "peg", "diameter_mm": round(D, 2), "length_mm": round(L, 2),
+                "fit": fit, "tip_chamfer_mm": tip_c, "foot_chamfer_mm": foot_c,
+            }, shapes),
+        )
+        edit.update(kind="peg", diameter_mm=round(D, 2), length_mm=round(L, 2), fit=fit,
+                    gap_mm=0.0, warnings=warnings)
+        return edit
+
+    # Socket (round or oval anti-bind)
+    axis = -n
+    t = thickness_at(mesh, p, axis)
+    if t < 0.8:
+        raise ValueError("The wall is too thin here for an alignment socket")
+    feat_h = {"type": "hole", "axis": axis, "diameter": D}
+    bore_d, _ = fit_size_messages(feat_h, D, fit, up_v, prof)
+    bore_d = round(float(bore_d), 2)
+    gap_mm = round(bore_d - D, 2)
+    r_bore = bore_d / 2.0
+
+    want_d = round(L + ALIGN_BOTTOM_CLEAR_MM, 2)
+    through = t <= want_d + HOLE_FLOOR_MM + 1e-6
+    cut_d = t + OUT_MM if through else want_d
+    actual_d = round(t if through else want_d, 2)
+    f = {"center": p, "axis": axis, "radius": r_bore}
+
+    if kind == "socket":
+        chamfer = min(ALIGN_TIP_CHAMFER_MM, round(actual_d * 0.25, 2))
+        if chamfer < 0.2:
+            chamfer = 0.0
+        pieces = [_axis_prism(f, Point(0, 0).buffer(r_bore, HOLE_SIDES // 4), -OUT_MM, cut_d)]
+        shapes = [_ring_shape(f, 0.0, r_bore, -OUT_MM, cut_d, False)]
+        if chamfer > 0.0:
+            pieces.append(_cone_mesh(f, r_bore + chamfer + OUT_MM, r_bore, -OUT_MM, chamfer))
+            shapes.append(_cone_shape(f, r_bore + chamfer + OUT_MM, r_bore, -OUT_MM, chamfer, False))
+        wall = _wall_round(mesh, f, actual_d / 2.0, r_bore)
+        if wall is not None and wall <= 0.05:
+            warnings.append("The socket breaks out of the side here: move it further inward")
+        elif wall is not None and wall < max(1.2, 3.0 * lw) - 1e-6:
+            warnings.append(f"Only {max(wall, 0.0):.1f} mm of wall left round the socket: at least {max(1.2, 3.0 * lw):.1f} mm holds better")
+        if abs(float(axis @ up_v)) < 0.3 and bore_d >= 5.0:
+            warnings.append("This socket lies on its side: its top may droop slightly (extra sideways clearance was added)")
+        depth_word = "through" if through else f"{actual_d:g} mm deep"
+        title = f"Alignment socket (Ø{D:g} mm, {fit})"
+        desc = (f"Cuts a Ø{bore_d:.2f} mm round socket ({depth_word}, +{gap_mm:.2f} mm {fit} clearance and "
+                f"+{ALIGN_BOTTOM_CLEAR_MM:g} mm bottom clearance) with a lead-in chamfer for a Ø{D:g} mm peg. "
+                f"On wide two-part boxes, make the second socket an oval slot so cooling shrinkage never binds.")
+        edit = _edit(
+            edit_id, "hand_align_peg", title, desc, pieces, op="cut", param=None,
+            intent=_intent("align_peg", {
+                "kind": "socket", "diameter_mm": round(D, 2), "bore_mm": bore_d,
+                "depth_mm": actual_d, "fit": fit, "gap_mm": gap_mm, "chamfer_mm": chamfer,
+            }, shapes),
+        )
+        edit.update(kind="socket", diameter_mm=round(D, 2), bore_mm=bore_d, depth_mm=actual_d,
+                    length_mm=actual_d, fit=fit, gap_mm=gap_mm, through=through, warnings=warnings)
+        if wall is not None:
+            edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
+        return edit
+
+    # Oval anti-bind socket (stadium slot along face frame u rotated by angle)
+    u, v = _face_frame(n, up_v, float(angle))
+    # to_part maps (x_slot, y_slot, z_inward) -> part coords
+    to_part = lambda pts: p + pts[..., :1] * u + pts[..., 1:2] * v + pts[..., 2:3] * axis
+    half_span = extra_slot / 2.0
+    ring2d = _stadium_ring(half_span, r_bore)
+    caps = _ear_clip(ring2d)
+    if caps is None:
+        raise ValueError("Could not build the oval socket shape there")
+    tri = to_part(_ring_prism(ring2d, caps, -OUT_MM, cut_d))
+    pieces = [tri if Mesh(tri).volume() > 0 else tri[:, ::-1]]
+    poly = poly_orient(Polygon(ring2d), 1.0)
+    shapes = [_polygon_prism(poly, to_part, -OUT_MM, cut_d, add=False)]
+
+    # Check remaining wall around both ends of the oval slot
+    walls = []
+    for sign in (-1.0, 0.0, 1.0):
+        f_end = {"center": p + u * (sign * half_span), "axis": axis, "radius": r_bore}
+        w_e = _wall_round(mesh, f_end, actual_d / 2.0, r_bore)
+        if w_e is not None:
+            walls.append(w_e)
+    wall = min(walls) if walls else None
+    if wall is not None and wall <= 0.05:
+        warnings.append("The oval socket breaks out of the side here: move it further inward or shorten the slot")
+    elif wall is not None and wall < max(1.2, 3.0 * lw) - 1e-6:
+        warnings.append(f"Only {max(wall, 0.0):.1f} mm of wall left round the oval socket: at least {max(1.2, 3.0 * lw):.1f} mm holds better")
+    if abs(float(axis @ up_v)) < 0.3 and bore_d >= 5.0:
+        warnings.append("This oval socket lies on its side: its top may droop slightly (extra sideways clearance was added)")
+
+    slot_len = round(bore_d + extra_slot, 2)
+    depth_word = "through" if through else f"{actual_d:g} mm deep"
+    title = f"Oval alignment socket (Ø{D:g} mm, {slot_len:g} mm slot)"
+    desc = (f"Cuts an elongated {bore_d:.2f} × {slot_len:.2f} mm anti-bind oval socket ({depth_word}, "
+            f"+{gap_mm:.2f} mm {fit} clearance across and +{extra_slot:g} mm play along the slot) so a second "
+            f"Ø{D:g} mm alignment peg never binds across wide box spans.")
+    edit = _edit(
+        edit_id, "hand_align_peg", title, desc, pieces, op="cut", param=None,
+        intent=_intent("align_peg", {
+            "kind": "oval", "diameter_mm": round(D, 2), "bore_mm": bore_d,
+            "slot_length_mm": slot_len, "slot_extra_mm": round(extra_slot, 2),
+            "depth_mm": actual_d, "fit": fit, "gap_mm": gap_mm, "angle_deg": round(float(angle), 1),
+        }, shapes),
+    )
+    edit.update(kind="oval", diameter_mm=round(D, 2), bore_mm=bore_d, slot_length_mm=slot_len,
+                depth_mm=actual_d, length_mm=actual_d, fit=fit, gap_mm=gap_mm, through=through, warnings=warnings)
+    if wall is not None:
+        edit["wall_left_mm"] = round(max(0.0, float(wall)), 2)
+    return edit

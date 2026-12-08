@@ -656,6 +656,29 @@ def hand_label_plate(point, up, text: str, style: str = "raised", align: str = "
     return _hand(edit)
 
 
+def hand_align_peg(point, up, kind: str = "peg", diameter: float = 4.0, length: float = 5.0, fit: str = "snug",
+                   slot_extra: float = 1.5, angle: float = 0.0, profile: dict | None = None,
+                   pattern: dict | None = None) -> dict:
+    """The Tools mode's Alignment pegs & sockets (T-712, T-686): places a chamfered alignment peg (``kind="peg"``),
+    matching round socket (``kind="socket"``) or anti-bind oval socket (``kind="oval"``) at ``point`` (part
+    coordinates) using ``thresholds.yaml["fits"]`` and the user's calibrated fit gap. Optional ``pattern`` returns
+    one edit with N exact CAD shapes."""
+    from ..handshapes import align_peg_edit, apply_pattern
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    point = [float(v) for v in point]
+    eid = _hand_id("align-peg", [round(v, 2) for v in point], kind, round(float(diameter), 2),
+                   round(float(length), 2), fit, round(float(slot_extra), 2), round(float(angle), 1), pattern)
+    edit = apply_pattern(
+        s.mesh, point, up, pattern,
+        lambda pt, sub_id: align_peg_edit(s.mesh, pt, up, kind, float(diameter), float(length), fit,
+                                          float(slot_extra), float(angle), p, edit_id=sub_id),
+        eid,
+    )
+    return _hand(edit)
+
+
 def face_frame(point, up) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up`` (T-685). Lets Tools mode show distances to the face's edges and drag/snap in the browser while
