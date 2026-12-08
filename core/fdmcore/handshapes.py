@@ -4487,3 +4487,312 @@ def hole_plug_edit(mesh: Mesh, features: list[dict], point, up, z_gap: float | N
         xy_gap_mm=gap_xy, pull_tab_mm=tab, warnings=warnings,
     )
     return edit
+
+
+# ---------------------------------------------------------------- T-711 label plate (raised / recessed multi-line badge)
+
+LABEL_STYLES = ("raised", "recessed")
+LABEL_ALIGNS = ("left", "center", "right")
+LABEL_MAX_LINES = 5
+LABEL_MAX_CHARS = 80
+LABEL_LINE_STEP = 1.45  # line-to-line pitch as a multiple of capital height (unverified layout rule, research/tools_round3.md §C.10)
+LABEL_DEFAULT_RAISED_MM = 1.2  # raised pad height (~6 layers at 0.2 mm; unverified, research/tools_round3.md §C.10)
+LABEL_DEFAULT_RECESSED_MM = 0.8  # recessed plaque depth (~4 layers at 0.2 mm; unverified, research/tools_round3.md §C.10)
+LABEL_DEFAULT_MARGIN_MM = 2.5  # clear margin round text inside badge (unverified, research/tools_round3.md §C.10)
+LABEL_CORNER_CHAMFER_MM = 1.5  # 45° corner clip on the badge outline
+
+
+def _chamfered_rect(hw: float, hh: float, chamfer: float) -> Polygon:
+    """Counter-clockwise rectangle [-hw, hw] × [-hh, hh] with 45° chamfered corners."""
+    c = float(min(max(chamfer, 0.0), hw * 0.4, hh * 0.4))
+    if c < 0.05:
+        return Polygon([(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)])
+    return Polygon([
+        (-hw + c, -hh), (hw - c, -hh),
+        (hw, -hh + c), (hw, hh - c),
+        (hw - c, hh), (-hw + c, hh),
+        (-hw, hh - c), (-hw, -hh + c),
+    ])
+
+
+def label_plate_edit(
+    mesh: Mesh,
+    point,
+    text: str,
+    up,
+    style: str = "raised",
+    align: str = "center",
+    height: float = 6.0,
+    plate_height: float | None = None,
+    depth: float | None = None,
+    margin: float = LABEL_DEFAULT_MARGIN_MM,
+    border: bool = True,
+    angle: float = 0.0,
+    line_width: float = 0.42,
+    layer_height: float = 0.2,
+    first_layer: float | None = None,
+    edit_id: str = "hand-labelplate",
+) -> dict:
+    """Multi-line label plate (T-711) on a flat face: a ``"raised"`` nameplate pad with raised letters (and optional
+    raised border rim) or a ``"recessed"`` plaque pocket with raised letters inside it. Reuses ``textfont`` and
+    ``handedits`` letter triangulation; reports the 1-based filament colour-swap layer (``swap_layer`` / ``swap_z_mm``)
+    when the badge faces up. Exact prisms for the STEP write-back."""
+    from shapely.geometry import LineString
+    from shapely.geometry.polygon import orient as poly_orient
+    from shapely.ops import unary_union
+
+    from .features import _edit, _intent, _polygon_prism, _prism, _prism_shape
+    from .handedits import (
+        TEXT_DEFAULT_DEPTH,
+        TEXT_DEPTH_LAYERS,
+        TEXT_MIN_STROKES,
+        _face_frame,
+        _on_face,
+        letter_pieces,
+    )
+    from .textfont import layout, unsupported
+
+    if style not in LABEL_STYLES:
+        raise ValueError(f"style must be one of {LABEL_STYLES}")
+    if align not in LABEL_ALIGNS:
+        raise ValueError(f"align must be one of {LABEL_ALIGNS}")
+
+    raw_lines = [
+        " ".join(ln.split())
+        for ln in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    ]
+    lines = [ln for ln in raw_lines if ln][:LABEL_MAX_LINES]
+    joined = "\n".join(lines)
+    if len(joined) > LABEL_MAX_CHARS:
+        # Trim the last line(s) cleanly rather than crashing on long pastes.
+        trimmed, budget = [], LABEL_MAX_CHARS
+        for ln in lines:
+            if budget <= 0:
+                break
+            trimmed.append(ln[:budget].rstrip())
+            budget -= len(trimmed[-1]) + 1
+        lines = [ln for ln in trimmed if ln]
+    if not lines:
+        raise ValueError("Type at least one line of text first")
+
+    p, n = clicked_face(mesh, point, "label plate")
+    up_n = np.asarray(up, float)
+    up_n = up_n / max(float(np.linalg.norm(up_n)), 1e-12)
+    lh = float(max(layer_height, 0.05))
+    fl = float(first_layer) if first_layer else lh
+    lw = float(max(line_width, 0.1))
+
+    height = float(np.clip(height, 1.5, 100.0))
+    stroke = max(2.0 * lw, height / 8.0)
+    depth_val = float(depth) if depth not in (None, "") else max(TEXT_DEFAULT_DEPTH, TEXT_DEPTH_LAYERS * lh)
+    depth_val = float(np.clip(depth_val, 0.2, 4.0))
+    if plate_height in (None, ""):
+        plate_h = LABEL_DEFAULT_RAISED_MM if style == "raised" else max(LABEL_DEFAULT_RECESSED_MM, depth_val)
+    else:
+        plate_h = float(np.clip(plate_height, 0.4, 5.0))
+    if style == "recessed" and plate_h < depth_val:
+        plate_h = depth_val
+    margin = float(np.clip(margin, 1.0, 15.0))
+
+    missing = unsupported(" ".join(lines))
+    laid = [layout(ln, height, min_gap_mm=stroke * 1.6) for ln in lines]
+    max_w = max((w for _, w in laid), default=0.0)
+    line_step = height * LABEL_LINE_STEP
+    all_geoms = []
+    n_lines = len(lines)
+    for i, (strokes, w) in enumerate(laid):
+        y_off = ((n_lines - 1) / 2.0 - i) * line_step
+        x_off = 0.0 if align == "center" else (-(max_w - w) / 2.0 if align == "left" else (max_w - w) / 2.0)
+        for st in strokes:
+            pts = st + np.array([x_off, y_off], float)
+            g = LineString(pts) if len(pts) > 1 else Point(pts[0])
+            all_geoms.append(shapely.buffer(g, stroke / 2.0, quad_segs=3))
+    if not all_geoms:
+        raise ValueError("No letters to make — try capitals, digits or common signs")
+
+    text_shape = unary_union(all_geoms)
+    text_polys = [
+        poly_orient(g, 1.0)
+        for g in getattr(text_shape, "geoms", [text_shape])
+        if isinstance(g, Polygon) and not g.is_empty and g.area > 1e-4
+    ]
+    if not text_polys:
+        raise ValueError("No letters to make")
+
+    tx0, ty0, tx1, ty1 = text_shape.bounds
+    rim_w = max(2.0 * lw, 0.8) if (style == "raised" and border) else 0.0
+    hw = max(abs(tx0), abs(tx1)) + margin + rim_w
+    hh = max(abs(ty0), abs(ty1)) + margin + rim_w
+    plate_poly = poly_orient(_chamfered_rect(hw, hh, min(LABEL_CORNER_CHAMFER_MM, margin * 0.6)), 1.0)
+    plate_w, plate_h_2d = round(2.0 * hw, 2), round(2.0 * hh, 2)
+
+    u, v = _face_frame(n, up_n, float(angle))
+    to_part = lambda pts: p + pts[:, :1] * u + pts[:, 1:2] * v + pts[:, 2:3] * n
+
+    pieces: list[np.ndarray] = []
+    shapes: list[dict] = []
+    warnings: list[str] = []
+    facing_dot = float(n @ up_n)
+    side_bevel = False
+
+    if style == "raised":
+        # 1. Flat raised nameplate pad
+        for q in letter_pieces(plate_poly, -OUT_MM, plate_h):
+            pieces.append(to_part(q.reshape(-1, 3)).reshape(-1, 3, 3))
+        shapes.append(_polygon_prism(plate_poly, to_part, -OUT_MM, plate_h, add=True))
+
+        # 2. On vertical side faces, add a 45° self-supporting bevel wedge under the pad's bottom edge
+        if abs(facing_dot) < 0.7:
+            v_up = up_n - n * facing_dot
+            v_len = float(np.linalg.norm(v_up))
+            if v_len > 0.3:
+                v_up = v_up / v_len
+                u_side = np.cross(v_up, n)
+                u_side /= max(float(np.linalg.norm(u_side)), 1e-12)
+                ring_xy = np.asarray(plate_poly.exterior.coords)[:-1, :2]
+                ring_3d = p + ring_xy[:, :1] * u + ring_xy[:, 1:2] * v
+                rel = ring_3d - p
+                us = rel @ u_side
+                vs = rel @ v_up
+                v_bot = float(vs.min())
+                bot_u = us[vs <= v_bot + 0.05]
+                if len(bot_u) >= 2 and float(bot_u.max() - bot_u.min()) > 1.0:
+                    s0, s1 = float(bot_u.min()), float(bot_u.max())
+                    mid_s = 0.5 * (s0 + s1)
+                    half_s = 0.5 * (s1 - s0)
+                    # Cross-section in (n, v_up): 45° slope from (n=-OUT_MM, v=v_bot-plate_h) to (n=plate_h, v=v_bot)
+                    tri_2d = [
+                        (-OUT_MM, v_bot + 0.05),
+                        (plate_h, v_bot + 0.05),
+                        (-OUT_MM, v_bot - plate_h),
+                    ]
+                    tri_mid = [p + u_side * mid_s + n * dn + v_up * dv for dn, dv in tri_2d]
+                    half_vec = u_side * half_s
+                    pieces.append(_prism(tri_mid, half_vec))
+                    shapes.append(_prism_shape([q - half_vec for q in tri_mid], 2.0 * half_vec, add=True))
+                    side_bevel = True
+
+        # 3. Optional raised border rim at the same height as the letters (takes the second colour cleanly)
+        if border and rim_w > 0:
+            inner = plate_poly.buffer(-rim_w, join_style="mitre")
+            if isinstance(inner, Polygon) and not inner.is_empty and inner.area > 1.0:
+                rim_geom = plate_poly.difference(inner)
+                for g in getattr(rim_geom, "geoms", [rim_geom]):
+                    if isinstance(g, Polygon) and not g.is_empty and g.area > 1e-4:
+                        gp = poly_orient(g, 1.0)
+                        for q in letter_pieces(gp, plate_h - OUT_MM, plate_h + depth_val):
+                            pieces.append(to_part(q.reshape(-1, 3)).reshape(-1, 3, 3))
+                        shapes.append(_polygon_prism(gp, to_part, plate_h - OUT_MM, plate_h + depth_val, add=True))
+
+        # 4. Raised letters on top of the pad
+        for poly in text_polys:
+            for q in letter_pieces(poly, plate_h - OUT_MM, plate_h + depth_val):
+                pieces.append(to_part(q.reshape(-1, 3)).reshape(-1, 3, 3))
+            shapes.append(_polygon_prism(poly, to_part, plate_h - OUT_MM, plate_h + depth_val, add=True))
+        op = "add"
+    else:
+        # Recessed plaque: verify enough solid wall behind the clicked face first.
+        min_back = max(2.0 * lw, 0.8)
+        wall_t = thickness_at(mesh, p, -n)
+        if wall_t < plate_h + min_back - 1e-6:
+            raise ValueError(
+                f"The wall is only {wall_t:.1f} mm thick here: a {plate_h:.1f} mm recessed badge needs at least "
+                f"{plate_h + min_back:.1f} mm of plastic behind it — make it shallower or use a raised badge"
+            )
+        # Cut cavity around the letters so the letters stand raised inside the recess (pure cut: works cleanly in STEP).
+        shave = max(0.0, plate_h - depth_val)
+        cav_z1 = (-shave + 0.05) if shave > 1e-3 else OUT_MM
+        cavity = plate_poly.difference(text_shape)
+        cav_polys = [
+            poly_orient(g, 1.0)
+            for g in getattr(cavity, "geoms", [cavity])
+            if isinstance(g, Polygon) and not g.is_empty and g.area > 1e-4
+        ]
+        if not cav_polys:
+            raise ValueError("The text fills the whole badge — make the margin larger or the letters smaller")
+        for poly in cav_polys:
+            for q in letter_pieces(poly, -plate_h, cav_z1):
+                pieces.append(to_part(q.reshape(-1, 3)).reshape(-1, 3, 3))
+            shapes.append(_polygon_prism(poly, to_part, -plate_h, cav_z1, add=False))
+        if shave > 1e-3:
+            for q in letter_pieces(plate_poly, -shave, OUT_MM):
+                pieces.append(to_part(q.reshape(-1, 3)).reshape(-1, 3, 3))
+            shapes.append(_polygon_prism(plate_poly, to_part, -shave, OUT_MM, add=False))
+        op = "cut"
+
+    # Filament colour-swap layer (only meaningful when the badge lies flat facing up).
+    swap_layer = None
+    swap_z = None
+    if facing_dot > 0.7:
+        fr = PrintFrame(mesh, up_n)
+        base_pt = p + n * plate_h if style == "raised" else p - n * plate_h
+        base_z = float(fr.to_print(base_pt)[2])
+        swap_layer, swap_z = _pause_layer(base_z, lh, fl)
+
+    if missing:
+        warnings.append(f"Left out what this font doesn't have: {' '.join(missing)}")
+    if stroke < 2.0 * lw - 1e-6:
+        warnings.append(f"The strokes are thinner than 2 lines of your nozzle ({2.0 * lw:.2f} mm): they may not print")
+    if depth_val < TEXT_DEPTH_LAYERS * lh - 1e-6:
+        warnings.append(f"Less than {TEXT_DEPTH_LAYERS} layers of relief: the letters will hardly show")
+    if height < TEXT_MIN_STROKES * stroke - 1e-6:
+        warnings.append(f"Too small for strokes this wide: make the letters at least {TEXT_MIN_STROKES * stroke:.1f} mm tall "
+                        "or the holes in A, B, 8 close up")
+    if not _on_face(mesh, p, n, u, v, plate_poly):
+        warnings.append("The label plate runs past the edge of this face — shrink the text or move it inward")
+    if facing_dot < -0.7:
+        warnings.append("This face looks down toward the bed, so the badge overhangs in mid-air: place it on a top face or turn the part")
+    elif facing_dot <= 0.7:
+        if style == "raised" and depth_val > 0.8:
+            # thresholds.yaml relief.side_max_depth_mm = 0.8
+            warnings.append(f"Letters sticking {depth_val:.1f} mm out of a side wall can droop — keep relief at 0.8 mm or less on side faces")
+        warnings.append("This badge is on a side face, so a mid-print filament colour swap can't colour just the letters — place it facing up for two-colour printing")
+
+    label_summary = lines[0] if n_lines == 1 else f"{lines[0]} (+{n_lines - 1} more)"
+    kind_word = "Raised" if style == "raised" else "Recessed"
+    title = f'{kind_word} label plate "{label_summary}"'
+    if style == "raised":
+        desc = (f"{plate_w:.1f} × {plate_h_2d:.1f} mm raised badge ({plate_h:.1f} mm pad + {depth_val:.1f} mm letters"
+                f"{', framed border' if border else ''}{', 45° underside bevel' if side_bevel else ''}).")
+        if swap_layer is not None:
+            desc += f" Swap filament before layer {swap_layer} (at {swap_z:.2f} mm) to print the letters{' and border' if border else ''} in a second colour."
+    else:
+        desc = (f"{plate_w:.1f} × {plate_h_2d:.1f} mm recessed badge ({plate_h:.1f} mm deep, {depth_val:.1f} mm raised letters inside).")
+        if swap_layer is not None:
+            desc += f" Swap filament before layer {swap_layer} (at {swap_z:.2f} mm) to colour the raised letters and top rim."
+
+    edit = _edit(
+        edit_id,
+        "hand_label_plate",
+        title,
+        desc,
+        pieces,
+        op=op,
+        param=None,
+        intent=_intent(
+            "label_plate",
+            {
+                "style": style,
+                "align": align,
+                "lines": n_lines,
+                "height_mm": round(height, 2),
+                "plate_height_mm": round(plate_h, 2),
+                "depth_mm": round(depth_val, 2),
+                "margin_mm": round(margin, 2),
+                "width_mm": plate_w,
+                "plate_span_mm": plate_h_2d,
+                "border": bool(border and style == "raised"),
+            },
+            shapes,
+        ),
+    )
+    edit.update(
+        warnings=warnings,
+        size_mm=[plate_w, plate_h_2d],
+        lines=n_lines,
+        style=style,
+        swap_layer=int(swap_layer) if swap_layer is not None else None,
+        swap_z_mm=round(float(swap_z), 2) if swap_z is not None else None,
+        side_bevel=side_bevel,
+    )
+    return edit

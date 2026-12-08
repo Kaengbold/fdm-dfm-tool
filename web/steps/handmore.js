@@ -721,4 +721,81 @@ export const holePlugTool = makeTool("holeplug", holePlugState,
 holePlugTool.fresh = () => ({ point: null });
 holePlugTool.onPick = pickAt(holePlugTool);
 
-export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool };
+// ---------- Label plate (T-711) ----------
+
+const labelPlateState = { text: "", style: "raised", align: "center", height: 6, plateHeight: null, depth: null, margin: 2.5, border: true, angle: 0, point: null, edit: null, error: null, busy: false };
+export const labelPlateTool = makeTool("labelplate", labelPlateState,
+  (s, services) => call(services, "hand_label_plate", {
+    point: labelPlateState.point, up: TOOLS_UP, text: labelPlateState.text, style: labelPlateState.style,
+    align: labelPlateState.align, height: labelPlateState.height, plate_height: labelPlateState.plateHeight,
+    depth: labelPlateState.depth, margin: labelPlateState.margin, border: labelPlateState.border,
+    angle: labelPlateState.angle, profile: toolsProfile(s),
+  }),
+  (tool, { body, store, services }) => {
+    const st = tool.state;
+    const refresh = () => { if (st.point && st.text.trim()) tool.ask(store, services); else services.rerender(); };
+    const id = "hand-labelplate-input";
+    const area = h("textarea", {
+      id, rows: 3, class: "ui-num__input", maxlength: 80, autocomplete: "off",
+      dataset: { role: "hand-labelplate-input" },
+      placeholder: t("hand.labelplate.placeholder"),
+    }, st.text);
+    area.value = st.text;
+    area.addEventListener("input", () => { st.text = area.value; });
+    area.addEventListener("change", () => {
+      st.text = area.value;
+      queueMicrotask(() => { if (area.isConnected) refresh(); });
+    });
+    const optNum = (key, label, opts) => NumberField({
+      label, value: st[key] ?? "", units: [{ value: "mm", label: "mm" }], ...opts,
+      onChange: (v) => { if (v !== st[key] && !(v == null && st[key] == null)) { st[key] = v; refresh(); } },
+    });
+    body.append(
+      h("p", { class: "ui-hint" }, t("hand.labelplate.how")),
+      h("div", { class: "ui-num" }, h("label", { class: "ui-label", for: id }, t("hand.labelplate.text")), area),
+      SegmentedControl({
+        label: t("hand.labelplate.style"), size: "small", value: st.style,
+        options: ["raised", "recessed"].map((v) => ({ value: v, label: t(`hand.labelplate.${v}`) })),
+        onChange: (v) => { st.style = v; refresh(); },
+      }),
+      h("p", { class: "ui-hint" }, t(`hand.labelplate.${st.style}.line`)),
+      SegmentedControl({
+        label: t("hand.labelplate.align"), size: "small", value: st.align,
+        options: ["left", "center", "right"].map((v) => ({ value: v, label: t(`hand.labelplate.align.${v}`) })),
+        onChange: (v) => { st.align = v; refresh(); },
+      }),
+      ...(st.style === "raised" ? [SegmentedControl({
+        label: t("hand.labelplate.border"), size: "small", value: st.border ? "on" : "off",
+        options: [{ value: "on", label: t("hand.labelplate.borderOn") }, { value: "off", label: t("hand.labelplate.borderOff") }],
+        onChange: (v) => { st.border = v === "on"; refresh(); },
+      })] : []),
+      h("div", { class: "shop-fields" },
+        NumberField({
+          label: t("hand.labelplate.height"), value: st.height, min: 1.5, max: 100, units: [{ value: "mm", label: "mm" }],
+          onChange: (v) => { if (v != null && v !== st.height) { st.height = v; refresh(); } },
+        }),
+        optNum("plateHeight", t(st.style === "raised" ? "hand.labelplate.padHeight" : "hand.labelplate.recessDepth"), { min: 0.4, max: 5 }),
+        optNum("depth", t("hand.labelplate.letterDepth"), { min: 0.2, max: 4 })),
+      h("p", { class: "ui-hint" }, t("hand.labelplate.auto")),
+      SegmentedControl({
+        label: t("hand.text.turn"), size: "small", value: String(st.angle),
+        options: [0, 90, 180, 270].map((v) => ({ value: String(v), label: `${v}°` })),
+        onChange: (v) => { st.angle = Number(v); refresh(); },
+      }),
+    );
+    labelPlatePlace.render({ body, store, services });
+    const prompt = !st.text.trim() ? t("hand.labelplate.type") : st.point ? null : t("hand.labelplate.pick");
+    status(tool, body, store, services, prompt);
+  });
+const labelPlatePlace = createPlacement(labelPlateTool, { ready: (st) => Boolean(st.text.trim()) });
+labelPlateTool.fresh = () => ({ point: null });
+labelPlateTool.onPick = (hit, store, services) => {
+  if (!labelPlateState.text.trim()) {
+    labelPlateState.error = t("hand.labelplate.type");
+    labelPlatePlace.pick(hit, store, services, { ask: false });
+    return;
+  }
+  labelPlatePlace.pick(hit, store, services);
+};
+
+export const MORE_TOOLS = { ledge: ledgeTool, hole: holeTool, roof: roofTool, gussets: gussetTool, ears: earTool, bridge: bridgeTool, sidebrace: sideBraceTool, supportwalls: supportWallsTool, bedanchor: bedAnchorTool, pillar: pillarTool, holeplug: holePlugTool, magnet: magnetTool, clip: clipTool, hollow: hollowTool, hinge: hingeTool, piphinge: pipHingeTool, nutslot: nutSlotTool, footchamfer: footChamferTool, boss: bossTool, footrecess: footRecessTool, keyhole: keyholeTool, ziptie: ziptieTool, pressfit: pressFitTool, vent: ventTool, thicken: thickenTool, labelplate: labelPlateTool };

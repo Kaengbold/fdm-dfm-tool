@@ -1620,6 +1620,24 @@ def add_hole_plug(point: list[float], output_path: str, up: list[float], z_gap: 
 
 
 @server.tool()
+def add_label_plate(point: list[float], text: str, output_path: str, up: list[float], style: str = "raised",
+                    align: str = "center", height: float = 6.0, plate_height: float | None = None,
+                    depth: float | None = None, margin: float = 2.5, border: bool = True, angle: float = 0.0,
+                    printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4") -> dict:
+    """The app's Tools mode Label plate (T-711): adds a raised nameplate pad (with raised letters and optional
+    raised border rim, plus a 45° underside bevel on vertical walls) or cuts a recessed plaque with raised letters
+    inside it at ``point`` (part coordinates) for build direction ``up``. Supports multi-line ``text`` (newline
+    separated), ``align`` ("left" / "center" / "right"), and reports ``swap_layer`` / ``swap_z_mm`` for a
+    two-colour filament swap when facing up. Saved as STL at ``output_path`` and loaded as the part."""
+    edit = api.hand_label_plate(point, up, text, style, align, height, plate_height, depth, margin, border, angle,
+                                _profile(printer, material, nozzle))
+    return {"made": edit["title"], "description": edit["description"], "warnings": edit.get("warnings", []),
+            "size_mm": edit["size_mm"], "lines": edit["lines"], "style": edit["style"],
+            "swap_layer": edit.get("swap_layer"), "swap_z_mm": edit.get("swap_z_mm"),
+            **_save_and_load_edits(api._require().mesh, [edit], output_path)}
+
+
+@server.tool()
 def face_frame(point: list[float], up: list[float]) -> dict:
     """Local 2D frame, outline and snap targets for the planar face under ``point`` (part coordinates) for build
     direction ``up``: returns ``origin``, ``u``, ``v``, ``normal``, ``point`` (in 2D mm), ``size``, ``outline``,
@@ -1738,6 +1756,7 @@ API_TOOLS = {
     "hand_bed_anchor": "add_bed_anchor",
     "hand_support_pillar": "add_support_pillar",
     "hand_hole_plug": "add_hole_plug",
+    "hand_label_plate": "add_label_plate",
     "face_frame": "face_frame",
     "topology": "suggest_lighter_shape",
 }

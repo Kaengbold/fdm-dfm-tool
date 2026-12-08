@@ -2524,6 +2524,25 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         notes = _tools_step(page)
         assert not notes, f"hole plug not exact in STEP: {notes}"
         done.append(f"{title} +{added_plug:.1f} mm³ (sideways hole answered), exact in the STEP")
+        # T-711: Multi-line label plate (raised badge with colour-swap layer) on l_bracket.step's top base, exact in STEP.
+        page.locator("[data-tool=labelplate]").click()
+        page.wait_for_selector("[data-role=hand-labelplate]")
+        assert page.locator("[data-role=tool-pic][data-tool=labelplate] svg").count() == 1
+        page.locator("[data-role=hand-labelplate-input]").fill("BOX 1\nM3")
+        page.locator("[data-role=hand-labelplate-input]").dispatch_event("change")
+        page.evaluate("(pt) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn({ kind: 'face', region: 0, point: pt }))", [5, 0, 5])
+        page.wait_for_selector("[data-role=hand-preview]", timeout=120_000)
+        lp_preview = page.locator("[data-role=hand-preview]").inner_text()
+        assert "Raised label plate" in lp_preview and "layer 32" in lp_preview, lp_preview
+        lp_labels = page.locator("[data-role=ghost-labels] [data-role=ghost-label]").all_inner_texts()
+        assert any("Swap colour at layer 32" in s for s in lp_labels), lp_labels
+        page.locator("[data-role=hand-preview]").get_by_role("button", name="Add to my changes").click()
+        page.get_by_role("button", name="All tools").click()
+        added_lp = _tools_apply(page)
+        assert added_lp > 200, added_lp
+        notes = _tools_step(page)
+        assert not notes, f"label plate not exact in STEP: {notes}"
+        done.append(f"label plate +{added_lp:.0f} mm³ (swap layer 32), exact in the STEP")
         assert not errors, errors
         return "; ".join(done)
     finally:
