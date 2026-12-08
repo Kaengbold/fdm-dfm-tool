@@ -465,6 +465,35 @@ export function toolPicture(id) {
     h("figcaption", { class: "tool-pic__cap" }, t(`hand.pic.${id}`)));
 }
 
+// The parts of a tool scene that are the change itself; the rest is the part as it was (T-728).
+const CHANGE = ".pa-fix-add, .pa-fix-cut, .tp-drop-piece, .tp-wall-ring, .tp-accent-arrow, .tp-pause-line, .tp-layer-line, .tp-pin";
+
+/** Looping worked example for the tool list (T-728): the part as it is, a click where the tool goes, then the part
+ * with the change, so "what does this do?" is answered before the tool is opened. Same drawing as the open tool's
+ * picture; CSS runs the loop (and shows the result still when the user asks for less motion). */
+export function toolDemo(id) {
+  const art = drawToolScene(id);
+  if (!art) return null;
+  art.classList.add("tool-demo__svg");
+  const ring = s("circle", { cx: 110, cy: 38, r: 7, class: "td-click" });
+  art.append(ring);
+  // Put the click on the change: its box is only known once the drawing is on the page.
+  requestAnimationFrame(() => {
+    try {
+      const boxes = [...art.querySelectorAll(CHANGE)].map((el) => el.getBBox()).filter((b) => b.width || b.height);
+      if (!boxes.length) return;
+      const b = boxes[0];
+      ring.setAttribute("cx", String(b.x + b.width / 2));
+      ring.setAttribute("cy", String(b.y + b.height / 2));
+    } catch { /* not laid out (hidden): the centre will do */ }
+  });
+  return h("figure", { class: "tool-demo", dataset: { role: "tool-demo", demo: id } },
+    art,
+    h("span", { class: "tool-demo__badge", "aria-hidden": "true" },
+      h("span", { class: "td-before" }, t("workshop.demo.before")),
+      h("span", { class: "td-after" }, t("workshop.demo.after"))));
+}
+
 const fmt1 = (v) => (Math.round(Number(v) * 10) / 10).toFixed(1);
 const fmt2 = (v) => {
   const n = Math.round(Number(v) * 100) / 100;

@@ -24,7 +24,7 @@ import { HAND_TOOLS } from "./handtools.js";
 import { MORE_TOOLS } from "./handmore.js";
 import { splitTool } from "./tools/split.js";
 import { stepNoteLines } from "./done.js";
-import { ghostLabels, toolIcon, toolPicture } from "./problemanim.js";
+import { ghostLabels, toolDemo, toolIcon, toolPicture } from "./problemanim.js";
 
 const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
 
@@ -72,6 +72,7 @@ export const TOOL_CARDS = [
 const GROUPS = ["strong", "print", "fit", "label"];
 const isInsideTool = (id) => Boolean(TOOL_CARDS.find((c) => c.hand === id)?.inside);
 let active = null; // the hand tool open in the panel (TOOLS key)
+let demoId = null; // the tool whose example plays above the tool list (T-728); kept across re-renders
 let wired = false;
 let settingView = false;
 let lastPick = null; // {point, normal} of the last surface pick for the open tool (Cut view anchor, T-682)
@@ -394,11 +395,27 @@ function viewBar(services) {
   return wrap;
 }
 
+/** The example box above the tool list (T-728): pointing at or tabbing to a card plays that tool's worked example
+ * (part, click, result) with a sentence on how it works. Updated in place, so hovering never re-renders the panel. */
+function demoContent(id) {
+  if (!id) return [h("p", { class: "shop-demo__hint" }, t("workshop.demo.hint"))];
+  return [toolDemo(id), h("div", { class: "shop-demo__text" }, h("b", {}, t(`workshop.tool.${id}`)), h("p", {}, t(`hand.pic.${id}`)))];
+}
+
 function toolCards(go, store, services) {
-  const card = (c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id }, onclick: () => (c.hand ? openHand(c.hand, store, services) : c.open(go)) },
+  const demo = h("div", { class: "shop-demo", dataset: { role: "shop-demo", demo: demoId ?? "" }, "aria-live": "polite" }, ...demoContent(demoId));
+  const showDemo = (id) => {
+    if (demo.dataset.demo === id) return;
+    demoId = id;
+    demo.dataset.demo = id;
+    demo.replaceChildren(...demoContent(id));
+  };
+  const card = (c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id },
+    onclick: () => (c.hand ? openHand(c.hand, store, services) : c.open(go)),
+    onmouseenter: () => showDemo(c.id), onfocus: () => showDemo(c.id) },
     h("span", { class: "shop-tool__head" }, toolIcon(c.id), h("b", {}, t(`workshop.tool.${c.id}`))),
     h("span", { class: "shop-tool__line" }, t(`workshop.tool.${c.id}.line`)));
-  return h("div", { class: "shop-groups", dataset: { role: "shop-tools" } }, GROUPS.map((g) => h("div", { class: "shop-group" },
+  return h("div", { class: "shop-groups", dataset: { role: "shop-tools" } }, demo, GROUPS.map((g) => h("div", { class: "shop-group" },
     h("h4", {}, t(`workshop.group.${g}`)), h("div", { class: "shop-tools" }, TOOL_CARDS.filter((c) => c.group === g).map(card)))));
 }
 
