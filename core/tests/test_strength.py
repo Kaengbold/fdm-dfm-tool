@@ -114,11 +114,11 @@ def test_strength_keeps_the_original_result_if_refinement_fails(loaded_grid_part
     original_solve = api_strength._strength_on_grid
     calls = []
 
-    def solve_grid(cases, *args, trial=False):
+    def solve_grid(cases, *args, trial=False, **kwargs):
         calls.append(trial)
         if trial and failure == "exception":
             raise ValueError("The load is too small for this grid")
-        r = original_solve(cases, *args, trial=trial)
+        r = original_solve(cases, *args, trial=trial, **kwargs)
         if trial:
             r["_cases_converged"] = False
         return r

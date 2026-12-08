@@ -294,8 +294,11 @@ def detailed_strength(
     and which way the printed lines run — lines pulled apart sideways are a third way to break ('lines').
     Uses ``gcode_path`` (sliced from our 3MF in this orientation), or slices with the installed OrcaSlicer
     (our recommended settings, or ``settings`` overrides; tens of seconds). loads as in check_strength.
-    ``heat``: the layers' strength follows how well they fused in the heat simulation (slower); ``heat`` in
-    the result compares the safety with the same print bonded as usual."""
+    Without ``heat`` it is the ideal print: the material's usual layer bond everywhere. ``heat`` (the complete
+    check, slower) adds the heat simulation; its estimates change the safety only once the material's heat
+    model is tuned (the sag and snap tests, ``heat_tuning``): then ``heat`` in the result compares the safety
+    with the same print bonded as usual. Not tuned (``heat.applied`` false), the safety stays the ideal one
+    and ``heat`` names the cold joint that would matter, as a rough estimate to mention, not a result."""
     prof = _profile(printer, material, nozzle)
     if gcode_path:
         text = _in(gcode_path, GCODE, "G-code file").read_text(errors="replace")
