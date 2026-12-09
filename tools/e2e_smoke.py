@@ -845,8 +845,10 @@ def check_new_ui_options(browser, site: str) -> str:
           const reg = (await e.call('regions')).regions;
           const back = reg.reduce((a, r) => (r.normal[1] < a.normal[1] ? r : a)).id;
           const top = reg.filter((r) => r.normal[2] > 0.99).reduce((a, r) => (r.area_mm2 > a.area_mm2 ? r : a)).id;
+          // 20 N: enough that strength matters, light enough that several PLA options still meet the target once the
+          // hook's sharp inside corners count (T-723); this check is about editing columns, not about the numbers.
           fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s' }, goal: 'balanced', depth: 'fast',
-            holds: [{ region: back, type: 'clamped' }], loads: [{ region: top, newtons: 49, direction: [0, 0, -1] }] });
+            holds: [{ region: back, type: 'clamped' }], loads: [{ region: top, newtons: 20, direction: [0, 0, -1] }] });
           const m = await import('./steps/args.js');
           const deps = fdmUI.store.deps('model', 'profile', 'goal', 'environment', 'loads', 'depth');
           fdmUI.store.setResult('optimize', await e.call('optimize', m.optimizeArgs(fdmUI.store.get())), deps);
@@ -934,7 +936,7 @@ def check_new_ui_options(browser, site: str) -> str:
         assert f"Walls: {want}" in page.locator(".ui-constraints").inner_text()
         assert "Needs a re-check" in col.inner_text() and col.get_by_role("button", name="Use this option").count() == 0
         assert col.locator(".ui-col__value.is-edited").inner_text() == str(want)
-        assert page.locator(".ui-col").first.get_by_role("button", name="Use this option").count() == 1, "other columns stay usable"
+        assert page.locator(".ui-col").first.get_by_role("button", name="Use this option").count() == 1, f"other columns stay usable ({page.locator('.ui-col').count()} columns, {after})"
         page.get_by_role("button", name="Re-optimize with my choices").click()
         page.wait_for_function("(w) => fdmUI.store.result('optimize').options.every((o) => o.walls === w)", arg=want, timeout=180_000)
         assert page.locator(".ui-col__value.is-edited").count() == 0 and "Needs a re-check" not in page.locator(".options-cols").inner_text()
