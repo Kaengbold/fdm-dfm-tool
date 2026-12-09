@@ -1863,6 +1863,7 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
     - The explanation says why ("tires… at about 26 % of its one-off strength"). All levels, since it's the target.
     - Other plastics use the PLA curve until tested.
     - `research/fatigue.md`, `core/tests/test_fatigue.py`.
+  - PR #399 (https://github.com/Kaengbold/fdm-dfm-tool/pull/399).
 - [ ] **T-726 P3** [SIM] Yielding: PETG, nylon and TPU bend and stay bent before they break; an optional non-linear material in Detailed / Complete, then T-724's animation past yield. · owner: —
 - [ ] **T-727 P3** [SIM] Complete: the heat bond for neighbouring lines in the same layer too (today only joints between layers), when the heat model is tuned. · owner: —
 
