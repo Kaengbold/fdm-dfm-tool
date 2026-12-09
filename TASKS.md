@@ -1838,7 +1838,7 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
 - [ ] **T-723 P2** [SIM] Inside corners: stress concentration. · files: `core/fdmcore/strength.py`, `core/fdmcore/features.py` · owner: — · Detailed after T-719
   - Do: Simple applies a sourced stress-concentration factor from the inside corner's radius (the features already find rounded and sharp edges) at a weak spot on such a corner; Detailed / Complete resolve the corner in T-719's zoom box.
   - Done when: a sharp vs a rounded L-bracket differ as expected in Simple; tests; source in the PR.
-- [ ] **T-724 P2** [SIM] Extra: animation of how the part bends under its load. · files: `core/fdmcore/api/strength.py` (displacement per surface point), `web/viewport/stage.js`, the strength view's step, `web/messages/en.js` · owner: —
+- [ ] **T-724 P2** [SIM] Extra: animation of how the part bends under its load. · files: `core/fdmcore/api/strength.py` (displacement per surface point), `web/viewport/stage.js`, the strength view's step, `web/messages/en.js` · owner: Claude (task/T-724-bend-animation)
   - Do: play the load from 0 to 100 % with the solve's displacement (the large-bending solve when it ran), shown exaggerated with an honest "shown ×N" label, the weak spot marked. Springing back only (no yielding until T-726). Expected accuracy: the shape is good, the amount about ±30–50 %.
   - Done when: the hook sample animates; e2e check.
 - [ ] **T-725 P3** [SIM] Repeated loads (fatigue): "used many times" lowers the allowed stress by a sourced factor for the number of uses (clips, snap fits, hinges). All levels. · owner: —
