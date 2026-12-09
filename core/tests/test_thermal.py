@@ -147,6 +147,48 @@ def test_wider_neck_cools_the_upper_bead_faster_into_the_bed():
     assert fast.joint_c[1, 2] < slow.joint_c[1, 2]
 
 
+def side_by_side(pause_s: float) -> gcode.Toolpath:
+    """Two 6 mm lines next to each other in one layer, one cell (1 mm, the fine tier) apart, a pause between."""
+    e = 0.45 * 0.2 / (np.pi * 1.75**2 / 4)
+    return gcode.parse(f"""M83
+M106 S255
+;LAYER_CHANGE
+G1 X0 Y0.5 Z0.2 F600
+; FEATURE: Outer wall
+G1 X6 E{6 * e:.6f} F1200
+G4 S{pause_s}
+G1 X6 Y1.5 F6000
+G1 X0 E{6 * e:.6f} F1200
+""")
+
+
+def test_lines_laid_against_a_cold_neighbour_bond_worse():
+    """In-layer joints (T-727): a line laid right after its neighbour welds to it hot; after a long pause the
+    neighbour has cooled below its glass transition and the joint barely heals."""
+    bonds = []
+    for pause in (0, 60):
+        tp = side_by_side(pause)
+        h = thermal.simulate(tp, kinematics.timing(tp), PLA, "fine")
+        assert h.side_bond is not None and np.isfinite(h.side_bond).sum() >= 2
+        bonds.append(float(np.nanmin(h.side_bond)))
+    assert 0 <= bonds[1] < bonds[0] <= 1
+    assert bonds[1] < 0.8 * bonds[0]
+
+
+def test_a_cold_joint_beside_weakens_lines_and_seams():
+    """The strength check takes the in-layer bond (T-727) for lines pulled apart sideways and for seams."""
+    from fdmcore.strength import Printed, lines_index, material_for, seam_index
+
+    mat = material_for(PLA)
+    up = np.array([0.0, 0, 1])
+    stress = np.array([[5.0, 5.0, 0, 0, 0, 0]])  # pulled along x (the lines) and across them (y)
+    base = Printed(scale=np.ones(1), fill=np.ones(1), lines=np.array([[1.0, 0, 0]]), aligned=np.ones(1),
+                   first_s=np.zeros(1), seam=np.ones(1))
+    cold = replace(base, side_bond=np.full(1, 0.5))
+    assert lines_index(stress, up, mat, cold)[0] == pytest.approx(2 * lines_index(stress, up, mat, base)[0])
+    assert seam_index(stress, mat, cold)[0] == pytest.approx(2 * seam_index(stress, mat, base)[0])
+
+
 def test_a_plate_cools_through_its_top(monkeypatch):
     """No bed, fan, radiation or nozzle: the middle of a plate (too far from the edges for their heat
     loss to reach it in that time) cools only through its top, exponentially with tau = rho·c·lh / h."""

@@ -29,8 +29,9 @@ import math
 
 import numpy as np
 
+from .corners import Concentration, corner_concentration
 from .fea import (VOIGT, Material, Model, buckling_load_factor, build_model, element_stress,
-                  large_deflection, lowest_mode, rotate_stiffness, solve, voigt_tensor)
+                  large_deflection, lowest_mode, rotate_stiffness, solve, surface_stress, voigt_tensor)
 from .messages import format_message
 from .mesh import Mesh
 from .orientation import rotation_to_z
@@ -141,6 +142,8 @@ class Printed:
     aligned: np.ndarray  # (E,) 1 = all lines one way (walls), 0 = crossing (grid infill, alternating solid layers)
     first_s: np.ndarray  # (E,) when the cube was first printed (s since start)
     bond: np.ndarray | None = None  # (E,) strength of the weakest modeled joint crossing each cube; 1 or None: usual
+    seam: np.ndarray | None = None  # (E,) share of the cube's wall lines that start or end there (a loop's seam)
+    side_bond: np.ndarray | None = None  # (E,) like ``bond``, for the joints between lines in a layer (T-727)
 
 
 def printed_from(dep: dict, model: Model, inside: np.ndarray) -> Printed:
@@ -172,8 +175,12 @@ def printed_from(dep: dict, model: Model, inside: np.ndarray) -> Printed:
     lines = v[:, :, 2]
     dense_share = np.where(eff > 1e-12, dense / np.maximum(eff, 1e-12), 0.0)
     aligned = dense_share * np.where(w[:, 2] > 0, (w[:, 2] - w[:, 1]) / np.maximum(w[:, 2] + w[:, 1], 1e-12), 0.0)
+    seam = None
+    if "seam_area" in dep:  # each seam interrupts its loop's cross-section (bead width × layer height) for the
+        # wall lines running through the cube, whose cross-section across them is about their plastic / h
+        seam = np.clip(dep["seam_area"] * h / np.maximum(dep["volume"][:, 0], 1e-9), 0.0, 1.0) * (dep["volume"][:, 0] > 0)
     return Printed(scale=np.maximum(scale, MIN_SCALE), fill=np.clip(dense + rest * infill, 0, 1), lines=lines,
-                   aligned=aligned, first_s=dep["first_s"])
+                   aligned=aligned, first_s=dep["first_s"], seam=seam)
 
 
 def _smooth_ratio(elems: np.ndarray, shape, num_vals: np.ndarray, den_vals: np.ndarray, size: int = 3) -> np.ndarray:
@@ -209,6 +216,7 @@ class LoadCase:
     ignore: np.ndarray  # (E,) bool — elements at load/support points (stress singularities)
     number: int = 1  # load case number (see module docstring)
     contact: tuple | None = None  # (nodes, outward normals): resting faces and screw holes, push-only
+    concentration: Concentration | None = None  # inside corners the grid can't see (corners.py, T-723)
 
     def held(self) -> np.ndarray:
         """Nodes held in any way (clamped, resting, screw)."""
@@ -225,9 +233,11 @@ def prepare_cases(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxe
     forces = [l for l in loads if l["kind"] != "fixed"]
     numbers = sorted({int(l.get("case", 1)) for l in forces}) or [1]
     model = build_model(grid if grid is not None else voxelize(mesh, target_voxels, partial=True))
+    concentration = corner_concentration(mesh, region, model)
     out = []
     for n in numbers:
-        case = prepare(mesh, region, fixed + [l for l in forces if int(l.get("case", 1)) == n], model=model)
+        case = prepare(mesh, region, fixed + [l for l in forces if int(l.get("case", 1)) == n], model=model,
+                       concentration=concentration)
         case.number = n
         out.append(case)
     return out
@@ -275,8 +285,12 @@ def finer_grid(mesh: Mesh, coarse: Model, target_voxels: int) -> VoxelGrid | Non
     return grid if 0 < count <= min(AUTO_GRID_MAX_SOLID, 2 * len(coarse.elems)) else None
 
 
-def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: int = 12_000, model: Model | None = None) -> LoadCase:
+def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: int = 12_000, model: Model | None = None,
+            concentration: Concentration | None | bool = True) -> LoadCase:
+    """``concentration``: the inside corners on ``model`` (True: work them out here)."""
     model = model or build_model(voxelize(mesh, target_voxels, partial=True))
+    if concentration is True:
+        concentration = corner_concentration(mesh, region, model)
     grid = model.grid
     normals, _ = mesh.normals_and_areas()
     forces = np.zeros((model.n_nodes, 3))
@@ -290,13 +304,9 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
 
     for load in loads:
         sel = _load_faces(mesh, region, load, grid.h)
-        if on_spots(load):  # outer voxels near the spot (a big triangle reaches far past it)
-            if surface is None:
-                surface = depth(grid.solid)[tuple(model.elems.T)] == 1
-            near = _distance_to_points(grid.centers(model.elems), _spots(load)) <= _radius(load, grid.h) + 0.5 * grid.h
-            elems = np.flatnonzero(near & surface)
-        else:
-            elems = _surface_elements(mesh.triangles[sel], normals[sel], grid, elem_id)
+        if on_spots(load) and surface is None:
+            surface = depth(grid.solid)[tuple(model.elems.T)] == 1
+        elems = load_elements(mesh, sel, load, model, normals, elem_id, surface)
         if len(elems) == 0:
             raise ValueError(f"{_where(load)} is too small for the analysis grid")
         ignore[elems] = True
@@ -313,20 +323,7 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
                 contact_nodes.append(nodes)
                 contact_normals.append(_node_normals(model, nodes, mesh.triangles[sel], normals[sel]))
         else:
-            d = load.get("direction", "push")
-            if isinstance(d, str) and d in ("push", "pull"):
-                n = (normals[sel] * mesh.normals_and_areas()[1][sel, None]).sum(axis=0)
-                norm = float(np.linalg.norm(n))
-                if norm <= 1e-12:
-                    raise ValueError(f"{_where(load)} has no single outward direction; pass an explicit direction vector")
-                n = n / norm
-                vec = -n if d == "push" else n
-            elif isinstance(d, str) and d == "down":
-                vec = np.array([0.0, 0.0, -1.0])
-            else:
-                vec = np.asarray(d, float)
-            vec = vec / np.linalg.norm(vec)
-            forces[nodes] += vec * float(load["kg"]) * G / len(nodes)
+            forces[nodes] += load_direction(mesh, sel, load) * float(load["kg"]) * G / len(nodes)
     contact = None
     if contact_nodes:
         nodes, first = np.unique(np.concatenate(contact_nodes), return_index=True)
@@ -345,23 +342,61 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
             raise ValueError("The load isn't connected to a held face (at the analysis resolution, thin links are lost)")
         fixed |= loose
         forces[loose] = 0.0
-    seeds = ignore.copy()
-    for _ in range(SINGULAR_RINGS):  # stresses right at supports and loads are an artefact of rigid clamps / point loads
+    ignore = left_out(model, ignore, peaked, elem_id, surface)
+    if contact is not None:
+        contact = (contact[0][~loose[contact[0]]], contact[1][~loose[contact[0]]])
+    return LoadCase(model, forces, fixed, ignore, contact=contact, concentration=concentration)
+
+
+def left_out(model: Model, seeds: np.ndarray, peaked: np.ndarray, elem_id: np.ndarray,
+             surface: np.ndarray | None = None) -> np.ndarray:
+    """Cubes whose stress doesn't count: the cubes loads and supports act on (``seeds``) and two rings
+    around them, where rigid clamps and point loads make an artefact; around the rim of held faces and
+    spot loads (``peaked``) a band of at least ``SINGULAR_MM``."""
+    ignore = seeds.copy()
+    for _ in range(SINGULAR_RINGS):
         ignore = _grow(ignore, model, elem_id)
     # Held faces and loads on a spot peak without limit at their rim, where they meet free surface; a load
     # spread over a whole face doesn't, and the weak spot often sits just past either (a post's root on a
     # held plate), so only those rims get the band of fixed width.
     if peaked.any():
         if surface is None:
-            surface = depth(grid.solid)[tuple(model.elems.T)] == 1
+            surface = depth(model.grid.solid)[tuple(model.elems.T)] == 1
         free = surface & ~seeds
-        peaked &= _grow(free, model, elem_id)
-        for _ in range(singular_rings(grid.h)):
+        peaked = peaked & _grow(free, model, elem_id)
+        for _ in range(singular_rings(model.grid.h)):
             peaked = _grow(peaked, model, elem_id)
         ignore |= peaked
-    if contact is not None:
-        contact = (contact[0][~loose[contact[0]]], contact[1][~loose[contact[0]]])
-    return LoadCase(model, forces, fixed, ignore, contact=contact)
+    return ignore
+
+
+def load_direction(mesh: Mesh, sel: np.ndarray, load: dict) -> np.ndarray:
+    """Unit vector a load pushes along: ``push`` / ``pull`` against / along its faces' (``sel``) outward
+    normal, ``down``, or the given vector."""
+    d = load.get("direction", "push")
+    if isinstance(d, str) and d in ("push", "pull"):
+        normals, areas = mesh.normals_and_areas()
+        n = (normals[sel] * areas[sel, None]).sum(axis=0)
+        norm = float(np.linalg.norm(n))
+        if norm <= 1e-12:
+            raise ValueError(f"{_where(load)} has no single outward direction; pass an explicit direction vector")
+        vec = -n / norm if d == "push" else n / norm
+    elif isinstance(d, str) and d == "down":
+        vec = np.array([0.0, 0.0, -1.0])
+    else:
+        vec = np.asarray(d, float)
+    return vec / np.linalg.norm(vec)
+
+
+def load_elements(mesh: Mesh, sel: np.ndarray, load: dict, model: Model, normals: np.ndarray, elem_id: np.ndarray,
+                  surface: np.ndarray | None) -> np.ndarray:
+    """Cubes a load acts on (its triangles ``sel``): the outer cubes near its spots (a big triangle
+    reaches far past a spot; ``surface`` marks the outer cubes), else the cubes just inside its faces."""
+    grid = model.grid
+    if on_spots(load):
+        near = _distance_to_points(grid.centers(model.elems), _spots(load)) <= _radius(load, grid.h) + 0.5 * grid.h
+        return np.flatnonzero(near & surface)
+    return _surface_elements(mesh.triangles[sel], normals[sel], grid, elem_id)
 
 
 def _node_normals(model: Model, nodes: np.ndarray, tris: np.ndarray, normals: np.ndarray) -> np.ndarray:
@@ -756,14 +791,15 @@ def evaluate(case: LoadCase, up, profile: Profile, shells: Shells = Shells(), pr
     # that equilibrium state; supports, buckling and bending act on the load alone.
     locked = None if residual_strain is None else scale[:, None] * (residual_strain @ c.T)
 
-    def indices(s: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-        fi_layer, fi_plane = failure_indices(s, np.asarray(up, float), mat, scale, None if printed is None else printed.bond)
-        return fi_layer, fi_plane, None if printed is None else lines_index(s, np.asarray(up, float), mat, printed)
+    def indices(points: list[np.ndarray], with_locked: bool = True) -> dict:
+        fis = point_indices(points, up, mat, scale, printed, locked if with_locked else None)
+        k = case.concentration
+        return fis if k is None else {mode: k.apply(fi) for mode, fi in fis.items()}
 
     def summarize():
-        fi_layer, fi_plane, fi_lines = indices(stress if locked is None else stress + locked)
-        return _summary(case, fi_layer, fi_plane, u, info, fi_lines)
+        return _summary(case, indices(points), u, info)
 
+    points = [stress, *surface_stress(model, c, scale, u)]
     out = summarize()
     buckling = None
     checks = {}
@@ -788,6 +824,7 @@ def evaluate(case: LoadCase, up, profile: Profile, shells: Shells = Shells(), pr
             if solution is not None:
                 linear_mm = out["max_displacement_mm"]
                 u, stress = solution
+                points = [stress, *surface_stress(model, c, scale, u, finite=True)]
                 out = summarize()
                 checks["bending"] = {
                     "status": "solved", "linear_displacement_mm": linear_mm,
@@ -797,7 +834,7 @@ def evaluate(case: LoadCase, up, profile: Profile, shells: Shells = Shells(), pr
                 }
     without = None
     if locked is not None:
-        worst = max(fi[~case.ignore].max(initial=0) for fi in indices(stress) if fi is not None)
+        worst = max(fi[~case.ignore].max(initial=0) for fi in indices(points, with_locked=False).values())
         without = float(1 / worst) if worst > 0 else None
     if buckling is not None:
         factor, shape = buckling
@@ -969,6 +1006,27 @@ def evaluate_cases(cases: list[LoadCase], up, profile: Profile, shells: Shells =
     return worst
 
 
+def _carried_concentration(case: LoadCase, new_model: Model, pad: np.ndarray, is_new: np.ndarray) -> Concentration | None:
+    """The corners on the grown grid: kept where the part is unchanged; a corner the new plastic touches
+    (a fillet or rib there) is no longer the same corner, and the grid sees the added plastic itself."""
+    k = case.concentration
+    if k is None:
+        return None
+    from scipy.ndimage import binary_dilation
+
+    index = np.full(new_model.grid.solid.shape, -1)
+    index[tuple(new_model.elems.T)] = np.arange(len(new_model.elems))
+    old = index[tuple((case.model.elems + pad).T)]  # old cube -> new cube
+    added = np.zeros(new_model.grid.solid.shape, dtype=bool)
+    added[tuple(new_model.elems[is_new].T)] = True
+    touched = binary_dilation(added)[tuple(new_model.elems.T)]
+    target, near, far = old[k.target], old[k.near], old[k.far]
+    keep = ~touched[target] & ~touched[near] & ~touched[far]
+    if not keep.any():
+        return None
+    return Concentration(target[keep], near[keep], far[keep], k.kt[keep])
+
+
 def augment_cases(cases: list[LoadCase], new_solid: np.ndarray, new_fill: np.ndarray | None,
                   pad_lo: tuple[int, int, int] = (0, 0, 0)) -> tuple[list[LoadCase], np.ndarray]:
     """Map ``cases`` onto an expanded voxel grid (``new_solid`` must be a superset of the shifted
@@ -1009,7 +1067,8 @@ def augment_cases(cases: list[LoadCase], new_solid: np.ndarray, new_fill: np.nda
         if contact is not None:
             bc_nodes[contact[0]] = True
         ignore = ignore | (is_new_elem & bc_nodes[elem_corners].any(axis=1))
-        out.append(LoadCase(new_model, forces, fixed, ignore, number=case.number, contact=contact))
+        out.append(LoadCase(new_model, forces, fixed, ignore, number=case.number, contact=contact,
+                            concentration=_carried_concentration(case, new_model, pad, is_new_elem)))
     return out, node_map
 
 
@@ -1096,6 +1155,38 @@ def orientation_safety(case: LoadCase, ups: np.ndarray, profile: Profile, shells
     return np.array(out)
 
 
+def point_indices(points: list[np.ndarray], up, mat: Material, scale: np.ndarray, printed: Printed | None = None,
+                  locked: np.ndarray | None = None) -> dict[str, np.ndarray]:
+    """Failure index per cube for each way to break (``MODES``: layers, material, and from the G-code lines
+    and seams), each at its worst over the stresses read at the cube's centre and its sides on the surface
+    (``points``, see ``fea.surface_stress``; T-750)."""
+    up = np.asarray(up, float)
+    out: dict[str, np.ndarray] = {}
+    for s in points:
+        s = s if locked is None else s + locked
+        fi_layer, fi_plane = failure_indices(s, up, mat, scale, None if printed is None else printed.bond)
+        each = {"layers": fi_layer, "material": fi_plane}
+        if printed is not None:
+            each["lines"] = lines_index(s, up, mat, printed)
+            if printed.seam is not None:
+                each["seam"] = seam_index(s, mat, printed)
+        out = {k: v if k not in out else np.maximum(out[k], v) for k, v in each.items()}
+    return out
+
+
+def seam_index(stress: np.ndarray, mat: Material, printed: Printed) -> np.ndarray:
+    """Failure index for a wall loop pulled apart along its lines where it starts and ends (T-722). The
+    loop's end is laid against its start, which has cooled: the same weld as between layers, so that
+    share of the cube's walls holds only the layer bond along the lines (until calibrated, like
+    ``lines_index``; with the heat model, as far as the joint beside it healed: ``Printed.side_bond``, T-727);
+    the rest holds the plastic's own strength. Only tension along the lines counts."""
+    s = printed.seam
+    along = np.einsum("ei,eij,ej->e", printed.lines, voigt_tensor(stress), printed.lines)
+    bond = mat.strength_z if printed.side_bond is None else mat.strength_z * printed.side_bond
+    strength = (1 - s) * mat.strength_xy + s * bond
+    return np.where(s > 0, np.maximum(along, 0) / strength / np.maximum(printed.scale, 1e-3), 0.0)
+
+
 def failure_indices(stress: np.ndarray, up: np.ndarray, mat: Material, scale: np.ndarray, bond: np.ndarray | None = None):
     """(layer, in-plane) failure index per element; ≥ 1 means expected to break.
 
@@ -1136,7 +1227,8 @@ def layer_index(cases: list[LoadCase], up, profile: Profile, shells: Shells = Sh
 def lines_index(stress: np.ndarray, up: np.ndarray, mat: Material, printed: Printed) -> np.ndarray:
     """Failure index for printed lines pulled or slid apart sideways (a bolt tearing out through
     the walls). Neighbouring lines in a layer are welded like layers are, so their bond is taken as
-    the layer bond (until calibrated). Counts only as far as the lines in a cube run one way: where
+    the layer bond (until calibrated), scaled with the heat model by how far that joint healed
+    (``Printed.side_bond``, T-727). Counts only as far as the lines in a cube run one way: where
     they cross (grid infill, alternating solid layers) the other lines carry the load."""
     up = up / np.linalg.norm(up)
     across = np.cross(up, printed.lines)
@@ -1144,7 +1236,8 @@ def lines_index(stress: np.ndarray, up: np.ndarray, mat: Material, printed: Prin
     traction = np.einsum("eij,ej->ei", voigt_tensor(stress), across)
     normal = np.einsum("ei,ei->e", traction, across)
     shear = np.linalg.norm(traction - normal[:, None] * across, axis=1)
-    return printed.aligned * np.hypot(np.maximum(normal, 0), shear) / mat.strength_z / np.maximum(printed.scale, 1e-3)
+    strength = mat.strength_z if printed.side_bond is None else mat.strength_z * printed.side_bond
+    return printed.aligned * np.hypot(np.maximum(normal, 0), shear) / strength / np.maximum(printed.scale, 1e-3)
 
 
 def von_mises(stress: np.ndarray) -> np.ndarray:
@@ -1205,14 +1298,16 @@ def verdict(sf: float, need: float = 2.0) -> str:
     return "fine" if sf >= need else "borderline" if sf >= 1 else "likely to break"
 
 
-def _summary(case: LoadCase, fi_layer, fi_plane, u, info, fi_lines=None) -> dict:
+def _summary(case: LoadCase, fis: dict[str, np.ndarray], u, info) -> dict:
+    """``fis``: failure index per cube for each way to break (see ``point_indices``)."""
     ok = ~case.ignore
-    fl, fp = np.where(ok, fi_layer, 0), np.where(ok, fi_plane, 0)
-    fs = np.zeros_like(fl) if fi_lines is None else np.where(ok, fi_lines, 0)
-    worst_layer, worst_plane, worst_lines = fl.max(initial=0), fp.max(initial=0), fs.max(initial=0)
-    mode = "layers" if worst_layer >= max(worst_plane, worst_lines) else "lines" if worst_lines > worst_plane else "material"
-    worst = max(worst_layer, worst_plane, worst_lines)
-    crit = int(np.argmax({"layers": fl, "material": fp, "lines": fs}[mode]))
+    masked = {k: np.where(ok, v, 0) for k, v in fis.items()}
+    peak = {k: float(v.max(initial=0)) for k, v in masked.items()}
+    worst = max(peak.values())
+    # On a tie the layers decide, then the plastic itself, then the G-code's lines and seams.
+    mode = next(k for k in ("layers", "material", "lines", "seam") if k in peak and peak[k] >= worst)
+    worst_layer, worst_plane = peak["layers"], peak["material"]
+    crit = int(np.argmax(masked[mode]))
     sf = float(1 / worst) if worst > 0 else float("inf")
     grid = case.model.grid
     held = grid.origin + np.argwhere(case.model.node_index >= 0)[case.held()] * grid.h  # node ids follow this order
@@ -1224,13 +1319,13 @@ def _summary(case: LoadCase, fi_layer, fi_plane, u, info, fi_lines=None) -> dict
         "near_support": near,
         "safety_factor": sf,
         "verdict": verdict(sf),
-        # "layers": layers pull/shear apart; "material": the plastic itself yields;
-        # "lines": neighbouring lines in a layer pull apart (detailed level only)
+        # "layers": layers pull/shear apart; "material": the plastic itself yields; detailed level only:
+        # "lines": neighbouring lines in a layer pull apart, "seam": a wall loop opens where it starts and ends
         "mode": mode,
         "critical_point": case.model.grid.centers(case.model.elems[crit]).tolist(),
         "max_displacement_mm": float(np.linalg.norm(u, axis=1).max()),
         "solver_converged": info == 0,
-        "fi": np.maximum.reduce([fi_layer, fi_plane] + ([] if fi_lines is None else [fi_lines])),
+        "fi": np.maximum.reduce(list(fis.values())),
     }
 
 
@@ -1247,7 +1342,8 @@ def face_values(mesh: Mesh, grid: VoxelGrid, model: Model, values: np.ndarray) -
 def _surface_elements(tris, normals, grid: VoxelGrid, elem_id) -> np.ndarray:
     """Voxels just inside a face: sampled every h/2 over each triangle (CAD faces are often two
     huge triangles; sampling only their corners held or loaded the part at a few points)."""
-    fine, src = _refine_with_source(tris, grid.h / 2)
+    lo, hi = grid.origin - grid.h, grid.origin + (np.array(grid.solid.shape) + 1) * grid.h
+    fine, src = _refine_with_source(tris, grid.h / 2, box=(lo, hi))
     n = normals[src]
     pts = np.concatenate([fine.mean(axis=1), fine.reshape(-1, 3)])
     inward = np.concatenate([n, np.repeat(n, 3, axis=0)])
@@ -1255,10 +1351,15 @@ def _surface_elements(tris, normals, grid: VoxelGrid, elem_id) -> np.ndarray:
     return np.unique(ids[ids >= 0])
 
 
-def _refine_with_source(tris: np.ndarray, max_edge: float, max_tris: int = 2_000_000) -> tuple[np.ndarray, np.ndarray]:
-    """``refine`` that also says which input triangle each small one came from."""
+def _refine_with_source(tris: np.ndarray, max_edge: float, max_tris: int = 2_000_000,
+                        box: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """``refine`` that also says which input triangle each small one came from. ``box`` (lo, hi): pieces
+    entirely outside it are dropped as they are cut (a zoom box needs only its part of a big face)."""
     src = np.arange(len(tris))
     while True:
+        if box is not None:
+            keep = np.all(tris.max(axis=1) >= box[0], axis=1) & np.all(tris.min(axis=1) <= box[1], axis=1)
+            tris, src = tris[keep], src[keep]
         edges = np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).max(axis=1)
         long = edges > max_edge
         if not long.any() or len(tris) + 3 * long.sum() > max_tris:

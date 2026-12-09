@@ -268,6 +268,8 @@ export function optimizeArgs(state) {
   };
   if (!skipStrength) {
     if (details?.vibration === "vibration" || details?.duration === "often") profile.repeated_load = true;
+    // Shaking runs into the millions of times (the tiring curve's 2 million); "often" keeps the engine's 10,000 (T-725).
+    if (details?.vibration === "vibration") profile.uses = 2_000_000;
     else if (profile.constant_load || details?.duration === "short") profile.repeated_load = false;
   }
   if (prof.printer) profile.printer = prof.printer;

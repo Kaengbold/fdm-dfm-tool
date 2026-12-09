@@ -169,7 +169,7 @@ def measure(part_ids: list[str], materials: list[str], walls_list: list[int], *,
                     keep_gcode=True,
                 )
                 api.load_gcode(sl["orcaslicer"]["gcode"], up)
-                d = api.strength(up, spec["loads"], prof, detailed=True, heat=False)
+                d = api.strength(up, spec["loads"], prof, detailed=True, heat=False, zoom=False)  # same grid as quick
                 nolines = 1.0 / max(d["fi_layers_max"], d["fi_material_max"])
                 q_shell, d_shell = _shell_shares(up, spec["loads"], prof, w, infill, top, bottom)
                 q_sf, d_sf = float(q["safety_factor"]), float(d["safety_factor"])

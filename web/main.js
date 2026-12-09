@@ -20,6 +20,7 @@ import "./steps/details.js";
 import "./steps/holds.js";
 import { runSimulations } from "./steps/simulate.js";
 import "./steps/heat.js";
+import "./steps/strengthsim.js";
 import { openExport } from "./steps/done.js";
 import "./steps/tolerances.js";
 import "./steps/tools.js";

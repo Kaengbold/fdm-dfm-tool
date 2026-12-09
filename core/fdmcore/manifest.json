@@ -17,6 +17,7 @@
  "charts.py",
  "checks.py",
  "clearance.py",
+ "corners.py",
  "data/messages/en.yaml",
  "data/optimizer_timing.yaml",
  "data/presets.yaml",
@@ -61,5 +62,6 @@
  "thermal_opt.py",
  "topopt.py",
  "voxel.py",
- "warp.py"
+ "warp.py",
+ "zoom.py"
 ]

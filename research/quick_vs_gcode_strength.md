@@ -250,3 +250,106 @@ whole detailed check (L-bracket, Pyodide): 42 000 cubes 25 s, 104 000 cubes 43 s
 
 The rounds above compare Quick and Detailed on the same grid (`tools/quick_vs_gcode.py --detailed-grid same`, the
 default), so they measure what the G-code changes; `--detailed-grid line` includes the grid difference.
+
+## Why the normal grid reads too safe, and zoom boxes (2026-12-09, T-750 / T-719)
+
+**Surface reading (T-750).** The stress was read at each cube's centre, half a cube inside the surface. On a textbook
+cantilever (60 × 12 × 8 mm, tip load) the centre of the outer cube reads 1/n low with n cubes across the bending
+direction (−33 % at 3, −25 % at 4, −12 % at 8); read on the cube's side where it is the part's surface (strain of the
+8-node cube changes linearly across it), it is within 1–7 % of M·c/I (`fea.surface_stress`; a cube only partly part
+is read where its plastic ends). Test: `test_coarse_cantilever_reads_the_stress_on_its_surface`.
+
+Tried and dropped: incompatible-mode cubes (Wilson–Taylor, condensed, same cost per cube). Exact on the cantilever at
+2–4 cubes across (deflection −13 % → −1 % at 2), but on the 9 parts they changed the safety by about 1 %, while
+making the parts ~5 % softer pushed more of them over the large-bending trigger (the L-bracket optimiser run went from
+4.4 s to 20.7 s) and moved the tuned warping (curl +7 %). Plain cubes stay.
+
+**What the 9-part gap really is.** Surface reading moved the 9 parts by only ~1 % (bar ×1.07 → 1.06 at 12 000 cubes),
+so it is not the main cause. Printed solid (100 % infill) the gap between 12 000 cubes and about a line width is
+−5 … −32 % (bar −5, hook −32, L-bracket +2, L-bracket hole −22, shelf −14, pegboard −26, drawer −28, clip −23, pin
+−22 %); with 3 walls and 15 % infill it is −19 … −52 %. Two causes:
+
+1. Thin shells blurred: a 1.35 mm shell is one or two coarse cubes, which share their room with the soft infill
+   behind (stiffness mixed as if side by side). Where load must pass from the shell into the infill and back (near
+   clamps and loads, where a wall turns), the fine grid finds much more strain in the infill next to the shell. This
+   adds 5–30 points to the gap.
+2. Corners and the rims of held areas: the weak spot on several parts sits at a sharp inside corner or just past the
+   3 mm band around a held face, where the stress keeps rising as the cubes shrink (not converged: hook ×14.3 at
+   0.58 mm, ×10.7 at 0.45 mm, solid). A finer whole-part grid isn't the truth there either (T-723).
+
+**Zoom boxes (T-719, `zoom.py`).** After the run over the whole part, up to 3 boxes (at least 3 mm or 3 coarse cubes
+each way from the weak spot, +2 coarse cubes of margin) are cut in cubes of a line width (Simple) or half a line width
+(Detailed / Complete), their material worked out the same way as on the whole part (on a bigger box so walls and
+infill aren't cut off), their sides moved as the coarse run says (submodelling), supports and loads inside them
+applied, and the same 3 mm band around held rims left out. Fed a run already on the box's cube size, a box gives the
+same answer within 5–8 % (bar ×0.80 vs ×0.85; `test_a_box_on_the_same_cubes_finds_what_the_whole_part_run_found`).
+From the coarse run (Simple, 3 walls, 15 % infill; gap to a whole-part line-width run):
+
+| Part | Coarse | Zoomed |
+|---|---:|---:|
+| Bar 60×12×8, held on a spot | +23 % | +26 % |
+| Hook sample | +79 % | +22 % |
+| L-bracket sample, on shelf | +30 % | +4 % |
+| L-bracket flat, pull on hole | +39 % | −29 % |
+| Shelf bracket (corpus) | +58 % | +44 % |
+| Pegboard hook (corpus) | +57 % | +27 % |
+| Drawer handle (corpus) | +41 % | +10 % |
+| Tall pin (corpus) | +110 % | +32 % |
+
+(Cable clip: its normal grid is already 0.43 mm, a line-width box adds nothing.) The boxes roughly halve the error but
+don't reach ±10 %: they take their sides from the coarse run, whose movement is itself off where the coarse grid
+blurs the shell next to a clamp or a load (the bar's weak spot is next to the held spot: a 6 mm margin still gives
++18 %), and boxes containing a load inherit the coarse load spread (L-bracket hole, −29 %).
+
+So the boxes run where they are honest: the detailed check (on line-width cubes the coarse movement is good) and
+"Check accuracy" (`fine`). The plain Simple check stays on the optimiser's grid so the two agree; it is still too
+safe by the amounts above, which T-750 leaves open (see TASKS.md).
+
+Detailed level, zoomed at half a line width (0.23 mm) from its line-width run, against a whole-part run as fine as
+fits natively (OrcaSlicer, PLA, 3 walls, 15 %): bar ×0.58 vs ×0.54 at 0.30 mm (+8 %); cable clip ×2.25 vs ×1.24 at
+0.23 mm, but the clip's whole-part answer keeps falling with the cubes (×3.53 at 0.45 mm): its weak spot is a sharp
+inside corner, which no cube size settles (T-723). Browser (Pyodide, L-bracket quick check): 26.5 s, the boxes add
+8–13 s (`node tools/time_detailed_pyodide.mjs l_bracket quick`).
+
+## Inside corners (T-723)
+
+**What the grid sees.** A T-shaped shoulder: a 4 mm wall on a 12 mm base, 10 mm deep, 20 N sideways 30 mm above the corner, PLA (50 MPa in the layer plane). The beam stress at the root is 6M/(t·d²) = 22.5 MPa. Without a corner factor, the quick check's safety means a stress of:
+
+| inside corner | 0.5–0.6 mm cubes | 0.39 mm cubes (`fine`) |
+|---|---|---|
+| sharp | 0.95 × beam | 1.18 × beam |
+| r 0.5 mm | 1.08 × | 1.11 × |
+| r 1 mm | 1.02 × | 1.08 × |
+| r 2 mm | 0.99 × | 0.98 × |
+| r 3 mm | 0.89 × | 0.91 × |
+
+So the grid reads about the beam stress, whatever the corner. The concentration is missing, not half counted. (T-342's note warned against multiplying the voxel peak by Kt; this is the measurement that settles it for the whole-part grid.)
+
+**The factor.**
+- Kt is Pilkey, *Formulas for Stress, Strain, and Structural Matrices*, 2nd ed. (Wiley 2005): the shoulder-fillet fit for a stepped flat bar in bending, as given at amesweb.info/stress-concentration-factor-calculator/shoulder-fillets-in-flat-bar.aspx. It checks out against Peterson's chart values (D/d 1.5, r/d 0.1: 1.86; D/d 3, r/d 0.3: 1.42).
+- Used only inside the photoelastic data's r/d 0.03–0.3. The first-range fit (h/r ≤ 2) doesn't join the second at h/r = 2 for wide shoulders, which lie outside the data.
+- The fit's second range stops at h/r = 20. A taller step is taken as h = 20 r (D = d + 40 r), so h/r and 2h/D stay a pair the fit covers. Clipping h/r alone (as first done) kept 2h/D from the real step, and the factor then rose as the neck got wider: the flat dog-bone's neck 12 → 15 mm read Kt 2.42 → 2.59 and thickening it hardly helped (T-751). Now both read 2.81.
+- A printed "sharp" corner has r = 0.2 mm (half a line). Steps up to 0.6 mm are surface texture, left out.
+- A gentler bend takes Kt^((1−λ)/(1−λ₉₀)), with λ from Williams (1952): 0.5445 at 90°, 0.6736 at 45°.
+
+**Reading the nominal.** Close to a corner the stress isn't beam-like yet: on a 4 mm L the wall's surface one cube from the corner reads 0.7 × the beam stress. So the nominal is read on the wall's surface one and two wall thicknesses out and carried back to the corner in a straight line. The corner cubes take the higher of their own reading and Kt × that nominal. Only each wall's own cubes are raised (a thick base next to a thin wall carries less).
+
+**Result**, same shoulder, safety against 50 MPa / (Kt × beam):
+
+| corner | Pilkey | quick check |
+|---|---|---|
+| sharp | 0.92 | 1.02 (+11 %) |
+| r 0.5 | 1.22 | 1.35 (+11 %) |
+| r 1 | 1.49 | 1.68 (+13 %) |
+| r 2 | 1.56 (r/d 0.3) | 1.86 |
+| r 3 | 1.56 (r/d 0.3) | 1.95 |
+
+The fillet itself also thickens the root, which the grid sees. The sharp L-bracket in `core/tests/test_corner_stress.py` reads 3.2 against 3.9 rounded with r 1 mm; without the factor the two read the same.
+
+**Zoom boxes** (T-719) solve in their own smaller cubes, without the factor. Inside a box the box's reading replaces the coarse one, so the detailed level resolves the corner as far as half-line cubes can.
+
+**Limits.**
+- A shoulder in bending stands in for every inside corner: tension Kt is similar, a pocket corner differs.
+- Elastic Kt only. PETG and nylon yield and spread the peak (T-726); repeated loads need a fatigue Kf (T-725).
+- Not checked against printed parts: Zabihollah et al. (2024, T-342 note) measured apparent static factors of 1.85–2.2 on PLA fillets, the same size as these.
+- Design changes tried on the grid (`augment_cases`, the optimiser's quick look at a round or rib) drop the factor where the new plastic touches the corner. Their result reads up to Kt too strong (about 1.4 for a 3 mm round on a 4 mm wall). The check of the changed part itself (`strength_variant`, a new load) finds its corners again.

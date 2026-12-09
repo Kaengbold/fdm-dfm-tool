@@ -1572,6 +1572,7 @@ export default {
   "sim.stage.check": "Checking the print and the heat…",
   "sim.stage.warp": "Simulating warping…",
   "sim.stage.heat": "Checking the cooling layer by layer…",
+  "sim.stage.strength": "Checking the strength as sliced…",
   "sim.failed": "The simulation stopped: {reason}",
   "sim.stale": "You changed something since the last run: run it again.",
   "sim.skipNote": "You can skip this. Checks you skip are named in Problems and in the export.",
@@ -1623,6 +1624,25 @@ export default {
   "sim.legend.overhangHint": "View tilted to show undersides; drag to look around.",
   "sim.review": {"one": "Review {count} problem", "other": "Review {count} problems"},
   "sim.allClear": "Continue to Done",
+
+  // The detailed strength check in the Simulation step (T-721).
+  "strength.sim.title": "Strength as sliced",
+  "strength.sim.status": "Strength",
+  "strength.sim.statusValue": "Safety {sf} as sliced (quick estimate {quick})",
+  "strength.sim.statusUnstressed": "Your loads don't stress it",
+  "strength.sim.statusNoGcode": "Needs the sliced file",
+  "strength.sim.statusFailed": "Didn't run",
+  "strength.sim.failed": "The strength check stopped: {reason}",
+  "strength.sim.noLoads": "Set where the part is held and pushed (Loads step) to check its strength as sliced.",
+  "strength.sim.needsGcode": "The detailed strength check reads every line in the G-code: it runs once OrcaSlicer has sliced this option, or with your sliced file. Until then the quick estimate from Options is all there is.",
+  "strength.sim.quick": "Quick estimate",
+  "strength.sim.quickNote": "Usual walls and infill, from Options",
+  "strength.sim.detailed": "Detailed",
+  "strength.sim.detailedNote": "Every line as sliced, layers bonded as usual",
+  "strength.sim.complete": "Complete",
+  "strength.sim.completeNote": "Also how well this print's layers fuse as it cools",
+  "strength.sim.lower": "The sliced part is about {percent} % weaker than the quick estimate said: trust this number.",
+  "strength.sim.higher": "The sliced part is about {percent} % stronger than the quick estimate said.",
 
   // Heat in the Simulation step (T-478).
   "heat.failed": "The heat check stopped: {reason}",

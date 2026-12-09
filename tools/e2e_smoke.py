@@ -845,8 +845,10 @@ def check_new_ui_options(browser, site: str) -> str:
           const reg = (await e.call('regions')).regions;
           const back = reg.reduce((a, r) => (r.normal[1] < a.normal[1] ? r : a)).id;
           const top = reg.filter((r) => r.normal[2] > 0.99).reduce((a, r) => (r.area_mm2 > a.area_mm2 ? r : a)).id;
+          // 20 N: enough that strength matters, light enough that several PLA options still meet the target once the
+          // hook's sharp inside corners count (T-723); this check is about editing columns, not about the numbers.
           fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s' }, goal: 'balanced', depth: 'fast',
-            holds: [{ region: back, type: 'clamped' }], loads: [{ region: top, newtons: 49, direction: [0, 0, -1] }] });
+            holds: [{ region: back, type: 'clamped' }], loads: [{ region: top, newtons: 20, direction: [0, 0, -1] }] });
           const m = await import('./steps/args.js');
           const deps = fdmUI.store.deps('model', 'profile', 'goal', 'environment', 'loads', 'depth');
           fdmUI.store.setResult('optimize', await e.call('optimize', m.optimizeArgs(fdmUI.store.get())), deps);
@@ -934,7 +936,7 @@ def check_new_ui_options(browser, site: str) -> str:
         assert f"Walls: {want}" in page.locator(".ui-constraints").inner_text()
         assert "Needs a re-check" in col.inner_text() and col.get_by_role("button", name="Use this option").count() == 0
         assert col.locator(".ui-col__value.is-edited").inner_text() == str(want)
-        assert page.locator(".ui-col").first.get_by_role("button", name="Use this option").count() == 1, "other columns stay usable"
+        assert page.locator(".ui-col").first.get_by_role("button", name="Use this option").count() == 1, f"other columns stay usable ({page.locator('.ui-col').count()} columns, {after})"
         page.get_by_role("button", name="Re-optimize with my choices").click()
         page.wait_for_function("(w) => fdmUI.store.result('optimize').options.every((o) => o.walls === w)", arg=want, timeout=180_000)
         assert page.locator(".ui-col__value.is-edited").count() == 0 and "Needs a re-check" not in page.locator(".options-cols").inner_text()
@@ -1011,6 +1013,58 @@ def check_new_ui_simulation(browser, site: str) -> str:
         assert page.evaluate("() => fdmUI.services.stage.field === null || fdmUI.services.stage.field === undefined")
         assert not errors, errors
         return f"{sliced} {status}; overlays shown (overhang paint: {painted}); footer '{nxt}', leaving cleared the view"
+    finally:
+        page.close()
+
+
+def check_new_ui_strength_sim(browser, site: str) -> str:
+    """The detailed strength check in the Simulation step (T-721): the loaded hook project with its held face and
+    load, the hook's OrcaSlicer G-code picked as "Have a sliced file?", Run simulations. The status list has a
+    Strength line, and the panel shows the quick estimate beside the detailed safety (the heat model isn't tuned
+    in a fresh browser, so it says why there is no complete number)."""
+    import gzip
+
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="Optimize your print").click()
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "web" / "samples" / "loaded_hook.json"))
+        page.wait_for_function("() => fdmUI.store.get().part?.name === 'hook.stl' && fdmUI.store.get().catalog?.printers", timeout=240_000)
+        assert page.evaluate("() => (fdmUI.store.get().holds ?? []).length + (fdmUI.store.get().loads ?? []).length") >= 2
+        # The option the hook's G-code was sliced for (core/tests/test_gcode.py): on its side, two walls.
+        quick = page.evaluate("""async () => {
+          const up = [1, 0, 0];
+          fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s' }, goal: 'balanced', optimized: 1 });
+          const st = await fdmUI.services.engine.call('strength', { up, profile: { printer: 'bambu_p1s', material: 'pla', nozzle: '0.4' },
+            loads: [{ region: 2, kind: 'fixed' }, { region: 5, kind: 'force', kg: 2, direction: [0, 0, -1] }], walls: 2, infill: 0.15, top: 4, bottom: 3 });
+          fdmUI.store.set({ option: { up, orientation: 'On its side', material: 'pla', material_name: 'PLA', nozzle: '0.4', layer_height: 0.2,
+            walls: 2, top: 4, bottom: 3, infill: 0.15, safety: st.safety_factor, target: 3,
+            settings: { wall_loops: '2', top_shell_layers: '4', bottom_shell_layers: '3', sparse_infill_density: '15%', layer_height: '0.20' } } });
+          fdmUI.go('sim');
+          return st.safety_factor; }""")
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Simulation'")
+        gcode = gzip.decompress((ROOT / "core" / "tests" / "gcode" / "quick_vs_gcode_hook_w2.gcode.gz").read_bytes())
+        page.set_input_files(".sim-slice input[type=file]", files=[{"name": "hook.gcode", "mimeType": "text/plain", "buffer": gcode}])
+        page.wait_for_selector("text=Using your sliced file hook.gcode")
+        page.get_by_role("button", name="Run simulations").click()
+        page.wait_for_selector(".strength-sim", timeout=900_000)
+        status = page.locator(".sim-status").inner_text().replace("\n", " ")
+        assert "Strength" in status and "as sliced" in status, status
+        box = page.locator(".strength-sim")
+        assert box.locator(".drop-error").count() == 0, box.inner_text()
+        cells = box.locator(".strength-sim__cell b").all_inner_texts()
+        assert len(cells) >= 2 and all(re.fullmatch(r"\d+\.\d", c) for c in cells), cells
+        assert abs(float(cells[0]) - quick) < 0.06, (cells, quick)
+        text = box.inner_text()
+        assert "Quick estimate" in text and "Detailed" in text, text
+        if len(cells) == 2:
+            assert "tune" in text.lower() or "sag" in text.lower(), text  # why there is no complete number
+        page.screenshot(path=str(OUT / "new-ui-strength-sim.png"))
+        assert not errors, errors
+        return f"hook: quick {cells[0]}, detailed {cells[1]}" + (f", complete {cells[2]}" if len(cells) > 2 else "") + f"; status '{status[-60:]}'"
     finally:
         page.close()
 
@@ -3604,6 +3658,7 @@ CHECKS = [
     ("options", "check_new_ui_options"),
     ("simulation", "check_new_ui_simulation"),
     ("simulation, heat", "check_new_ui_heat"),
+    ("simulation, strength", "check_new_ui_strength_sim"),
     ("quality", "check_new_ui_quality"),
     ("problems", "check_new_ui_problems"),
     ("good to do", "check_new_ui_good_to_do"),
