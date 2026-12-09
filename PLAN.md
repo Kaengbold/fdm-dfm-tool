@@ -48,8 +48,7 @@ Browser (static site, e.g. GitHub Pages — no backend)
       numpy · scipy · shapely · pyyaml
 
 Same `fdmcore` package, also usable as:
-├── Local mode:  `pipx install fdmdfm` → local server + same UI + MCP server + OrcaSlicer CLI
-└── Fusion add-in (later): Fusion bundles Python → same package, exact B-rep features
+└── Local mode:  `pipx install fdmdfm` → local server + same UI + MCP server + OrcaSlicer CLI
 ```
 
 Key decisions:
@@ -97,7 +96,6 @@ Key decisions:
 - [x] Local mode: real slicing via OrcaSlicer CLI + Orca profile import
 
 ### Later
-- [~] Fusion 360 add-in (exact features, apply fixes as real CAD features) — `fusion/`: report + teardrops; not yet run inside Fusion
 - [ ] Hosted remote MCP endpoint (for Claude.ai connectors) if there's demand
 - [ ] Community-contributed rules & printer presets
 - [ ] Calibration from real test prints (tune knockdown factors)
@@ -190,7 +188,7 @@ Infill stiffness: Gibson–Ashby scaling `E* ≈ E·(ρ)^n`. Walls: shell thickn
 | **2 — Strength** | Hobbyist-friendly loads | Click-to-load UI, voxel FEA, stress-aware orientation, traffic-light results |
 | **3 — Design fixes** | "I'm designing it" mode | Feature graph confirm UI, ghost edits, modified STL/STEP export |
 | **4 — AI & agents** | Optional superpowers | Copy-context, BYOK, local mode + MCP + Orca CLI |
-| **5 — Ecosystem** | Grow | Fusion add-in, community rules/presets, calibration prints |
+| **5 — Ecosystem** | Grow | community rules/presets, calibration prints |
 | **6a — Fixes from user testing** | Answers you can trust | Strength-aware orientation bug (mushroom pulled on its stem), FEA-style stress colours with a legend, symbols hidden behind the part, force direction set on the part, design suggestions for warping corners / elephant foot / stress at fillets, slicer helpers (hole and elephant-foot compensation), small UI bugs |
 | **6 — Simulation** | Trustworthy answers | Simple level (seconds–2 min, browser): walls/top/bottom/infill as you'll print them, settings optimised for your load and goal, heat build-up and warping estimates, plain explanations. Detailed level (local install, up to ~20 min): slice with OrcaSlicer, then strength with each line's direction and heat/warping from the real G-code timing. Later: OrcaSlicer compiled to WebAssembly in the browser |
 | **7 — UI overhaul + wizard** | Usable without reading a manual | Three levels, each refined in several rounds: **Simple** — one button after a few questions (printer, material you have, where the load is); **Advanced** — more simulations, finer control, CAD changes; **Expert** — open access to every tool and output. A guide starts by default (just slicer settings / one-off optimisation / step by step / expert). Less UI at once, settings next to where they matter, a clear next step, and always visible when something is loading or working in the background |
@@ -209,7 +207,7 @@ Infill stiffness: Gibson–Ashby scaling `E* ≈ E·(ρ)^n`. Walls: shell thickn
 | 2 — Strength | ✅ done | Face regions, voxel FEA, anisotropic material, strength-aware orientation, load cases, loads on faces or spots |
 | 3 — Design fixes | ✅ done | Feature confirm ("is this a hole?"), teardrops, corner chamfers, 45° ledge fills, sacrificial layers, thicker walls; ghost preview (cut/add), adjustable sizes, STL and STEP output (OpenCascade write-back) |
 | 4 — AI & agents | ✅ done | MCP server (local mode) with real slicing via the installed OrcaSlicer, copy-report + paste-back answers (any chat subscription), Ask AI with Anthropic / Gemini / OpenAI keys. Replaced by the agent toolkit (Phase 11, 2026-10-31): the built-in AI goes, the MCP server grows |
-| 5 — Ecosystem | ⏳ | Done: your own printers/materials with calibration prints, offline use, GitHub Pages workflow, Fusion add-in (report + teardrops; untested inside Fusion). Open: first Pages deploy, real calibration prints, community rules |
+| 5 — Ecosystem | ⏳ | Done: your own printers/materials with calibration prints, offline use, GitHub Pages workflow. Open: first Pages deploy, real calibration prints, community rules |
 | 12 — UI revision | ✅ main path (2026-11-22) | Start → … → Done and the Quality path work end to end (browser test walks it at 1280×720 and 1440×900). Open: Tolerances in 3D (T-570), Make it lighter (T-571), More tools on Done (T-564), exact STEP edits (T-527…T-535) |
 
 Research to do: more CAD tricks and optimisations to suggest (e.g. holes that force walls, rib and gusset patterns,
