@@ -893,11 +893,40 @@ def placement(tp: Toolpath, oriented_lo: np.ndarray, oriented_hi: np.ndarray, in
     return best[1], best[2]
 
 
+SEAM_JOIN_MM = 0.05  # a wall line starting this close to where the last one ended continues its loop
+SEAM_CLOSE_WIDTHS = 2.5  # a chain of wall lines ending within this many bead widths of its start is a closed loop
+
+
+def seams(tp: Toolpath) -> tuple[np.ndarray, np.ndarray]:
+    """Where each closed wall loop starts and ends: its seam (bead-centre points (S, 3), printer
+    coordinates), and the cross-section it interrupts there (bead width × layer height, mm², (S,)).
+    A loop is a run of wall lines each starting where the previous one ended, in one layer, ending
+    back near its start; an open run (a wall that doesn't close, gap fill) has no seam."""
+    wall = np.flatnonzero(tp.kind == WALL)
+    if len(wall) < 3:
+        return np.zeros((0, 3)), np.zeros(0)
+    a, _ = bead_centres(tp)
+    p0, p1 = tp.p0[wall], tp.p1[wall]
+    joined = np.zeros(len(wall), bool)
+    joined[1:] = ((wall[1:] == wall[:-1] + 1) & (tp.layer[wall[1:]] == tp.layer[wall[:-1]])
+                  & (np.linalg.norm(p0[1:, :2] - p1[:-1, :2], axis=1) <= SEAM_JOIN_MM))
+    starts = np.flatnonzero(~joined)
+    ends = np.r_[starts[1:], len(wall)] - 1
+    length = np.linalg.norm(p1 - p0, axis=1)
+    lh = np.maximum(tp.layer_height[wall], 0.05)
+    width = np.clip(tp.volume[wall] / np.maximum(length * lh, 1e-9), 0.1, 2.0)
+    run = np.add.reduceat(length, starts)
+    gap = np.linalg.norm(p1[ends, :2] - p0[starts, :2], axis=1)
+    closed = (ends - starts >= 2) & (gap <= SEAM_CLOSE_WIDTHS * width[starts]) & (run > 4 * gap)
+    first = starts[closed]
+    return a[wall[first]], width[first] * lh[first]
+
+
 def deposit(tp: Toolpath, grid: VoxelGrid, elems: np.ndarray, to_grid) -> dict:
     """What the printer puts in each analysis cube (``elems`` voxel indices): plastic by kind
     (mm³), the line-direction tensor sum(volume · d dᵀ) in the grid frame (overall, plus walls and
-    solid layers separately for side-by-side line bonding), and when the cube was first and last
-    printed (s). ``to_grid(points or directions, is_direction)`` maps printer coordinates to the
+    solid layers separately for side-by-side line bonding), when the cube was first and last
+    printed (s), and the wall cross-section interrupted by loop seams in it (``seam_area``, mm²). ``to_grid(points or directions, is_direction)`` maps printer coordinates to the
     grid's frame.
 
     Each line is cut into pieces (at most h/3 long, two strips across its real bead width
@@ -954,8 +983,16 @@ def deposit(tp: Toolpath, grid: VoxelGrid, elems: np.ndarray, to_grid) -> dict:
     last = np.full(n, -np.inf)
     np.minimum.at(first, e, time)
     np.maximum.at(last, e, time)
+    seam_at, seam_cut = seams(tp)
+    seam_area = np.zeros(n)
+    if len(seam_at):
+        cell = np.floor((to_grid(seam_at, False) - grid.origin) / grid.h).astype(int)
+        inside = np.all((cell >= 0) & (cell < shape), axis=1)
+        ids = np.full(len(cell), -1)
+        ids[inside] = elem_id[tuple(cell[inside].T)]
+        np.add.at(seam_area, ids[ids >= 0], seam_cut[ids >= 0])
     return {"volume": by_kind, "tensor": tensor, "wall_tensor": wall_tensor, "solid_tensor": solid_tensor,
-            "first_s": first, "last_s": last,
+            "first_s": first, "last_s": last, "seam_area": seam_area,
             "missed": float(vol_all[~hit].sum() / max(vol_all.sum(), 1e-12))}
 
 

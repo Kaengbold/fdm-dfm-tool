@@ -141,6 +141,7 @@ class Printed:
     aligned: np.ndarray  # (E,) 1 = all lines one way (walls), 0 = crossing (grid infill, alternating solid layers)
     first_s: np.ndarray  # (E,) when the cube was first printed (s since start)
     bond: np.ndarray | None = None  # (E,) strength of the weakest modeled joint crossing each cube; 1 or None: usual
+    seam: np.ndarray | None = None  # (E,) share of the cube's wall lines that start or end there (a loop's seam)
 
 
 def printed_from(dep: dict, model: Model, inside: np.ndarray) -> Printed:
@@ -172,8 +173,12 @@ def printed_from(dep: dict, model: Model, inside: np.ndarray) -> Printed:
     lines = v[:, :, 2]
     dense_share = np.where(eff > 1e-12, dense / np.maximum(eff, 1e-12), 0.0)
     aligned = dense_share * np.where(w[:, 2] > 0, (w[:, 2] - w[:, 1]) / np.maximum(w[:, 2] + w[:, 1], 1e-12), 0.0)
+    seam = None
+    if "seam_area" in dep:  # each seam interrupts its loop's cross-section (bead width × layer height) for the
+        # wall lines running through the cube, whose cross-section across them is about their plastic / h
+        seam = np.clip(dep["seam_area"] * h / np.maximum(dep["volume"][:, 0], 1e-9), 0.0, 1.0) * (dep["volume"][:, 0] > 0)
     return Printed(scale=np.maximum(scale, MIN_SCALE), fill=np.clip(dense + rest * infill, 0, 1), lines=lines,
-                   aligned=aligned, first_s=dep["first_s"])
+                   aligned=aligned, first_s=dep["first_s"], seam=seam)
 
 
 def _smooth_ratio(elems: np.ndarray, shape, num_vals: np.ndarray, den_vals: np.ndarray, size: int = 3) -> np.ndarray:
@@ -781,8 +786,7 @@ def evaluate(case: LoadCase, up, profile: Profile, shells: Shells = Shells(), pr
         return point_indices(points, up, mat, scale, printed, locked if with_locked else None)
 
     def summarize():
-        fi_layer, fi_plane, fi_lines = indices(points)
-        return _summary(case, fi_layer, fi_plane, u, info, fi_lines)
+        return _summary(case, indices(points), u, info)
 
     points = [stress, *surface_stress(model, c, scale, u)]
     out = summarize()
@@ -819,7 +823,7 @@ def evaluate(case: LoadCase, up, profile: Profile, shells: Shells = Shells(), pr
                 }
     without = None
     if locked is not None:
-        worst = max(fi[~case.ignore].max(initial=0) for fi in indices(points, with_locked=False) if fi is not None)
+        worst = max(fi[~case.ignore].max(initial=0) for fi in indices(points, with_locked=False).values())
         without = float(1 / worst) if worst > 0 else None
     if buckling is not None:
         factor, shape = buckling
@@ -1119,16 +1123,34 @@ def orientation_safety(case: LoadCase, ups: np.ndarray, profile: Profile, shells
 
 
 def point_indices(points: list[np.ndarray], up, mat: Material, scale: np.ndarray, printed: Printed | None = None,
-                  locked: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-    """(layer, in-plane, lines) failure index per cube, each at its worst over the stresses read at the
-    cube's centre and its sides on the surface (``points``, see ``fea.surface_stress``; T-750)."""
+                  locked: np.ndarray | None = None) -> dict[str, np.ndarray]:
+    """Failure index per cube for each way to break (``MODES``: layers, material, and from the G-code lines
+    and seams), each at its worst over the stresses read at the cube's centre and its sides on the surface
+    (``points``, see ``fea.surface_stress``; T-750)."""
     up = np.asarray(up, float)
-    each = []
+    out: dict[str, np.ndarray] = {}
     for s in points:
         s = s if locked is None else s + locked
         fi_layer, fi_plane = failure_indices(s, up, mat, scale, None if printed is None else printed.bond)
-        each.append((fi_layer, fi_plane, None if printed is None else lines_index(s, up, mat, printed)))
-    return tuple(None if each[0][k] is None else np.maximum.reduce([e[k] for e in each]) for k in range(3))
+        each = {"layers": fi_layer, "material": fi_plane}
+        if printed is not None:
+            each["lines"] = lines_index(s, up, mat, printed)
+            if printed.seam is not None:
+                each["seam"] = seam_index(s, mat, printed)
+        out = {k: v if k not in out else np.maximum(out[k], v) for k, v in each.items()}
+    return out
+
+
+def seam_index(stress: np.ndarray, mat: Material, printed: Printed) -> np.ndarray:
+    """Failure index for a wall loop pulled apart along its lines where it starts and ends (T-722). The
+    loop's end is laid against its start, which has cooled: the same weld as between layers, so that
+    share of the cube's walls holds only the layer bond along the lines (until calibrated, like
+    ``lines_index``); the rest holds the plastic's own strength. Only tension along the lines counts."""
+    s = printed.seam
+    along = np.einsum("ei,eij,ej->e", printed.lines, voigt_tensor(stress), printed.lines)
+    bond = mat.strength_z if printed.bond is None else mat.strength_z * printed.bond
+    strength = (1 - s) * mat.strength_xy + s * bond
+    return np.where(s > 0, np.maximum(along, 0) / strength / np.maximum(printed.scale, 1e-3), 0.0)
 
 
 def failure_indices(stress: np.ndarray, up: np.ndarray, mat: Material, scale: np.ndarray, bond: np.ndarray | None = None):
@@ -1240,14 +1262,16 @@ def verdict(sf: float, need: float = 2.0) -> str:
     return "fine" if sf >= need else "borderline" if sf >= 1 else "likely to break"
 
 
-def _summary(case: LoadCase, fi_layer, fi_plane, u, info, fi_lines=None) -> dict:
+def _summary(case: LoadCase, fis: dict[str, np.ndarray], u, info) -> dict:
+    """``fis``: failure index per cube for each way to break (see ``point_indices``)."""
     ok = ~case.ignore
-    fl, fp = np.where(ok, fi_layer, 0), np.where(ok, fi_plane, 0)
-    fs = np.zeros_like(fl) if fi_lines is None else np.where(ok, fi_lines, 0)
-    worst_layer, worst_plane, worst_lines = fl.max(initial=0), fp.max(initial=0), fs.max(initial=0)
-    mode = "layers" if worst_layer >= max(worst_plane, worst_lines) else "lines" if worst_lines > worst_plane else "material"
-    worst = max(worst_layer, worst_plane, worst_lines)
-    crit = int(np.argmax({"layers": fl, "material": fp, "lines": fs}[mode]))
+    masked = {k: np.where(ok, v, 0) for k, v in fis.items()}
+    peak = {k: float(v.max(initial=0)) for k, v in masked.items()}
+    worst = max(peak.values())
+    # On a tie the layers decide, then the plastic itself, then the G-code's lines and seams.
+    mode = next(k for k in ("layers", "material", "lines", "seam") if k in peak and peak[k] >= worst)
+    worst_layer, worst_plane = peak["layers"], peak["material"]
+    crit = int(np.argmax(masked[mode]))
     sf = float(1 / worst) if worst > 0 else float("inf")
     grid = case.model.grid
     held = grid.origin + np.argwhere(case.model.node_index >= 0)[case.held()] * grid.h  # node ids follow this order
@@ -1259,13 +1283,13 @@ def _summary(case: LoadCase, fi_layer, fi_plane, u, info, fi_lines=None) -> dict
         "near_support": near,
         "safety_factor": sf,
         "verdict": verdict(sf),
-        # "layers": layers pull/shear apart; "material": the plastic itself yields;
-        # "lines": neighbouring lines in a layer pull apart (detailed level only)
+        # "layers": layers pull/shear apart; "material": the plastic itself yields; detailed level only:
+        # "lines": neighbouring lines in a layer pull apart, "seam": a wall loop opens where it starts and ends
         "mode": mode,
         "critical_point": case.model.grid.centers(case.model.elems[crit]).tolist(),
         "max_displacement_mm": float(np.linalg.norm(u, axis=1).max()),
         "solver_converged": info == 0,
-        "fi": np.maximum.reduce([fi_layer, fi_plane] + ([] if fi_lines is None else [fi_lines])),
+        "fi": np.maximum.reduce(list(fis.values())),
     }
 
 
