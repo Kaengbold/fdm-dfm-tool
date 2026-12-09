@@ -535,7 +535,9 @@ function toolCards(go, store, services) {
   };
   const card = (c) => h("button", { type: "button", class: "shop-tool", dataset: { tool: c.id },
     onclick: () => (c.hand ? openHand(c.hand, store, services) : c.open(go)),
-    onmouseenter: () => showDemo(c.id), onfocus: () => showDemo(c.id) },
+    // A real mouse move, not mouseenter: the list scrolling under a resting mouse (when a card takes keyboard focus)
+    // would otherwise swap the example for whichever card slid under it.
+    onmousemove: () => showDemo(c.id), onfocus: () => showDemo(c.id) },
     h("span", { class: "shop-tool__head" }, toolIcon(c.id), h("b", {}, t(`workshop.tool.${c.id}`))),
     h("span", { class: "shop-tool__line" }, t(`workshop.tool.${c.id}.line`)));
   return h("div", { class: "shop-groups", dataset: { role: "shop-tools" } }, demo, GROUPS.map((g) => h("div", { class: "shop-group" },
