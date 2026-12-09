@@ -1901,6 +1901,13 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
 - [x] **T-753 P1** CI: pin manifold3d below 4; quick browser test 20 min, unbuffered. · files: `core/pyproject.toml`, `.github/workflows/browser-quick.yml` · owner: Claude (`task/T-753-pin-manifold`)
   - Seen 2026-12-09: the engine tests on GitHub installed manifold3d 4.0.0 (`>=3.0` unpinned) and 160 tests failed with `ManifoldError: Not manifold` (Booleans in hand edits, split, label plates…); locally 3.5.5 passes them. Pinned `<4` in `local` and `dev` until the code is checked against 4.x. The quick browser test ran 12–13 min on the [SIM] branches and was cancelled at its 15 min limit on #399–#401 with no output (Python buffered it): now 20 min and `python -u`.
 
+
+## Versions (2026-12-09)
+
+- [x] **T-755 P2** Versions: switch the 3D model back to a kept version (T-221's switcher, lost in the UI redesign). · files: `web/steps/tools/versions.js`, `web/main.js` · owner: Claude (`task/T-755-version-switch`)
+  - Why (owner, 2026-12-09): the Versions tool kept only a version's numbers; you couldn't go back to the model itself. Undo / redo (T-220) were already there: header buttons, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z.
+  - Outcome: "Keep this version" also keeps the model file (beside the autosave, `version:<id>`) and what was built on it (design changes, holds, loads, gaps, pauses). Each row has "Switch to this": the engine and the 3D view load that model and its holds and loads come back; the row shown now is marked. Switching away from a model no version has keeps it first ("Version n (before switching)"), so it can come back. Not on the undo stack (the model isn't, as with applying changes): switch again to go back. A version kept in another browser (or with storage blocked) still compares its numbers and says why it can't be shown. e2e: keep, change, keep, switch back and forth.
+
 ## Done
 
   - Outcome: `thermal.simulate(snapshots=True)` keeps every spot's temperature when each layer is done (uint8, at most 150 layers; about 90 KB on the test part), for the run as sliced and the G-code plan's run (`api._replay`). The heat panel opens on **Replay**: 1 · Watch it print (beads coloured set / good to build on / too soft, clock, layer, fan; as sliced or with the plan), 2 · What we found (the worst layers, each with Show), 3 · What we change (the plan in sentences, Replay with the plan). Logic in `heatlogic.js` (Node-tested), e2e checks the story, the jump and that the plan's replay differs.

@@ -3070,11 +3070,26 @@ def check_new_ui_tools(browser, site: str) -> str:
         page.get_by_role("radio", name="Versions").click()
         assert page.evaluate("() => fdmUI.services.stage.field == null"), "heat field left on"
         page.get_by_role("button", name="Keep this version").click()
+        page.wait_for_function("() => document.querySelectorAll('.tools-table tbody tr').length === 1")
         page.evaluate("() => fdmUI.store.set({ option: { ...fdmUI.store.get().option, walls: 4, minutes: 75, total_g: 26 } })")
         page.get_by_role("button", name="Keep this version").click()
+        page.wait_for_function("() => document.querySelectorAll('.tools-table tbody tr').length === 2")
         rows = page.locator(".tools-table tbody tr").all_inner_texts()
         assert len(rows) == 2 and "+15 min" in rows[1] and "+6 g" in rows[1], rows
         done.append("versions compared")
+        # Switch (T-755): a version with a design change, then back to the first one and forward again. Same model, so
+        # only the store's design list tells them apart; the engine loads the kept file each time.
+        page.evaluate("() => fdmUI.store.set({ design: [{ id: 'e2e-change', title: 'e2e change' }] }, { undoable: false })")
+        page.get_by_role("button", name="Keep this version").click()
+        page.wait_for_function("() => document.querySelectorAll('.tools-table tbody tr').length === 3")
+        assert page.locator(".tools-table tr.is-current").count() == 1, "the shown version isn't marked"
+        page.locator(".tools-table tbody tr").nth(0).get_by_role("button", name="Switch to this").click()
+        page.wait_for_function("() => fdmUI.store.get().design.length === 0 && document.querySelector('.tools-table tbody tr:first-child.is-current')", timeout=60_000)
+        page.locator(".tools-table tbody tr").nth(2).get_by_role("button", name="Switch to this").click()
+        page.wait_for_function("() => fdmUI.store.get().design.length === 1 && document.querySelector('.tools-table tbody tr:nth-child(3).is-current')", timeout=60_000)
+        assert page.evaluate("() => fdmUI.services.stage.part != null"), "no model shown after switching"
+        page.evaluate("() => fdmUI.store.set({ design: [] }, { undoable: false })")
+        done.append("versions switched")
         # Back on Done: the extras are listed, and the 3MF carries the copies and the zones.
         page.locator(".panel-foot").get_by_role("button", name="Back").click()
         page.wait_for_function(f"() => ({title})() === 'Done'")
