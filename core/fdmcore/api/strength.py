@@ -641,6 +641,24 @@ def _shells(p: Profile, walls: int | None = None, infill: float | None = None, t
                   zones=tuple(_zones._box_zone(z) for z in zones or () if z.get("kind", "stronger") in ("stronger", "void")))
 
 
+def _yielding(case, up, p, sh, detailed: bool, u, corners) -> dict | None:
+    """Past yield (T-726, yielding.py) under the weakest load case, with the plastic as in the run (shells or
+    the G-code): the numbers, and the movement under the load and left after letting go at the field's
+    corners (``vertex_disp``, ``vertex_set``; the run's own ``vertex_disp`` is the springy answer)."""
+    from ..strength import element_scale, sample_nodes
+    from ..yielding import yielding
+
+    scale = _printed(case.model)[0].scale if detailed else element_scale(case.model, up, sh, p)
+    y = yielding(case, up, p, scale, u)
+    if y is None:
+        return None
+    moved, left = y.pop("u"), y.pop("u_set")
+    if y["yields"] and not y["breaks"]:
+        y["vertex_disp"] = sample_nodes(case.model, moved, corners).astype(np.float32).tobytes()
+        y["vertex_set"] = sample_nodes(case.model, left, corners).astype(np.float32).tobytes()
+    return y
+
+
 def _printed(model, *, cache: bool = True):
     """What the loaded G-code puts in each cube of ``model`` (cached per analysis grid)."""
     from ..gcode import deposit
@@ -856,7 +874,8 @@ def _grid_voxels(p: Profile, fine: bool, detailed: bool) -> int | None:
 
 def strength(up, loads: list[dict], profile: dict | None = None, walls: int | None = None, infill: float | None = None,
              top: int | None = None, bottom: int | None = None, fine: bool = False, detailed: bool = False,
-             zones: list[dict] | None = None, heat: bool | None = None, zoom: bool | None = None) -> dict:
+             zones: list[dict] | None = None, heat: bool | None = None, zoom: bool | None = None,
+             yielding: bool = False) -> dict:
     """Will it hold? Safety factor, failure mode and a per-face heat map (uint8, 255 = breaks).
     ``walls`` (lines), ``infill`` (0–1), ``top``/``bottom`` (solid layers) say how it will be printed
     (default: the goal's usual settings). With several load cases (``case`` on forces) the weakest
@@ -928,6 +947,8 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
     r["vertex_fi"] = (surface_values(model, fi, fine) * 100).astype(np.float32).tobytes()
     r["vertex_vm"] = surface_values(model, vm, fine).astype(np.float32).tobytes()
     r["vertex_disp"] = sample_nodes(model, u, corners).astype(np.float32).tobytes()
+    if yielding:
+        r["yielding"] = _yielding(cases[[c.number for c in cases].index(r["case"])], up, p, sh, detailed, u, corners)
     # The analysis cubes themselves, for the section view (peaks are often inside the part).
     r["elements"] = {"centers": model.grid.centers(model.elems).astype(np.float32).tobytes(), "size_mm": float(model.grid.h),
                      "fi": (fi * 100).astype(np.float32).tobytes(), "vm": vm.astype(np.float32).tobytes()}

@@ -114,7 +114,6 @@ async function openProject({ name, bytes, store, go, services, set }) {
     const p = readProject(text);
     const info = await engine.call("load", { name: p.name, face_ids: p.faceIds ?? undefined, keep_together: true }, p.stl);
     services.setPart?.({ name: p.name, bytes: p.stl, faceIds: p.faceIds ?? undefined, kind: "stl" });
-    stage?.showPart(trianglesOf(info));
     const regions = p.loads?.length ? (await engine.call("regions")).regions : [];
     const centre = (x) => (x.point ?? (x.region != null ? regions[x.region]?.centroid : null) ?? null);
     const holds = (p.loads ?? []).filter((l) => l.kind === "fixed").map((l, i) => ({ id: `hold-p${i}`, region: l.region ?? null,
@@ -129,6 +128,8 @@ async function openProject({ name, bytes, store, go, services, set }) {
       ...projectToState(p, was),
       holds, loads, noLoads: false,
     }, { undoable: false });
+    // Only now: while the regions load, a re-render of this step without a part in the store clears the stage.
+    stage?.showPart(trianglesOf(info));
     view = { mode: "idle" };
     go(nextStep("part", store.get()));
   } catch (err) {
