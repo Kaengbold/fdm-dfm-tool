@@ -390,3 +390,42 @@ different wall count than the G-code.
   walls −28 %, decided by its seam (T-722): the only 2 of 54 cases a seam decides.
 - `quick_vs_gcode_range` stays [0.7, 1.2], not narrowed: its weak end covers the toolpath gap (same cubes, down to
   0.72) but not the grid's (line-width cubes, down to 0.60), which T-750 has to close in the quick level itself.
+
+## Normal grid vs line-width cubes by wall count (2026-12-09, T-750)
+
+After T-723 (corner factor) and T-751, the quick level alone, no G-code: the normal grid (12 000 cubes) against the
+same check on cubes of about a line width (`detailed_voxels`), same walls, PLA, 15 % infill, 4 top / 3 bottom,
+recommended orientation, `zoom=False` (zoomed: the boxes on the normal-grid run). Gap = normal / line-width − 1;
+positive: the normal grid reads too safe. Normal cube size in brackets.
+
+| Part | 2 walls | 3 walls | 4 walls | solid | 3 walls, zoomed |
+|---|---:|---:|---:|---:|---:|
+| Bar 60×12×8 (0.78 mm) | +25 % | +24 % | +22 % | +5 % | +28 % |
+| Hook sample (0.87 mm) | +58 % | +64 % | +129 % | +35 % | +44 % |
+| Drawer handle (1.09 mm) | +77 % | +70 % | +53 % | +40 % | +26 % |
+| L-bracket on its shelf (1.05 mm) | +38 % | +31 % | +136 % | 0 % | +1 % |
+| L-bracket, pull on hole | | +17 % | | | −38 % |
+| Shelf bracket (1.00 mm) | | −22 % | | −26 % | −7 % |
+| Pegboard hook (0.70 mm) | −3 % | 0 % | −2 % | −2 % | +3 % |
+| Cable clip (0.43 mm) | | 0 % | | 0 % | 0 % |
+| Tall pin (0.58 mm) | +3 % | +6 % | +11 % | +1 % | +5 % |
+
+What it shows:
+
+1. **Shells on coarse cubes.** Where the normal cubes are 0.78 mm or more, 3 walls read 20–30 points safer than the
+   same part printed solid (bar +24 vs +5, hook +64 vs +35, drawer +70 vs +40, L-bracket +31 vs 0). Where they are
+   0.70 mm or less (pegboard hook, tall pin, cable clip), shelled and solid agree within about 10 %. A 3-wall shell is
+   1.22 mm: one or two coarse cubes.
+2. **Sections that fill.** At 4 walls (1.63 mm from each side) the coarse grid fills the L-bracket's thin section
+   completely; on line-width cubes an infill core stays (+136 %). The hook's line-width answer is lower at 4 walls
+   (×4.40) than at 3 (×5.22), so even its fine answer isn't settled.
+3. **Curved parts** read 35–40 % too safe even solid (hook, drawer handle): the stair-stepped surface on coarse cubes.
+4. **The corner factor** (T-723) on coarse cubes makes the shelf bracket 22–26 % too weak.
+
+The zoom boxes bring the 3-wall median to +2 % but not the spread (−38 … +44 %). No single factor fits: the shell
+part depends on the walls and on whether a section fills. The direct fix is smaller normal cubes, about 0.7 mm
+(L-bracket ~40 000 instead of 12 000), at roughly 2–3× the quick check's and the optimiser's browser time; that is
+the owner's call (TASKS.md, T-750).
+
+Script: the quick level on both grids per part (`api.strength(..., zoom=False)` with `strength_voxels` set to
+`detailed_voxels(volume, line width)` for the fine run), no OrcaSlicer needed.
