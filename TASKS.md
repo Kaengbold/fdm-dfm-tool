@@ -1867,7 +1867,8 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
     - `research/fatigue.md`, `core/tests/test_fatigue.py`.
   - PR #399 (https://github.com/Kaengbold/fdm-dfm-tool/pull/399).
 - [ ] **T-726 P3** [SIM] Yielding: PETG, nylon and TPU bend and stay bent before they break; an optional non-linear material in Detailed / Complete, then T-724's animation past yield. · owner: —
-- [ ] **T-727 P3** [SIM] Complete: the heat bond for neighbouring lines in the same layer too (today only joints between layers), when the heat model is tuned. · owner: —
+- [x] **T-727 P3** [SIM] Complete: the heat bond for neighbouring lines in the same layer too (today only joints between layers), when the heat model is tuned. · owner: Claude (`task/T-727-side-bond`)
+  - Outcome (2026-12-09, Claude): `thermal.simulate` follows the joints between side-by-side cells of a layer like the joint below: a contact weld when the later bead lands against the earlier one (half a bead width for the heat to cross), then healing while both are above the glass transition; `Heat.side_bond` is each cell's weakest. `api.heat._side_bond_per_cube` maps it onto the strength cubes (`Printed.side_bond`); `lines_index` (lines pulled apart sideways) and `seam_index` (a loop's end laid against its cooled start) use it, applied like the layer bond only once the heat model is tuned (Complete). Tests: two lines in one layer bond 1.0 laid straight after each other vs 0.59 after a 60 s pause (`test_lines_laid_against_a_cold_neighbour_bond_worse`); the indices double at half the bond. Limit: lines inside one heat cell (1–2 mm) aren't followed, so walls in the same cell count as one; not calibrated against a test (the layer bond's healing exponent stands in, as T-722's seam did).
 
 ## Done
 

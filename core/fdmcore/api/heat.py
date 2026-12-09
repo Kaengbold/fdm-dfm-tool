@@ -678,19 +678,40 @@ def _bond_per_cube(model, g: dict, h, mat) -> tuple[np.ndarray, np.ndarray]:
     """Find the weakest joint crossing each cube: a crack can start at a single cold interface.
     Compare each joint's flat footprint with the cube's bounds in the printer frame.
     A cube without an overlapping joint keeps its usual strength and has source index -1."""
+    return _weakest_per_cube(model, g, h, h.bond, h.joint_z, mat)
+
+
+def _heated(printed, model, g: dict, h, mat):
+    """``printed`` with the heat run's bonds: between layers and between lines in a layer."""
+    from dataclasses import replace
+
+    return replace(printed, bond=_bond_per_cube(model, g, h, mat)[0], side_bond=_side_bond_per_cube(model, g, h, mat))
+
+
+def _side_bond_per_cube(model, g: dict, h, mat) -> np.ndarray:
+    """``_bond_per_cube`` for the joints between neighbouring lines in a layer (T-727): the weakest such
+    joint in each cube (1 where the heat run has none)."""
+    if h.side_bond is None:
+        return np.ones(len(model.elems))
+    return _weakest_per_cube(model, g, h, h.side_bond, h.z, mat)[0]
+
+
+def _weakest_per_cube(model, g: dict, h, bond: np.ndarray, z: np.ndarray, mat) -> tuple[np.ndarray, np.ndarray]:
+    """The weakest of the joints at ``h.xy``, height ``z`` (healing ``bond``, NaN: no joint) in each cube,
+    as a share of the usual strength, and which node it came from (-1: none, usual strength)."""
     from scipy.spatial import cKDTree
 
     from ..thermal import bond_strength
 
-    joints = np.flatnonzero(np.isfinite(h.joint_z) & np.isfinite(h.bond))
+    joints = np.flatnonzero(np.isfinite(z) & np.isfinite(bond))
     share = np.ones(len(model.elems))
     source = np.full(len(model.elems), -1, dtype=int)
     if not len(joints):
         return share, source
 
     # Rank by healing so a single indexed minimum keeps both the factor and its source.
-    joints = joints[np.argsort(h.bond[joints], kind="stable")]
-    points = np.column_stack([h.xy[joints], h.joint_z[joints]])
+    joints = joints[np.argsort(bond[joints], kind="stable")]
+    points = np.column_stack([h.xy[joints], z[joints]])
     rotation = g["q"].T @ g["rot"]
     centers = (model.grid.centers(model.elems) @ g["rot"].T - g["shift"]) @ g["q"]
     reach = np.abs(rotation).sum(axis=1) * model.grid.h / 2 + np.array([h.cell_mm / 2, h.cell_mm / 2, 0])
@@ -706,7 +727,7 @@ def _bond_per_cube(model, g: dict, h, mat) -> tuple[np.ndarray, np.ndarray]:
         found = best < len(joints)
         source[start + np.flatnonzero(found)] = joints[best[found]]
     found = source >= 0
-    share[found] = bond_strength(h.bond[source[found]], mat.strength_xy / mat.strength_z)
+    share[found] = bond_strength(bond[source[found]], mat.strength_xy / mat.strength_z)
     return share, source
 
 
