@@ -1621,6 +1621,12 @@ export default {
   "strength.sim.completeNote": "Also how well this print's layers fuse as it cools",
   "strength.sim.lower": "The sliced part is about {percent} % weaker than the quick estimate said: trust this number.",
   "strength.sim.higher": "The sliced part is about {percent} % stronger than the quick estimate said.",
+  "sim.view.bend": "Bending",
+  "strength.bend.shown": "Bending shown ×{times}",
+  "strength.bend.trueSize": "Bending at true size",
+  "strength.bend.load": "Load: {percent} %",
+  "strength.bend.note": "It moves {mm} mm at most under your load; colours show how much of its strength each spot uses, the box marks the weakest spot.",
+  "strength.bend.accuracy": "It springs back when the load is gone. The shape is about right; the amount can be 30–50 % off.",
 
   // Heat in the Simulation step (T-478).
   "heat.failed": "The heat check stopped: {reason}",

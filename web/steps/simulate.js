@@ -36,7 +36,10 @@ const extra = [];
  * runs), run({engine, up, profile, detailed, check, warp, state, gcode}) → its result (``status``: {label, value,
  * tone} for the status list) or nothing; optional panel({body, store, services, value, overlay}) adds a section
  * under the status, and showHeat({services, value}) → true draws the Heat view itself (clearHeat(services) takes it
- * away again)}. ``gcode``: the G-code bytes the run read, if any. */
+ * away again); optional view: {value, label, available(value), show({services, value, legend, first}), clear(services)}
+ * adds its own choice to the overlay switch (``first``: just switched to it, draw it; show runs again on every
+ * re-render to fill the legend; clear when the switch moves away or the step is left)}. ``gcode``: the G-code bytes the
+ * run read, if any. */
 export function registerSimulation(sim) { extra.push(sim); }
 const extraValue = (result, sim) => result?.extra?.find((x) => x.name === sim.name)?.value;
 
@@ -243,6 +246,10 @@ function showOverlay(store, services, legend) {
     }
     legend.append(h("b", {}, stress ? t("sim.legend.stress", { max: warp.stress_max.toFixed(1) }) : t("sim.legend.warp", { max: warp.max_mm.toFixed(2) })),
       h("span", {}, stress ? t("sim.legend.stressNote") : warpSize === "big" ? t("sim.legend.big") : t("sim.legend.true")));
+  } else if (viewOf(overlay) && result) {
+    const sim = viewOf(overlay);
+    if (shown !== key) { stage.hideField(); stage.paint(() => null); }
+    sim.view.show({ services, value: extraValue(result, sim), legend, first: shown !== key });
   } else if (overlay === "heat" && result && extra.some((sim) => sim.showHeat?.({ services, value: extraValue(result, sim), legend }))) {
     stage.hideField(); // a later simulation draws its own heat view and fills the on-stage color legend (T-612)
     shown = null;
@@ -271,8 +278,12 @@ function showOverlay(store, services, legend) {
   shown = key;
 }
 
+/** The registered simulation whose own view ``value`` is, if any. */
+const viewOf = (value) => extra.find((sim) => sim.view?.value === value);
+
 function clearOverlay(services) {
   for (const sim of extra) sim.clearHeat?.(services);
+  for (const sim of extra) sim.view?.clear(services);
   if (overlay === "overhang" && services.stage?.camera?.position?.z < 0) services.stage.view("iso");
   if (shown == null) return;
   services.stage.hideField();
@@ -362,9 +373,11 @@ registerStep("sim", {
     // The overlay switch on the stage: Heat and the warping views need a result; Overhangs works from the shape.
     const choices = [{ value: "normal", label: t("sim.view.normal") }];
     if (fresh) choices.push({ value: "heat", label: t("sim.view.heat") }, { value: "warp", label: t("sim.view.warp") }, { value: "stress", label: t("sim.view.stress") });
+    if (fresh) for (const sim of extra) if (sim.view?.available(extraValue(result, sim))) choices.push({ value: sim.view.value, label: sim.view.label() });
     choices.push({ value: "overhang", label: t("sim.view.overhang") });
     if (!choices.some((c) => c.value === overlay)) overlay = "normal";
     if (overlay !== "heat") for (const sim of extra) sim.clearHeat?.(services);
+    for (const sim of extra) if (sim.view && overlay !== sim.view.value) sim.view.clear(services);
     const legend = h("div", { class: "sim-legend" });
     const bar = h("div", { class: "sim-views" },
       SegmentedControl({ label: t("sim.view.label"), size: "small", options: choices, value: overlay, onChange: (v) => {
