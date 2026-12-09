@@ -434,9 +434,13 @@ strength_uncertainty:
   # Across 9 sample/corpus parts in PLA and PETG at 2–4 walls, real toolpaths ran from −26 %
   # (thin arm of cable_clip at 4 walls) to +45 % (l_bracket at 2 walls), median +8 % (round 3,
   # T-720); the low end covers the worst measured optimism and the high end stays cautious (+20 %).
+  # Widened for the grid (T-750, owner 2026-12-09: keep the quick check fast, say it is rough): the normal grid's
+  # cubes blur thin shells and curved surfaces. Quick on its normal grid vs the detailed level on line-width cubes,
+  # same G-code, 54 cases (round 4): −40 … +23 %. A finer grid would fix it at 2–3× the browser time.
+  # Rare outliers sit outside (4 walls filling a thin section on coarse cubes, research note).
   # The low end also covers a seam lined up at the weak spot (T-722): the quick level doesn't know where it is;
   # systematic seams made beams >30 % weaker, random ones didn't (Grübel et al., "Seams matter", SSRN 5368800).
-  quick_vs_gcode_range: [0.7, 1.2]
+  quick_vs_gcode_range: [0.6, 1.25]
 
 shrinkage:
   # Parts shrink as they cool (linear %, per material in presets.yaml). Report when the longest
