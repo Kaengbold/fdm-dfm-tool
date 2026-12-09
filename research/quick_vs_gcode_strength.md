@@ -310,3 +310,45 @@ fits natively (OrcaSlicer, PLA, 3 walls, 15 %): bar ×0.58 vs ×0.54 at 0.30 mm 
 0.23 mm, but the clip's whole-part answer keeps falling with the cubes (×3.53 at 0.45 mm): its weak spot is a sharp
 inside corner, which no cube size settles (T-723). Browser (Pyodide, L-bracket quick check): 26.5 s, the boxes add
 8–13 s (`node tools/time_detailed_pyodide.mjs l_bracket quick`).
+
+## Inside corners (T-723)
+
+**What the grid sees.** A T-shaped shoulder: a 4 mm wall on a 12 mm base, 10 mm deep, 20 N sideways 30 mm above the corner, PLA (50 MPa in the layer plane). The beam stress at the root is 6M/(t·d²) = 22.5 MPa. Without a corner factor, the quick check's safety means a stress of:
+
+| inside corner | 0.5–0.6 mm cubes | 0.39 mm cubes (`fine`) |
+|---|---|---|
+| sharp | 0.95 × beam | 1.18 × beam |
+| r 0.5 mm | 1.08 × | 1.11 × |
+| r 1 mm | 1.02 × | 1.08 × |
+| r 2 mm | 0.99 × | 0.98 × |
+| r 3 mm | 0.89 × | 0.91 × |
+
+So the grid reads about the beam stress, whatever the corner. The concentration is missing, not half counted. (T-342's note warned against multiplying the voxel peak by Kt; this is the measurement that settles it for the whole-part grid.)
+
+**The factor.**
+- Kt is Pilkey, *Formulas for Stress, Strain, and Structural Matrices*, 2nd ed. (Wiley 2005): the shoulder-fillet fit for a stepped flat bar in bending, as given at amesweb.info/stress-concentration-factor-calculator/shoulder-fillets-in-flat-bar.aspx. It checks out against Peterson's chart values (D/d 1.5, r/d 0.1: 1.86; D/d 3, r/d 0.3: 1.42).
+- Used only inside the photoelastic data's r/d 0.03–0.3. The first-range fit (h/r ≤ 2) doesn't join the second at h/r = 2 for wide shoulders, which lie outside the data.
+- A printed "sharp" corner has r = 0.2 mm (half a line). Steps up to 0.6 mm are surface texture, left out.
+- A gentler bend takes Kt^((1−λ)/(1−λ₉₀)), with λ from Williams (1952): 0.5445 at 90°, 0.6736 at 45°.
+
+**Reading the nominal.** Close to a corner the stress isn't beam-like yet: on a 4 mm L the wall's surface one cube from the corner reads 0.7 × the beam stress. So the nominal is read on the wall's surface one and two wall thicknesses out and carried back to the corner in a straight line. The corner cubes take the higher of their own reading and Kt × that nominal. Only each wall's own cubes are raised (a thick base next to a thin wall carries less).
+
+**Result**, same shoulder, safety against 50 MPa / (Kt × beam):
+
+| corner | Pilkey | quick check |
+|---|---|---|
+| sharp | 0.92 | 1.02 (+11 %) |
+| r 0.5 | 1.22 | 1.35 (+11 %) |
+| r 1 | 1.49 | 1.68 (+13 %) |
+| r 2 | 1.56 (r/d 0.3) | 1.86 |
+| r 3 | 1.56 (r/d 0.3) | 1.95 |
+
+The fillet itself also thickens the root, which the grid sees. The sharp L-bracket in `core/tests/test_corner_stress.py` reads 3.2 against 3.9 rounded with r 1 mm; without the factor the two read the same.
+
+**Zoom boxes** (T-719) solve in their own smaller cubes, without the factor. Inside a box the box's reading replaces the coarse one, so the detailed level resolves the corner as far as half-line cubes can.
+
+**Limits.**
+- A shoulder in bending stands in for every inside corner: tension Kt is similar, a pocket corner differs.
+- Elastic Kt only. PETG and nylon yield and spread the peak (T-726); repeated loads need a fatigue Kf (T-725).
+- Not checked against printed parts: Zabihollah et al. (2024, T-342 note) measured apparent static factors of 1.85–2.2 on PLA fillets, the same size as these.
+- Design changes tried on the grid (`augment_cases`, the optimiser's quick look at a round or rib) drop the factor where the new plastic touches the corner. Their result reads up to Kt too strong (about 1.4 for a 3 mm round on a 4 mm wall). The check of the changed part itself (`strength_variant`, a new load) finds its corners again.

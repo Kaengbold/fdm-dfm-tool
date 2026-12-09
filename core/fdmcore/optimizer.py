@@ -884,11 +884,13 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
                 out["explanation"] = "The final strength checks put the shortlisted options below their targets."
             else:
                 out["explanation"] = "Nothing could be checked."
-                if best and best["safety"]:
+                if best and best["safety"] is not None:  # a safety that rounds to 0 was still checked
+                    sf = best["safety"]
+                    shown = f"{sf:.1f}" if sf >= 0.1 else f"{sf:.2g}"
                     if uniform_target:
-                        out["explanation"] = f"None of the options we checked reached ×{target:g}. Best: ×{best['safety']:.1f}"
+                        out["explanation"] = f"None of the options we checked reached ×{target:g}. Best: ×{shown}"
                     else:
-                        out["explanation"] = f"No option met its target. Closest: ×{best['safety']:.1f} of ×{checked_target:.2f}"
+                        out["explanation"] = f"No option met its target. Closest: ×{shown} of ×{checked_target:.2f}"
         else:
             picks = eligible
             if not picks[0]["recommended"]:

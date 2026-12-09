@@ -29,6 +29,7 @@ import math
 
 import numpy as np
 
+from .corners import Concentration, corner_concentration
 from .fea import (VOIGT, Material, Model, buckling_load_factor, build_model, element_stress,
                   large_deflection, lowest_mode, rotate_stiffness, solve, surface_stress, voigt_tensor)
 from .messages import format_message
@@ -214,6 +215,7 @@ class LoadCase:
     ignore: np.ndarray  # (E,) bool — elements at load/support points (stress singularities)
     number: int = 1  # load case number (see module docstring)
     contact: tuple | None = None  # (nodes, outward normals): resting faces and screw holes, push-only
+    concentration: Concentration | None = None  # inside corners the grid can't see (corners.py, T-723)
 
     def held(self) -> np.ndarray:
         """Nodes held in any way (clamped, resting, screw)."""
@@ -230,9 +232,11 @@ def prepare_cases(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxe
     forces = [l for l in loads if l["kind"] != "fixed"]
     numbers = sorted({int(l.get("case", 1)) for l in forces}) or [1]
     model = build_model(grid if grid is not None else voxelize(mesh, target_voxels, partial=True))
+    concentration = corner_concentration(mesh, region, model)
     out = []
     for n in numbers:
-        case = prepare(mesh, region, fixed + [l for l in forces if int(l.get("case", 1)) == n], model=model)
+        case = prepare(mesh, region, fixed + [l for l in forces if int(l.get("case", 1)) == n], model=model,
+                       concentration=concentration)
         case.number = n
         out.append(case)
     return out
@@ -280,8 +284,12 @@ def finer_grid(mesh: Mesh, coarse: Model, target_voxels: int) -> VoxelGrid | Non
     return grid if 0 < count <= min(AUTO_GRID_MAX_SOLID, 2 * len(coarse.elems)) else None
 
 
-def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: int = 12_000, model: Model | None = None) -> LoadCase:
+def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: int = 12_000, model: Model | None = None,
+            concentration: Concentration | None | bool = True) -> LoadCase:
+    """``concentration``: the inside corners on ``model`` (True: work them out here)."""
     model = model or build_model(voxelize(mesh, target_voxels, partial=True))
+    if concentration is True:
+        concentration = corner_concentration(mesh, region, model)
     grid = model.grid
     normals, _ = mesh.normals_and_areas()
     forces = np.zeros((model.n_nodes, 3))
@@ -336,7 +344,7 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
     ignore = left_out(model, ignore, peaked, elem_id, surface)
     if contact is not None:
         contact = (contact[0][~loose[contact[0]]], contact[1][~loose[contact[0]]])
-    return LoadCase(model, forces, fixed, ignore, contact=contact)
+    return LoadCase(model, forces, fixed, ignore, contact=contact, concentration=concentration)
 
 
 def left_out(model: Model, seeds: np.ndarray, peaked: np.ndarray, elem_id: np.ndarray,
@@ -782,8 +790,10 @@ def evaluate(case: LoadCase, up, profile: Profile, shells: Shells = Shells(), pr
     # that equilibrium state; supports, buckling and bending act on the load alone.
     locked = None if residual_strain is None else scale[:, None] * (residual_strain @ c.T)
 
-    def indices(points: list[np.ndarray], with_locked: bool = True) -> tuple:
-        return point_indices(points, up, mat, scale, printed, locked if with_locked else None)
+    def indices(points: list[np.ndarray], with_locked: bool = True) -> dict:
+        fis = point_indices(points, up, mat, scale, printed, locked if with_locked else None)
+        k = case.concentration
+        return fis if k is None else {mode: k.apply(fi) for mode, fi in fis.items()}
 
     def summarize():
         return _summary(case, indices(points), u, info)
@@ -995,6 +1005,27 @@ def evaluate_cases(cases: list[LoadCase], up, profile: Profile, shells: Shells =
     return worst
 
 
+def _carried_concentration(case: LoadCase, new_model: Model, pad: np.ndarray, is_new: np.ndarray) -> Concentration | None:
+    """The corners on the grown grid: kept where the part is unchanged; a corner the new plastic touches
+    (a fillet or rib there) is no longer the same corner, and the grid sees the added plastic itself."""
+    k = case.concentration
+    if k is None:
+        return None
+    from scipy.ndimage import binary_dilation
+
+    index = np.full(new_model.grid.solid.shape, -1)
+    index[tuple(new_model.elems.T)] = np.arange(len(new_model.elems))
+    old = index[tuple((case.model.elems + pad).T)]  # old cube -> new cube
+    added = np.zeros(new_model.grid.solid.shape, dtype=bool)
+    added[tuple(new_model.elems[is_new].T)] = True
+    touched = binary_dilation(added)[tuple(new_model.elems.T)]
+    target, near, far = old[k.target], old[k.near], old[k.far]
+    keep = ~touched[target] & ~touched[near] & ~touched[far]
+    if not keep.any():
+        return None
+    return Concentration(target[keep], near[keep], far[keep], k.kt[keep])
+
+
 def augment_cases(cases: list[LoadCase], new_solid: np.ndarray, new_fill: np.ndarray | None,
                   pad_lo: tuple[int, int, int] = (0, 0, 0)) -> tuple[list[LoadCase], np.ndarray]:
     """Map ``cases`` onto an expanded voxel grid (``new_solid`` must be a superset of the shifted
@@ -1035,7 +1066,8 @@ def augment_cases(cases: list[LoadCase], new_solid: np.ndarray, new_fill: np.nda
         if contact is not None:
             bc_nodes[contact[0]] = True
         ignore = ignore | (is_new_elem & bc_nodes[elem_corners].any(axis=1))
-        out.append(LoadCase(new_model, forces, fixed, ignore, number=case.number, contact=contact))
+        out.append(LoadCase(new_model, forces, fixed, ignore, number=case.number, contact=contact,
+                            concentration=_carried_concentration(case, new_model, pad, is_new_elem)))
     return out, node_map
 
 
