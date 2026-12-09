@@ -1849,6 +1849,8 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
 - [ ] **T-725 P3** [SIM] Repeated loads (fatigue): "used many times" lowers the allowed stress by a sourced factor for the number of uses (clips, snap fits, hinges). All levels. · owner: —
 - [ ] **T-726 P3** [SIM] Yielding: PETG, nylon and TPU bend and stay bent before they break; an optional non-linear material in Detailed / Complete, then T-724's animation past yield. · owner: —
 - [ ] **T-727 P3** [SIM] Complete: the heat bond for neighbouring lines in the same layer too (today only joints between layers), when the heat model is tuned. · owner: —
+- [x] **T-753 P1** CI: pin manifold3d below 4; quick browser test 20 min, unbuffered. · files: `core/pyproject.toml`, `.github/workflows/browser-quick.yml` · owner: Claude (`task/T-753-pin-manifold`)
+  - Seen 2026-12-09: the engine tests on GitHub installed manifold3d 4.0.0 (`>=3.0` unpinned) and 160 tests failed with `ManifoldError: Not manifold` (Booleans in hand edits, split, label plates…); locally 3.5.5 passes them. Pinned `<4` in `local` and `dev` until the code is checked against 4.x. The quick browser test ran 12–13 min on the [SIM] branches and was cancelled at its 15 min limit on #399–#401 with no output (Python buffered it): now 20 min and `python -u`.
 
 ## Done
 
