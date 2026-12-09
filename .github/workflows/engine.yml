@@ -7,7 +7,6 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "core/**"
-      - "fusion/FDMDFM/bridge.py"
       - "web/samples/**"
       - "tools/make_manifest.py"
       - ".github/workflows/engine.yml"
