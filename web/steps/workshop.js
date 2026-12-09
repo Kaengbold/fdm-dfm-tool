@@ -122,8 +122,12 @@ async function runCheck(store, services) {
 async function loadSoup(soup, name, source, s, services, design = s.design) {
   const { stlBytes } = await import("../geometry.js");
   const bytes = stlBytes(soup);
-  const info = await services.engine.call("load", { name, keep_together: true, designed_supports: designedSupportsOf(design) }, bytes);
-  services.setPart?.({ ...source, name, bytes, kind: "stl" });
+  const load = { keep_together: true, designed_supports: designedSupportsOf(design) };
+  const info = await services.engine.call("load", { name, ...load }, bytes);
+  // The file's face ids only while they still fit the triangles (a STEP hollow gives new ones; other changes don't):
+  // an engine restart or a later visit loads the part again with them (T-730).
+  const faceIds = source.faceIds?.length === soup.length / 9 ? source.faceIds : undefined;
+  services.setPart?.({ ...source, name, bytes, kind: "stl", faceIds, load });
   services.stage.showPart(trianglesOf(info));
   return { ...s.part, name, kind: "stl", original: s.part.original ?? s.part.name, size: info.size_mm, faces: info.faces, volume: info.volume_mm3 };
 }

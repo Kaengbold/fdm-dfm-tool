@@ -36,12 +36,13 @@ try {
 
 const store = createStore();
 const saving = autosave(store);
-let source = null; // the part's file: {name, bytes (STL/3MF for the engine), stepBytes?, faceIds, kind}
+let source = null; // the part's file: {name, bytes (STL/3MF for the engine), stepBytes?, faceIds, kind, load?: extra load args}
 const engine = createEngine({ onProgress: ({ fraction, text }) => services.onProgress?.(fraction, text),
   onPartial: ({ result }) => services.onPartial?.(result) });
 engine.onRestore(async (post) => {
   await restoreSettingsToEngine(post);
-  if (source) await post("load", { name: source.name, face_ids: source.faceIds }, source.bytes);
+  // The same load the part had (the Tools mode keeps its pieces together and its designed supports, T-730).
+  if (source) await post("load", { name: source.name, face_ids: source.faceIds, ...source.load }, source.bytes);
 });
 const stageHost = document.createElement("section");
 const services = {
@@ -63,7 +64,7 @@ const services = {
     const part = await saving.getExtra("part");
     if (!part) return app.go("part");
     store.load({ ...last.state, catalog: store.get().catalog });
-    const info = await engine.call("load", { name: part.name, face_ids: part.faceIds, keep_together: true }, part.bytes);
+    const info = await engine.call("load", { name: part.name, face_ids: part.faceIds, keep_together: true, ...part.load }, part.bytes);
     source = part;
     services.stage.showPart(trianglesOf(info));
     app.go(last.state.step);
