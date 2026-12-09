@@ -13,8 +13,8 @@ dependencies = ["numpy>=1.24", "shapely>=2.0", "pyyaml>=6"]
 
 [project.optional-dependencies]
 strength = ["scipy>=1.11"]
-local = ["scipy>=1.11", "mcp>=2.3", "manifold3d>=3.0"]
-dev = ["pytest", "scipy>=1.11", "trimesh", "manifold3d>=3.0", "mcp>=2.3"]
+local = ["scipy>=1.11", "mcp>=2.3", "manifold3d>=3.0,<4"]
+dev = ["pytest", "scipy>=1.11", "trimesh", "manifold3d>=3.0,<4", "mcp>=2.3"]
 
 [project.scripts]
 fdm-dfm-mcp = "fdmcore.mcp_server:main"
