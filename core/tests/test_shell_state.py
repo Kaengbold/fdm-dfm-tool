@@ -193,7 +193,8 @@ def test_quality_skips_and_undo_buttons(page):
     assert page.locator("#step-title").inner_text() == "Analyse"
     assert page.locator(".ui-rail li.is-skipped").count() == 0  # skipped steps are left out of the rail
     undo = page.get_by_role("button", name="Undo")
-    page.evaluate("""() => fdmUI.store.set({ holds: [] })""")
+    # Its own hold to take away: with -n 2 this test can run on a worker where the walk above didn't leave one.
+    page.evaluate("""() => { fdmUI.store.set({ holds: [{ region: 1 }] }, { undoable: false }); fdmUI.store.set({ holds: [] }); }""")
     assert undo.is_enabled()
     page.keyboard.press("Control+z")
     assert page.evaluate("() => fdmUI.store.get().holds.length") == 1
