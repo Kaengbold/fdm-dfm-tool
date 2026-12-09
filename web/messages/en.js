@@ -35,6 +35,9 @@ export default {
   "printer.fact.noMultiMaterial": "no multi-material unit",
   "printer.fact.plateUnknown": "build plate unknown",
 
+  // The engine (web/engine.js).
+  "engine.crashed": "The checking engine stopped on this part and has started again. Try once more; if it stops again, undo the last change.",
+
   // New UI components (T-511, web/ui/). Short labels (plan §1.4).
   "ui.decideLater": "Decide later",
   "ui.clearChoice": "Clear {name}",
