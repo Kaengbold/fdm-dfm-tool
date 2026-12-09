@@ -53,6 +53,7 @@ ANALYSIS = {
     "strength_voxels": (12_000, 2_000, 200_000, "Cubes in the strength grid (strength check, shaking, the optimiser). Seconds in the browser at 12 000."),
     "fine_voxels": (40_000, 5_000, 400_000, "Cubes for \"Check accuracy with a finer grid\": about 1.5× finer than the normal grid."),
     "detailed_voxels": (150_000, 10_000, 400_000, "Most cubes for the detailed check (from the G-code): it aims at one line width per cube, bigger parts get bigger cubes. About two minutes in the browser at 150 000."),
+    "zoom_boxes": (3, 0, 3, "Closer looks at the weakest spots in smaller cubes after a detailed check or \"Check accuracy\" (0: off). A few seconds each in the browser."),
     "warp_voxels": (6_000, 1_000, 100_000, "Cubes in the warping simulation: it solves once per group of layers, so a coarser grid."),
 }
 

@@ -745,6 +745,95 @@ def _strength_grid_check(cases, r, loads, up, p, sh, detailed, h, apply_heat: bo
     return cases, r, check
 
 
+ZOOM_SPARSE_ROOM_MM = 4.0  # the detailed level smooths sparse infill over at least this much (strength.printed_from)
+
+
+def _zoom(cases, r, loads, up, p, sh, detailed, h, apply_heat) -> dict | None:
+    """Zoom boxes (T-719, zoom.py) around the weak spots of this run, in cubes of a line width (Simple) or
+    half a line width (Detailed / Complete), with the plastic worked out the same way; the result takes
+    the lowest safety of the boxes and the cubes outside them. Not after a large-bending solve or when
+    buckling decides (the boxes solve the small-movement problem), nor when the cubes are fine already."""
+    from dataclasses import replace
+
+    from .. import zoom
+    from ..strength import element_scale, material_for
+
+    count = _S._grid("zoom_boxes")
+    k = [c.number for c in cases].index(r["case"])
+    case = cases[k]
+    size = p.line_width / 2 if detailed else p.line_width
+    bent = any(v.get("status") == "solved" for v in r.get("geometry_checks", {}).values() if "linear_displacement_mm" in v)
+    if count <= 0 or r["mode"] == "buckling" or bent or size > 0.8 * case.model.grid.h or not np.isfinite(r["safety_factor"]):
+        return None
+    s = _S._require()
+    w = _warp._matching_warp(s, up, p, sh)
+    released = w.get("released") if w and (not detailed or w.get("from_gcode")) else None
+
+    def material_for_box(with_strain: bool = True, with_heat: bool = True):
+        def material(model):
+            strain = None if released is None or not with_strain else released.on_grid(model)
+            if not detailed:
+                return element_scale(model, up, sh, p), None, strain
+            printed, _ = _printed(model, cache=False)
+            if h is not None and apply_heat and with_heat:
+                printed = replace(printed, bond=_heat_mod._bond_per_cube(model, s.gcode, h, material_for(p))[0])
+            return printed.scale, printed, strain
+        return material
+
+    room = (ZOOM_SPARSE_ROOM_MM if detailed else max(sh.top, sh.bottom) * p.layer_height) + sh.walls * p.line_width + 1.0
+    resolved = _resolve_loads(loads)
+
+    def look(material, run=r):
+        old_count = zoom.SPOTS
+        try:
+            zoom.SPOTS = count
+            return zoom.zoom(s.mesh, s.regions, resolved, case, run["_u_all"][k], run["fi"], up, p, material, size, room)
+        except (ValueError, ArithmeticError, MemoryError, np.linalg.LinAlgError):
+            return None
+        finally:
+            zoom.SPOTS = old_count
+
+    z = look(material_for_box())
+    if z is None:
+        return None
+    # A safety the result compares against (without the locked-in stress, with usual bonding) gets its own
+    # run and boxes, as it would on its own, so the comparison stays like for like.
+    from ..strength import evaluate_cases
+
+    printed = _printed(case.model)[0] if detailed else None
+    residual = r.get("residual_stress")
+    if residual is not None and residual.get("included") and residual.get("safety_factor_without") is not None:
+        bond = r.get("heat", {}).get("applied") and h is not None
+        base = replace(printed, bond=_heat_mod._bond_per_cube(case.model, s.gcode, h, material_for(p))[0]) if bond else printed
+        plain = look(material_for_box(with_strain=False), evaluate_cases(cases, up, p, sh, base))
+        if plain is not None:
+            residual["safety_factor_without"] = plain["safety_factor"]
+            residual["safety_factor_change"] = float(z["safety_factor"] - plain["safety_factor"])
+    if r.get("heat", {}).get("applied"):
+        usual = look(material_for_box(with_heat=False), evaluate_cases(cases, up, p, sh, printed, released=released))
+        if usual is not None:
+            _heat_numbers(r["heat"], z["safety_factor"], usual["safety_factor"])
+    before, after = r["safety_factor"], z["safety_factor"]
+    check = {"coarse_safety_factor": before, "safety_factor": after, "size_mm": size, "coarse_voxel_mm": float(case.model.grid.h),
+             "boxes": [{key: b[key] for key in ("centre", "half_mm", "safety_factor", "mode", "critical_point", "cubes")} for b in z["boxes"]],
+             "decided_by": z["decided_by"]}
+    if z["decided_by"] == "box":
+        worst = z["worst"]
+        r.update(mode=worst["mode"], critical_point=worst["critical_point"])
+    r["safety_factor"] = after
+    from ..strength import verdict
+
+    r["verdict"] = verdict(after, required_safety(p))
+    ratio = before / after if after > 0 and np.isfinite(before) else 1.0
+    r["case_fi"][k] = tuple(v * ratio for v in r["case_fi"][k])
+    for brief in r["cases"]:
+        if brief["case"] == r["case"]:
+            brief.update(safety_factor=after, verdict=r["verdict"])
+    old, new = _format_safety(before), _format_safety(after)
+    check["message"] = _msg("strength.zoom.similar") if old == new else _msg("strength.zoom.changed", before=old, after=new)
+    return check
+
+
 def detailed_voxels(volume: float, line_width: float) -> int:
     """Cubes for the detailed level (T-718): about one line width per cube, so a wall line is a cube or two
     and the cube size doesn't grow with the part; never coarser than the normal grid, at most the Expert
@@ -764,7 +853,7 @@ def _grid_voxels(p: Profile, fine: bool, detailed: bool) -> int | None:
 
 def strength(up, loads: list[dict], profile: dict | None = None, walls: int | None = None, infill: float | None = None,
              top: int | None = None, bottom: int | None = None, fine: bool = False, detailed: bool = False,
-             zones: list[dict] | None = None, heat: bool | None = None) -> dict:
+             zones: list[dict] | None = None, heat: bool | None = None, zoom: bool | None = None) -> dict:
     """Will it hold? Safety factor, failure mode and a per-face heat map (uint8, 255 = breaks).
     ``walls`` (lines), ``infill`` (0–1), ``top``/``bottom`` (solid layers) say how it will be printed
     (default: the goal's usual settings). With several load cases (``case`` on forces) the weakest
@@ -782,7 +871,13 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
     can trigger one bounded finer solve, described in ``grid_check``. Large movement or compression
     in a thin wall can trigger further analysis, reported in ``geometry_checks``. Quick runs include a safety
     ``range`` from rechecking the same stresses with weaker and stronger layer bonds. A matching
-    ``warping`` run supplies the stress locked in while printing (see ``residual_stress``)."""
+    ``warping`` run supplies the stress locked in while printing (see ``residual_stress``). ``zoom`` (default:
+    with ``detailed`` or ``fine``): after the run, up to ``zoom_boxes`` small boxes around the weakest spots
+    are solved again in cubes of a line width (half a line width when ``detailed``), their sides moved as
+    the whole run says; the safety and weak spot take the lowest, ``zoom`` in the result says what each box
+    found (T-719). The normal grid blurs thin shells, so the quick level alone reads too safe (T-750); it
+    stays unzoomed by default so it agrees with the optimiser, which solves the same grid. The display
+    stays on the whole-part grid."""
     from ..strength import face_values, refine, safety_range, sample_nodes, surface_values
 
     s = _S._require()
@@ -809,6 +904,9 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
         cases, r, grid_check = _strength_grid_check(cases, r, loads, up, p, sh, detailed, h, apply_heat)
         if grid_check is not None:
             r["grid_check"] = grid_check
+    zoom_check = _zoom(cases, r, loads, up, p, sh, detailed, h, apply_heat) if ((detailed or fine) if zoom is None else zoom) else None
+    if zoom_check is not None:
+        r["zoom"] = zoom_check
     r["fine"] = bool(fine)
     r.pop("_cases_converged")
     model = cases[0].model
@@ -876,6 +974,8 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
     if "grid_check" in r:
         check = r["grid_check"]
         told += [check["reason"], check["message"]]
+    if "zoom" in r:
+        told.append(r["zoom"]["message"])
     return _explain(r, told)
 
 
@@ -884,17 +984,19 @@ def _heat_strength(model, h, bond: np.ndarray, source: np.ndarray, r: dict, usua
     every layer bonded as usual, and how well the layers fused at the weakest spot."""
     sf = r["safety_factor"]
     at = int(np.argmin(np.linalg.norm(model.grid.centers(model.elems) - r["critical_point"], axis=1)))
-    params = {"safety": round(sf, 1), "usual": round(usual, 1)}
-    if sf < usual * 0.97:
-        key = "strength.heat.weakened"
-    elif sf > usual * 1.03:
-        key = "strength.heat.stronger"
-    else:
-        key = "strength.heat.similar"
-    message = {"key": key, "params": params}
-    result = {"applied": True, "safety_factor": sf, "usual_safety_factor": usual, "bond_at_weakest": round(float(bond[at]), 2),
-              "bond_min": round(float(bond.min()), 2), "message": message, "text": format_message(message)}
+    result = {"applied": True, "bond_at_weakest": round(float(bond[at]), 2), "bond_min": round(float(bond.min()), 2)}
+    _heat_numbers(result, sf, usual)
     return _with_weak_joint(result, h, bond, source, at if bond[at] < 1 else int(bond.argmin()))
+
+
+def _heat_numbers(result: dict, sf: float, usual: float) -> None:
+    """The heat result's safety against usual bonding, and its sentence (keeps a cold joint's sentence)."""
+    params = {"safety": round(sf, 1), "usual": round(usual, 1)}
+    key = "strength.heat.weakened" if sf < usual * 0.97 else "strength.heat.stronger" if sf > usual * 1.03 else "strength.heat.similar"
+    message = {"key": key, "params": params}
+    joint = result.get("weak_joint")
+    result.update(safety_factor=sf, usual_safety_factor=usual, message=message,
+                  text=format_message(message) + ("" if joint is None else " " + joint["detail"]))
 
 
 def _heat_tuned(p: Profile) -> bool:

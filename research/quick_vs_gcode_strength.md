@@ -250,3 +250,63 @@ whole detailed check (L-bracket, Pyodide): 42 000 cubes 25 s, 104 000 cubes 43 s
 
 The rounds above compare Quick and Detailed on the same grid (`tools/quick_vs_gcode.py --detailed-grid same`, the
 default), so they measure what the G-code changes; `--detailed-grid line` includes the grid difference.
+
+## Why the normal grid reads too safe, and zoom boxes (2026-12-09, T-750 / T-719)
+
+**Surface reading (T-750).** The stress was read at each cube's centre, half a cube inside the surface. On a textbook
+cantilever (60 × 12 × 8 mm, tip load) the centre of the outer cube reads 1/n low with n cubes across the bending
+direction (−33 % at 3, −25 % at 4, −12 % at 8); read on the cube's side where it is the part's surface (strain of the
+8-node cube changes linearly across it), it is within 1–7 % of M·c/I (`fea.surface_stress`; a cube only partly part
+is read where its plastic ends). Test: `test_coarse_cantilever_reads_the_stress_on_its_surface`.
+
+Tried and dropped: incompatible-mode cubes (Wilson–Taylor, condensed, same cost per cube). Exact on the cantilever at
+2–4 cubes across (deflection −13 % → −1 % at 2), but on the 9 parts they changed the safety by about 1 %, while
+making the parts ~5 % softer pushed more of them over the large-bending trigger (the L-bracket optimiser run went from
+4.4 s to 20.7 s) and moved the tuned warping (curl +7 %). Plain cubes stay.
+
+**What the 9-part gap really is.** Surface reading moved the 9 parts by only ~1 % (bar ×1.07 → 1.06 at 12 000 cubes),
+so it is not the main cause. Printed solid (100 % infill) the gap between 12 000 cubes and about a line width is
+−5 … −32 % (bar −5, hook −32, L-bracket +2, L-bracket hole −22, shelf −14, pegboard −26, drawer −28, clip −23, pin
+−22 %); with 3 walls and 15 % infill it is −19 … −52 %. Two causes:
+
+1. Thin shells blurred: a 1.35 mm shell is one or two coarse cubes, which share their room with the soft infill
+   behind (stiffness mixed as if side by side). Where load must pass from the shell into the infill and back (near
+   clamps and loads, where a wall turns), the fine grid finds much more strain in the infill next to the shell. This
+   adds 5–30 points to the gap.
+2. Corners and the rims of held areas: the weak spot on several parts sits at a sharp inside corner or just past the
+   3 mm band around a held face, where the stress keeps rising as the cubes shrink (not converged: hook ×14.3 at
+   0.58 mm, ×10.7 at 0.45 mm, solid). A finer whole-part grid isn't the truth there either (T-723).
+
+**Zoom boxes (T-719, `zoom.py`).** After the run over the whole part, up to 3 boxes (at least 3 mm or 3 coarse cubes
+each way from the weak spot, +2 coarse cubes of margin) are cut in cubes of a line width (Simple) or half a line width
+(Detailed / Complete), their material worked out the same way as on the whole part (on a bigger box so walls and
+infill aren't cut off), their sides moved as the coarse run says (submodelling), supports and loads inside them
+applied, and the same 3 mm band around held rims left out. Fed a run already on the box's cube size, a box gives the
+same answer within 5–8 % (bar ×0.80 vs ×0.85; `test_a_box_on_the_same_cubes_finds_what_the_whole_part_run_found`).
+From the coarse run (Simple, 3 walls, 15 % infill; gap to a whole-part line-width run):
+
+| Part | Coarse | Zoomed |
+|---|---:|---:|
+| Bar 60×12×8, held on a spot | +23 % | +26 % |
+| Hook sample | +79 % | +22 % |
+| L-bracket sample, on shelf | +30 % | +4 % |
+| L-bracket flat, pull on hole | +39 % | −29 % |
+| Shelf bracket (corpus) | +58 % | +44 % |
+| Pegboard hook (corpus) | +57 % | +27 % |
+| Drawer handle (corpus) | +41 % | +10 % |
+| Tall pin (corpus) | +110 % | +32 % |
+
+(Cable clip: its normal grid is already 0.43 mm, a line-width box adds nothing.) The boxes roughly halve the error but
+don't reach ±10 %: they take their sides from the coarse run, whose movement is itself off where the coarse grid
+blurs the shell next to a clamp or a load (the bar's weak spot is next to the held spot: a 6 mm margin still gives
++18 %), and boxes containing a load inherit the coarse load spread (L-bracket hole, −29 %).
+
+So the boxes run where they are honest: the detailed check (on line-width cubes the coarse movement is good) and
+"Check accuracy" (`fine`). The plain Simple check stays on the optimiser's grid so the two agree; it is still too
+safe by the amounts above, which T-750 leaves open (see TASKS.md).
+
+Detailed level, zoomed at half a line width (0.23 mm) from its line-width run, against a whole-part run as fine as
+fits natively (OrcaSlicer, PLA, 3 walls, 15 %): bar ×0.58 vs ×0.54 at 0.30 mm (+8 %); cable clip ×2.25 vs ×1.24 at
+0.23 mm, but the clip's whole-part answer keeps falling with the cubes (×3.53 at 0.45 mm): its weak spot is a sharp
+inside corner, which no cube size settles (T-723). Browser (Pyodide, L-bracket quick check): 26.5 s, the boxes add
+8–13 s (`node tools/time_detailed_pyodide.mjs l_bracket quick`).

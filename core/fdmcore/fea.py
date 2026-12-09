@@ -447,6 +447,41 @@ def element_stress(model: Model, c: np.ndarray, scale: np.ndarray, u: np.ndarray
     return scale[:, None] * (strain @ c.T)
 
 
+def surface_stress(model: Model, c: np.ndarray, scale: np.ndarray, u: np.ndarray,
+                   finite: bool = False) -> list[np.ndarray]:
+    """Stress (E, 6) on each of a cube's six sides where it is the part's surface, the centre stress
+    where it isn't. Bending and twisting peak at the surface; the centre of a surface cube is half a
+    cube inside it, which reads 25 % low with four cubes across a wall. A cube only partly part
+    (``grid.fill``) is read where its plastic ends: at ξ = 2·fill − 1 (its face when full, its
+    centre when half full, never deeper). ``finite``: from a large-bending solve, the strain that
+    ignores rigid turning (of its plain cubes, as ``large_deflection`` solves them)."""
+    grid = model.grid
+    if finite:
+        corners = u[model.edof[:, ::3] // 3]
+
+        def strain_at(point):
+            return _finite_strain(corners, _gradients(b_matrix(*point, grid.h)), c, scale)[1]
+    else:
+        ue = u.ravel()[model.edof]
+
+        def strain_at(point):
+            return ue @ b_matrix(*point, grid.h).T
+    centre = strain_at(np.zeros(3))
+    depth = 1.0 if grid.fill is None else np.clip(2 * grid.fill[tuple(model.elems.T)] - 1, 0, 1)[:, None]
+    padded = np.pad(grid.solid, 1)
+    out = []
+    for axis, side in product(range(3), (-1, 1)):
+        nb = model.elems + 1
+        nb[:, axis] += side
+        open_side = ~padded[tuple(nb.T)]
+        point = np.zeros(3)
+        point[axis] = side
+        face = strain_at(point)
+        strain = np.where(open_side[:, None], centre + depth * (face - centre), centre)
+        out.append(scale[:, None] * (strain @ c.T))
+    return out
+
+
 def _gradients(b: np.ndarray) -> np.ndarray:
     """Shape function gradients (8 nodes, 3 reference directions) from the linear B matrix."""
     return np.array([b[i, i::3] for i in range(3)]).T
