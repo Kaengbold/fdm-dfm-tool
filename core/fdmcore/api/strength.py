@@ -681,7 +681,7 @@ def _strength_on_grid(cases, up, p, sh, detailed, h, *, apply_heat: bool = True,
         bond, source = _heat_mod._bond_per_cube(model, _S._require().gcode, h, material_for(p))
         if apply_heat:
             usual = evaluate_cases(cases, up, p, sh, printed, released=released)["safety_factor"]
-            printed = replace(printed, bond=bond)
+            printed = replace(printed, bond=bond, side_bond=_heat_mod._side_bond_per_cube(model, _S._require().gcode, h, material_for(p)))
     r = evaluate_cases(cases, up, p, sh, printed, released=released)
     r["detailed"] = {"missed_pct": round(missed * 100, 1), "fill_pct": round(float(printed.fill.mean()) * 100, 1)}
     if h is not None:
@@ -779,7 +779,7 @@ def _zoom(cases, r, loads, up, p, sh, detailed, h, apply_heat) -> dict | None:
                 return element_scale(model, up, sh, p), None, strain
             printed, _ = _printed(model, cache=False)
             if h is not None and apply_heat and with_heat:
-                printed = replace(printed, bond=_heat_mod._bond_per_cube(model, s.gcode, h, material_for(p))[0])
+                printed = _heat_mod._heated(printed, model, s.gcode, h, material_for(p))
             return printed.scale, printed, strain
         return material
 
@@ -807,7 +807,7 @@ def _zoom(cases, r, loads, up, p, sh, detailed, h, apply_heat) -> dict | None:
     residual = r.get("residual_stress")
     if residual is not None and residual.get("included") and residual.get("safety_factor_without") is not None:
         bond = r.get("heat", {}).get("applied") and h is not None
-        base = replace(printed, bond=_heat_mod._bond_per_cube(case.model, s.gcode, h, material_for(p))[0]) if bond else printed
+        base = _heat_mod._heated(printed, case.model, s.gcode, h, material_for(p)) if bond else printed
         plain = look(material_for_box(with_strain=False), evaluate_cases(cases, up, p, sh, base))
         if plain is not None:
             residual["safety_factor_without"] = plain["safety_factor"]

@@ -79,6 +79,7 @@ def test_only_cubes_crossing_the_cold_joint_lose_strength(wall):
     h, _ = api._heat(Profile.from_dict(None))
     usual = load_data("thermal")["strength"]["usual_bond"]
     h.bond[np.isfinite(h.joint_z)] = usual
+    h.side_bond[np.isfinite(h.side_bond)] = usual  # and the joints beside each line in a layer (T-727)
     cold_layer = 20
     cold = (h.layer == cold_layer) & np.isfinite(h.joint_z)
     assert cold.any()
