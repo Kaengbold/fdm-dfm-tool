@@ -1627,6 +1627,11 @@ export default {
   "strength.bend.load": "Load: {percent} %",
   "strength.bend.note": "It moves {mm} mm at most under your load; colours show how much of its strength each spot uses, the box marks the weakest spot.",
   "strength.bend.accuracy": "It springs back when the load is gone. The shape is about right; the amount can be 30–50 % off.",
+  "strength.bend.letGo": "Let go: it stays bent by {mm} mm",
+  "strength.bend.yieldAccuracy": "Past {percent} % of your load the plastic stretches for good, so it stays bent when let go. The shape is about right; the amounts can be 30–50 % off.",
+  "strength.yield.holds": "Past {percent} % of your load the {material} starts to stretch for good. It holds your load but stays bent by about {mm} mm when you let go.",
+  "strength.yield.breaks": "Past {percent} % of your load the {material} starts to stretch for good, and before your full load it stretches past what it can take: it bends over and breaks.",
+  "strength.yield.springy": "It stays springy under your load: the {material} doesn't start to stretch for good until {percent} % of it.",
 
   // Heat in the Simulation step (T-478).
   "heat.failed": "The heat check stopped: {reason}",
