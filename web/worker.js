@@ -78,7 +78,16 @@ onmessage = async ({ data: { id, method, args, data } }) => {
     if (needsScipy(method, args)) await py.loadPackage("scipy");
     current = id;
     lastPost = 0;
-    const out = dispatch(method, JSON.stringify(args ?? {}), data ?? null);
+    let out;
+    try {
+      out = dispatch(method, JSON.stringify(args ?? {}), data ?? null);
+    } catch (err) {
+      // A call off the list above that still reaches scipy (a hand tool working out the part's faces on a fresh
+      // engine, after a Cancel, T-730): it stops at the import, so load scipy and run it once more.
+      if (py.loadedPackages?.scipy || !/scipy/.test(String(err.message ?? err))) throw err;
+      await py.loadPackage("scipy");
+      out = dispatch(method, JSON.stringify(args ?? {}), data ?? null);
+    }
     let result = out;
     if (out?.toJs) {
       result = out.toJs({ dict_converter: Object.fromEntries });
