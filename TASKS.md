@@ -1848,6 +1848,7 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
       - The "make the weak spot thicker" sleeve on the flat dog-bone no longer reads stronger: it grows only upwards, so the pull bends it. Test changed, follow-up T-751.
       - Fixed the optimiser saying "Nothing could be checked" when the best safety rounds to 0.
     - Notes in research/quick_vs_gcode_strength.md "Inside corners".
+  - PR #397 (https://github.com/Kaengbold/fdm-dfm-tool/pull/397).
 - [ ] **T-751 P3** [SIM] One-sided thickening under a pull. · files: `core/fdmcore/features.py` · owner: —
   - Seen (T-723): "make the weak spot thicker" on a flat part grows only upwards (nothing below the bed). Under a pull that moves the neck's middle up and bends it: on the dog-bone test the underside's stress rises about as much as the bigger section lowers it (beam theory +14 %, the grid agrees).
   - Do: for a member pulled along its length, grow it sideways first (in the bed plane) or by matching amounts, and check the variant before offering it.
