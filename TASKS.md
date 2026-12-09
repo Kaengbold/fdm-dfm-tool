@@ -1838,9 +1838,15 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
 - [ ] **T-723 P2** [SIM] Inside corners: stress concentration. · files: `core/fdmcore/strength.py`, `core/fdmcore/features.py` · owner: — · Detailed after T-719
   - Do: Simple applies a sourced stress-concentration factor from the inside corner's radius (the features already find rounded and sharp edges) at a weak spot on such a corner; Detailed / Complete resolve the corner in T-719's zoom box.
   - Done when: a sharp vs a rounded L-bracket differ as expected in Simple; tests; source in the PR.
-- [ ] **T-724 P2** [SIM] Extra: animation of how the part bends under its load. · files: `core/fdmcore/api/strength.py` (displacement per surface point), `web/viewport/stage.js`, the strength view's step, `web/messages/en.js` · owner: Claude (task/T-724-bend-animation)
+- [x] **T-724 P2** [SIM] Extra: animation of how the part bends under its load. · files: `core/fdmcore/api/strength.py` (displacement per surface point), `web/viewport/stage.js`, the strength view's step, `web/messages/en.js` · owner: Claude (task/T-724-bend-animation)
   - Do: play the load from 0 to 100 % with the solve's displacement (the large-bending solve when it ran), shown exaggerated with an honest "shown ×N" label, the weak spot marked. Springing back only (no yielding until T-726). Expected accuracy: the shape is good, the amount about ±30–50 %.
   - Done when: the hook sample animates; e2e check.
+  - Outcome: a registered simulation can now add its own view to Simulation's overlay switch (`view` in `registerSimulation`).
+    - Strength adds **Bending**: the strength run's surface coloured by how much of its strength each spot uses, bending from 0 to 100 % of the load in a loop (still under reduced motion).
+    - Exaggerated so the biggest movement shows at 8 % of the part's size, rounded to ×1/2/5/10…, with "Bending shown ×N" (or true size), the load share, the biggest movement in mm, the weak spot boxed, and the note that it springs back and the amount can be 30–50 % off.
+    - No engine change: `vertex_disp` and `field_triangles` were already in the result.
+    - e2e (`simulation, strength`): the hook bends ×10 and the shape changes between frames.
+    - Found and fixed on the way: an opened project file with holds or loads lost its 3D part. A re-render while the regions loaded cleared the stage before the store had the part (`web/steps/part.js`).
 - [ ] **T-725 P3** [SIM] Repeated loads (fatigue): "used many times" lowers the allowed stress by a sourced factor for the number of uses (clips, snap fits, hinges). All levels. · owner: —
 - [ ] **T-726 P3** [SIM] Yielding: PETG, nylon and TPU bend and stay bent before they break; an optional non-linear material in Detailed / Complete, then T-724's animation past yield. · owner: —
 - [ ] **T-727 P3** [SIM] Complete: the heat bond for neighbouring lines in the same layer too (today only joints between layers), when the heat model is tuned. · owner: —

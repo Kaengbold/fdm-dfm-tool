@@ -1061,8 +1061,27 @@ def check_new_ui_strength_sim(browser, site: str) -> str:
         if len(cells) == 2:
             assert "tune" in text.lower() or "sag" in text.lower(), text  # why there is no complete number
         page.screenshot(path=str(OUT / "new-ui-strength-sim.png"))
+        # The Bending view (T-724): the part bends as the load grows, exaggerated with a label, the weak spot boxed.
+        page.locator(".sim-views").get_by_role("radio", name="Bending").click()
+        page.wait_for_timeout(500)
         assert not errors, errors
-        return f"hook: quick {cells[0]}, detailed {cells[1]}" + (f", complete {cells[2]}" if len(cells) > 2 else "") + f"; status '{status[-60:]}'"
+        page.wait_for_selector(".sim-legend >> text=Bending", timeout=10_000)
+        shown = page.locator(".sim-legend").inner_text()
+        assert re.search(r"Bending (shown ×\d+|at true size)", shown) and "Load:" in shown, shown
+        sample = "() => { const a = fdmUI.services.stage.field.mesh.geometry.attributes.position.array; let s = 0; for (let i = 0; i < a.length; i += 97) s += a[i]; return s; }"
+        page.wait_for_function("() => Boolean(fdmUI.services.stage.field?.disp && fdmUI.services.stage.marker)")
+        frames = []
+        for _ in range(4):
+            frames.append(page.evaluate(sample))
+            page.wait_for_timeout(350)
+        assert len({round(f, 3) for f in frames}) > 1, frames  # it moves
+        page.screenshot(path=str(OUT / "new-ui-strength-bend.png"))
+        page.locator(".sim-views").get_by_role("radio", name="Normal").click()
+        assert page.evaluate("() => !fdmUI.services.stage.field && !fdmUI.services.stage.marker")
+        assert not errors, errors
+        times = re.search(r"Bending (shown ×\d+|at true size)", shown)[1]
+        return (f"hook: quick {cells[0]}, detailed {cells[1]}" + (f", complete {cells[2]}" if len(cells) > 2 else "")
+                + f"; status '{status[-60:]}'; bending {times}, animates")
     finally:
         page.close()
 
