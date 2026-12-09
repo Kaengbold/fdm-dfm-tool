@@ -4,7 +4,7 @@ import { startShell } from "./shell.js";
 import "./steps/setup.js";
 import "./steps/environment.js";
 import { autosave, createStore } from "./state.js";
-import { createEngine } from "./engine.js";
+import { Cancelled, createEngine } from "./engine.js";
 import { Stage, cameraBar, thumbnail } from "./viewport/stage.js";
 import { t } from "./i18n.js";
 import { Picker } from "./viewport/picker.js";
@@ -123,6 +123,10 @@ const TURNED = new Set(["sim", "problems", "done", "lighter", "tuned"]);
 // Quality marks its show faces on Analyse (T-563).
 const picks = (s) => PICK_STEPS.has(s.step) || s.step === "tolerances" || s.step === "tools" || s.step === "workshop" || (s.step === "analyse" && s.goal === "quality");
 let regionsFor = null;
+let regionsWait = null; // the face regions on their way to the picker: the Tools check waits for them (T-730)
+/** Resolves once the face regions asked for now have arrived (or failed): a long check queued first would hold back
+ * every hover and click on the part until it ends (T-730). */
+services.regionsReady = () => (regionsWait ?? Promise.resolve()).catch(() => {});
 async function preparePicker() {
   const s = store.get();
   if (regionsFor && regionsFor !== s.part) {
@@ -133,7 +137,21 @@ async function preparePicker() {
   if (on && regionsFor !== s.part) {
     const part = s.part;
     regionsFor = part;
-    const data = await engine.call("regions");
+    const call = engine.call("regions");
+    regionsWait = call;
+    let data;
+    try {
+      data = await call;
+    } catch (e) {
+      // The engine restarted (Cancel, or a crash) while this waited: ask again once it has the part back, or no face
+      // would ever light up or take a click for this part (T-730). Another failure asks again on the next change.
+      if (regionsFor === part) regionsFor = null;
+      if (e instanceof Cancelled && store.get().part === part) preparePicker();
+      else if (!(e instanceof Cancelled)) console.warn("Face regions failed:", e);
+      return;
+    } finally {
+      if (regionsWait === call) regionsWait = null;
+    }
     if (store.get().part !== part) return;
     services.picker.setData(data);
     services.rerender(); // steps tint their faces once the regions are there

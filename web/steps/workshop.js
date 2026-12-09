@@ -79,6 +79,7 @@ let cutAnchorKey = null;
 
 let res = null; // {key, check, design} for the part as it is now
 let work = null; // text while checking, applying or undoing
+let checking = false; // the check runs (a tool opened now stops it, T-730)
 let error = null;
 let openId = null;
 let refused = []; // what the last apply couldn't make: [{title, reason}]
@@ -98,15 +99,20 @@ async function runCheck(store, services) {
   const key = keyOf(store);
   const profile = toolsProfile(store.get());
   work = t("workshop.checking");
+  checking = true;
   error = null;
   services.rerender();
   try {
+    // The part's faces first (seconds): the tools need them for every hover and click, and behind the check they'd
+    // wait for all of it, minutes on a big part (T-730).
+    await services.regionsReady?.();
     const check = await services.engine.call("check", { up: TOOLS_UP, profile });
     const design = await services.engine.call("design", { up: TOOLS_UP, profile, findings: check.findings });
     res = { key, check, design: { edits: (design.edits ?? []).map((e) => ({ ...e, mesh: f32(e.mesh) })), advice: design.advice ?? [] } };
   } catch (e) {
     if (!(e instanceof Cancelled)) error = e.message;
   } finally {
+    checking = false;
     work = null;
     services.rerender();
   }
@@ -326,6 +332,9 @@ function syncCutAnchor(services) {
 }
 
 function openHand(id, store, services) {
+  // The engine does one thing at a time: behind a running check every click with the tool would wait for all of it
+  // (minutes on a big part), so the check stops and runs again back on the tool list, where it shows (T-730).
+  if (checking) services.engine.cancel();
   if (active) TOOLS[active].reset(services);
   active = id;
   lastPick = null;
@@ -528,7 +537,7 @@ registerStep("workshop", {
     }
     if (undos.length && partKey(s.part) !== ownPart) undos.length = 0;
     wire(store, services);
-    if (!work && res?.key !== keyOf(store)) Promise.resolve().then(() => !work && res?.key !== keyOf(store) && runCheck(store, services));
+    if (!active && !work && res?.key !== keyOf(store)) Promise.resolve().then(() => !active && !work && res?.key !== keyOf(store) && runCheck(store, services));
     const workLine = () => {
       if (work) body.append(h("div", { class: "sim-running", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, work),
         Button({ label: t("ui.cancel"), variant: "ghost", onClick: () => services.engine.cancel() })));
