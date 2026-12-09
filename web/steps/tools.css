@@ -15,5 +15,6 @@
 .tools-verdict.is-too-hot { border-left-color: var(--bad); }
 .tools-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .tools-table th, .tools-table td { padding: var(--s-1); border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.tools-table tr.is-current td { background: var(--accent-soft); } /* the version shown now (T-755) */
 .tools-sub { display: block; color: var(--text-3); }
 .tools-delta { color: var(--text-2); }

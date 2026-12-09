@@ -55,6 +55,17 @@ const services = {
     saving.putExtra("thumb", null);
   },
   getPart: () => source,
+  // Versions (T-755): a kept version's model file lives beside the autosave, so it can be shown again.
+  keepModel: (id) => (source ? saving.putExtra(`version:${id}`, source) : Promise.resolve(false)),
+  dropModel: (id) => saving.putExtra(`version:${id}`, null),
+  async showModel(id) {
+    const part = await saving.getExtra(`version:${id}`);
+    if (!part) return false;
+    const info = await engine.call("load", { name: part.name, face_ids: part.faceIds, keep_together: true, ...part.load }, part.bytes);
+    services.setPart(part);
+    services.stage.showPart(trianglesOf(info));
+    return true;
+  },
   openExport: () => openExport(store, services),
   restoreLast: async () => {
     const last = await saving.restore();
