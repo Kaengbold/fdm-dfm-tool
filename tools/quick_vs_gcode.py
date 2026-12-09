@@ -241,7 +241,13 @@ def main() -> int:
     ap.add_argument("--top", type=int, default=4)
     ap.add_argument("--bottom", type=int, default=3)
     ap.add_argument("--json", type=Path, default=None, help="Write full results JSON here")
+    ap.add_argument("--detailed-grid", choices=["same", "line"], default="same",
+                    help="same: detailed on the quick level's cubes (what the G-code changes, comparable with earlier "
+                         "rounds); line: its own cubes of about a line width (T-718), so the gap includes the grid")
     args = ap.parse_args()
+    if args.detailed_grid == "same":
+        session = importlib.import_module("fdmcore.api.session")
+        session._analysis["detailed_voxels"] = session._grid("strength_voxels")
 
     orca = find_orca()
     if orca is None:
