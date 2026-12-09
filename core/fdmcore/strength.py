@@ -30,7 +30,7 @@ import math
 import numpy as np
 
 from .fea import (VOIGT, Material, Model, buckling_load_factor, build_model, element_stress,
-                  large_deflection, lowest_mode, rotate_stiffness, solve, voigt_tensor)
+                  large_deflection, lowest_mode, rotate_stiffness, solve, surface_stress, voigt_tensor)
 from .messages import format_message
 from .mesh import Mesh
 from .orientation import rotation_to_z
@@ -290,13 +290,9 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
 
     for load in loads:
         sel = _load_faces(mesh, region, load, grid.h)
-        if on_spots(load):  # outer voxels near the spot (a big triangle reaches far past it)
-            if surface is None:
-                surface = depth(grid.solid)[tuple(model.elems.T)] == 1
-            near = _distance_to_points(grid.centers(model.elems), _spots(load)) <= _radius(load, grid.h) + 0.5 * grid.h
-            elems = np.flatnonzero(near & surface)
-        else:
-            elems = _surface_elements(mesh.triangles[sel], normals[sel], grid, elem_id)
+        if on_spots(load) and surface is None:
+            surface = depth(grid.solid)[tuple(model.elems.T)] == 1
+        elems = load_elements(mesh, sel, load, model, normals, elem_id, surface)
         if len(elems) == 0:
             raise ValueError(f"{_where(load)} is too small for the analysis grid")
         ignore[elems] = True
@@ -313,20 +309,7 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
                 contact_nodes.append(nodes)
                 contact_normals.append(_node_normals(model, nodes, mesh.triangles[sel], normals[sel]))
         else:
-            d = load.get("direction", "push")
-            if isinstance(d, str) and d in ("push", "pull"):
-                n = (normals[sel] * mesh.normals_and_areas()[1][sel, None]).sum(axis=0)
-                norm = float(np.linalg.norm(n))
-                if norm <= 1e-12:
-                    raise ValueError(f"{_where(load)} has no single outward direction; pass an explicit direction vector")
-                n = n / norm
-                vec = -n if d == "push" else n
-            elif isinstance(d, str) and d == "down":
-                vec = np.array([0.0, 0.0, -1.0])
-            else:
-                vec = np.asarray(d, float)
-            vec = vec / np.linalg.norm(vec)
-            forces[nodes] += vec * float(load["kg"]) * G / len(nodes)
+            forces[nodes] += load_direction(mesh, sel, load) * float(load["kg"]) * G / len(nodes)
     contact = None
     if contact_nodes:
         nodes, first = np.unique(np.concatenate(contact_nodes), return_index=True)
@@ -345,23 +328,61 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
             raise ValueError("The load isn't connected to a held face (at the analysis resolution, thin links are lost)")
         fixed |= loose
         forces[loose] = 0.0
-    seeds = ignore.copy()
-    for _ in range(SINGULAR_RINGS):  # stresses right at supports and loads are an artefact of rigid clamps / point loads
+    ignore = left_out(model, ignore, peaked, elem_id, surface)
+    if contact is not None:
+        contact = (contact[0][~loose[contact[0]]], contact[1][~loose[contact[0]]])
+    return LoadCase(model, forces, fixed, ignore, contact=contact)
+
+
+def left_out(model: Model, seeds: np.ndarray, peaked: np.ndarray, elem_id: np.ndarray,
+             surface: np.ndarray | None = None) -> np.ndarray:
+    """Cubes whose stress doesn't count: the cubes loads and supports act on (``seeds``) and two rings
+    around them, where rigid clamps and point loads make an artefact; around the rim of held faces and
+    spot loads (``peaked``) a band of at least ``SINGULAR_MM``."""
+    ignore = seeds.copy()
+    for _ in range(SINGULAR_RINGS):
         ignore = _grow(ignore, model, elem_id)
     # Held faces and loads on a spot peak without limit at their rim, where they meet free surface; a load
     # spread over a whole face doesn't, and the weak spot often sits just past either (a post's root on a
     # held plate), so only those rims get the band of fixed width.
     if peaked.any():
         if surface is None:
-            surface = depth(grid.solid)[tuple(model.elems.T)] == 1
+            surface = depth(model.grid.solid)[tuple(model.elems.T)] == 1
         free = surface & ~seeds
-        peaked &= _grow(free, model, elem_id)
-        for _ in range(singular_rings(grid.h)):
+        peaked = peaked & _grow(free, model, elem_id)
+        for _ in range(singular_rings(model.grid.h)):
             peaked = _grow(peaked, model, elem_id)
         ignore |= peaked
-    if contact is not None:
-        contact = (contact[0][~loose[contact[0]]], contact[1][~loose[contact[0]]])
-    return LoadCase(model, forces, fixed, ignore, contact=contact)
+    return ignore
+
+
+def load_direction(mesh: Mesh, sel: np.ndarray, load: dict) -> np.ndarray:
+    """Unit vector a load pushes along: ``push`` / ``pull`` against / along its faces' (``sel``) outward
+    normal, ``down``, or the given vector."""
+    d = load.get("direction", "push")
+    if isinstance(d, str) and d in ("push", "pull"):
+        normals, areas = mesh.normals_and_areas()
+        n = (normals[sel] * areas[sel, None]).sum(axis=0)
+        norm = float(np.linalg.norm(n))
+        if norm <= 1e-12:
+            raise ValueError(f"{_where(load)} has no single outward direction; pass an explicit direction vector")
+        vec = -n / norm if d == "push" else n / norm
+    elif isinstance(d, str) and d == "down":
+        vec = np.array([0.0, 0.0, -1.0])
+    else:
+        vec = np.asarray(d, float)
+    return vec / np.linalg.norm(vec)
+
+
+def load_elements(mesh: Mesh, sel: np.ndarray, load: dict, model: Model, normals: np.ndarray, elem_id: np.ndarray,
+                  surface: np.ndarray | None) -> np.ndarray:
+    """Cubes a load acts on (its triangles ``sel``): the outer cubes near its spots (a big triangle
+    reaches far past a spot; ``surface`` marks the outer cubes), else the cubes just inside its faces."""
+    grid = model.grid
+    if on_spots(load):
+        near = _distance_to_points(grid.centers(model.elems), _spots(load)) <= _radius(load, grid.h) + 0.5 * grid.h
+        return np.flatnonzero(near & surface)
+    return _surface_elements(mesh.triangles[sel], normals[sel], grid, elem_id)
 
 
 def _node_normals(model: Model, nodes: np.ndarray, tris: np.ndarray, normals: np.ndarray) -> np.ndarray:
@@ -756,14 +777,14 @@ def evaluate(case: LoadCase, up, profile: Profile, shells: Shells = Shells(), pr
     # that equilibrium state; supports, buckling and bending act on the load alone.
     locked = None if residual_strain is None else scale[:, None] * (residual_strain @ c.T)
 
-    def indices(s: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-        fi_layer, fi_plane = failure_indices(s, np.asarray(up, float), mat, scale, None if printed is None else printed.bond)
-        return fi_layer, fi_plane, None if printed is None else lines_index(s, np.asarray(up, float), mat, printed)
+    def indices(points: list[np.ndarray], with_locked: bool = True) -> tuple:
+        return point_indices(points, up, mat, scale, printed, locked if with_locked else None)
 
     def summarize():
-        fi_layer, fi_plane, fi_lines = indices(stress if locked is None else stress + locked)
+        fi_layer, fi_plane, fi_lines = indices(points)
         return _summary(case, fi_layer, fi_plane, u, info, fi_lines)
 
+    points = [stress, *surface_stress(model, c, scale, u)]
     out = summarize()
     buckling = None
     checks = {}
@@ -788,6 +809,7 @@ def evaluate(case: LoadCase, up, profile: Profile, shells: Shells = Shells(), pr
             if solution is not None:
                 linear_mm = out["max_displacement_mm"]
                 u, stress = solution
+                points = [stress, *surface_stress(model, c, scale, u, finite=True)]
                 out = summarize()
                 checks["bending"] = {
                     "status": "solved", "linear_displacement_mm": linear_mm,
@@ -797,7 +819,7 @@ def evaluate(case: LoadCase, up, profile: Profile, shells: Shells = Shells(), pr
                 }
     without = None
     if locked is not None:
-        worst = max(fi[~case.ignore].max(initial=0) for fi in indices(stress) if fi is not None)
+        worst = max(fi[~case.ignore].max(initial=0) for fi in indices(points, with_locked=False) if fi is not None)
         without = float(1 / worst) if worst > 0 else None
     if buckling is not None:
         factor, shape = buckling
@@ -1096,6 +1118,19 @@ def orientation_safety(case: LoadCase, ups: np.ndarray, profile: Profile, shells
     return np.array(out)
 
 
+def point_indices(points: list[np.ndarray], up, mat: Material, scale: np.ndarray, printed: Printed | None = None,
+                  locked: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """(layer, in-plane, lines) failure index per cube, each at its worst over the stresses read at the
+    cube's centre and its sides on the surface (``points``, see ``fea.surface_stress``; T-750)."""
+    up = np.asarray(up, float)
+    each = []
+    for s in points:
+        s = s if locked is None else s + locked
+        fi_layer, fi_plane = failure_indices(s, up, mat, scale, None if printed is None else printed.bond)
+        each.append((fi_layer, fi_plane, None if printed is None else lines_index(s, up, mat, printed)))
+    return tuple(None if each[0][k] is None else np.maximum.reduce([e[k] for e in each]) for k in range(3))
+
+
 def failure_indices(stress: np.ndarray, up: np.ndarray, mat: Material, scale: np.ndarray, bond: np.ndarray | None = None):
     """(layer, in-plane) failure index per element; ≥ 1 means expected to break.
 
@@ -1247,7 +1282,8 @@ def face_values(mesh: Mesh, grid: VoxelGrid, model: Model, values: np.ndarray) -
 def _surface_elements(tris, normals, grid: VoxelGrid, elem_id) -> np.ndarray:
     """Voxels just inside a face: sampled every h/2 over each triangle (CAD faces are often two
     huge triangles; sampling only their corners held or loaded the part at a few points)."""
-    fine, src = _refine_with_source(tris, grid.h / 2)
+    lo, hi = grid.origin - grid.h, grid.origin + (np.array(grid.solid.shape) + 1) * grid.h
+    fine, src = _refine_with_source(tris, grid.h / 2, box=(lo, hi))
     n = normals[src]
     pts = np.concatenate([fine.mean(axis=1), fine.reshape(-1, 3)])
     inward = np.concatenate([n, np.repeat(n, 3, axis=0)])
@@ -1255,10 +1291,15 @@ def _surface_elements(tris, normals, grid: VoxelGrid, elem_id) -> np.ndarray:
     return np.unique(ids[ids >= 0])
 
 
-def _refine_with_source(tris: np.ndarray, max_edge: float, max_tris: int = 2_000_000) -> tuple[np.ndarray, np.ndarray]:
-    """``refine`` that also says which input triangle each small one came from."""
+def _refine_with_source(tris: np.ndarray, max_edge: float, max_tris: int = 2_000_000,
+                        box: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """``refine`` that also says which input triangle each small one came from. ``box`` (lo, hi): pieces
+    entirely outside it are dropped as they are cut (a zoom box needs only its part of a big face)."""
     src = np.arange(len(tris))
     while True:
+        if box is not None:
+            keep = np.all(tris.max(axis=1) >= box[0], axis=1) & np.all(tris.min(axis=1) <= box[1], axis=1)
+            tris, src = tris[keep], src[keep]
         edges = np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).max(axis=1)
         long = edges > max_edge
         if not long.any() or len(tris) + 3 * long.sum() > max_tris:

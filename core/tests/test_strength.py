@@ -152,6 +152,36 @@ def test_cantilever_matches_beam_theory():
     assert np.isfinite(stress).all()
 
 
+@pytest.mark.parametrize("across", [3, 4, 8])
+def test_coarse_cantilever_reads_the_stress_on_its_surface(across):
+    """T-750: with only a few cubes across, the stress on the surface still matches M·c/I; the centre of
+    the outer cube alone reads 1/across of it low (33 % with three cubes)."""
+    from fdmcore.fea import surface_stress
+
+    width, height, e, force = 12.0, 8.0, 2000.0, 100.0
+    h = height / across
+    grid = VoxelGrid(np.ones((round(60 / h), round(width / h), across), bool), np.zeros(3), h)
+    length, width = grid.solid.shape[0] * h, grid.solid.shape[1] * h  # what the cubes really cover
+    model = build_model(grid)
+    c = Material(e, e, 0.3, 0.3).stiffness_print_frame()
+    fixed = np.zeros(model.n_nodes, bool)
+    root, tip = model.node_index[0].ravel(), model.node_index[-1].ravel()
+    fixed[root[root >= 0]] = True
+    tip = tip[tip >= 0]
+    f = np.zeros((model.n_nodes, 3))
+    f[tip, 2] = -force / len(tip)
+    ones = np.ones(len(model.elems))
+    u, info = solve(model, c, ones, f, fixed, rtol=1e-8)
+    inertia = width * height**3 / 12
+    # plain 8-node cubes are a little stiff in bending this coarse (6 % with three across)
+    assert info == 0 and -u[tip, 2].mean() == pytest.approx(force * length**3 / (3 * e * inertia), rel=0.08)
+    mid = model.elems[:, 0] == grid.solid.shape[0] // 2
+    beam = force * (length - (grid.solid.shape[0] // 2 + 0.5) * h) * (height / 2) / inertia
+    surface = max(np.abs(s[mid, 0]).max() for s in surface_stress(model, c, ones, u))
+    assert surface == pytest.approx(beam, rel=0.08)
+    assert np.abs(element_stress(model, c, ones, u)[mid, 0]).max() == pytest.approx(beam * (1 - 1 / across), rel=0.08)
+
+
 def test_regions_group_holes_and_planes():
     m = load_stl((SAMPLES / "l_bracket.stl").read_bytes())
     info = region_info(m, find_regions(m))

@@ -247,7 +247,7 @@ def test_quick_vs_recorded_orcaslicer_gcode_stays_within_band(same_grid):
         quick = api.strength(up, loads, prof, walls=walls, infill=0.15, top=4, bottom=3, heat=False)
         text = gzip.decompress((fixtures / gz_name).read_bytes()).decode("utf-8")
         api.load_gcode(text, up)
-        detailed = api.strength(up, loads, prof, detailed=True, heat=False)
+        detailed = api.strength(up, loads, prof, detailed=True, heat=False, zoom=False)  # same grid: what the G-code changes
         q_sf, d_sf = quick["safety_factor"], detailed["safety_factor"]
         assert d_sf >= quick["range"][0], f"{name} w={walls}: detailed {d_sf:.2f} below quick range low {quick['range'][0]:.2f}"
         assert 0.70 * q_sf <= d_sf <= 1.60 * q_sf, f"{name} w={walls}: quick {q_sf:.2f} vs detailed {d_sf:.2f}"
@@ -277,7 +277,7 @@ def test_quick_vs_live_orcaslicer_petg_within_band(same_grid):
         keep_gcode=True,
     )
     api.load_gcode(sl["orcaslicer"]["gcode"], up)
-    detailed = api.strength(up, loads, prof, detailed=True, heat=False)
+    detailed = api.strength(up, loads, prof, detailed=True, heat=False, zoom=False)
     assert detailed["safety_factor"] >= quick["range"][0]
     assert 0.70 * quick["safety_factor"] <= detailed["safety_factor"] <= 1.30 * quick["safety_factor"]
 

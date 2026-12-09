@@ -61,5 +61,6 @@
  "thermal_opt.py",
  "topopt.py",
  "voxel.py",
- "warp.py"
+ "warp.py",
+ "zoom.py"
 ]
