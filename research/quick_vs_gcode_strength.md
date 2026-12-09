@@ -244,7 +244,7 @@ Quick level, PLA, 3 walls, 15 % infill, normal grid vs about one line width (nat
 Convergence with the 3 mm band (Quick): bar ×1.07 / 1.02 / 0.88 / 0.81 / 0.84 / 0.78 at 12 / 30 / 63 / 100 / 160 /
 250 thousand cubes; L-bracket ×1.11 / 0.86 / 0.83 at 12 / 40 / 100 thousand. About one line width is within ~10 % of
 the finest runs. So the normal grid is 20–50 % too safe on every part here: the plain 8-node cubes are too stiff in
-bending with few across a wall, and the stress is read half a cube inside the surface (T-729). Browser time of the
+bending with few across a wall, and the stress is read half a cube inside the surface (T-750). Browser time of the
 whole detailed check (L-bracket, Pyodide): 42 000 cubes 25 s, 104 000 cubes 43 s, 157 000 cubes 105 s
 (`node tools/time_detailed_pyodide.mjs`).
 
