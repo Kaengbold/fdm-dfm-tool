@@ -78,6 +78,10 @@ class Heat:
     # just finished), ``t_s``, ``fan`` (0-1); ``data`` uint8 from ``lo_c`` (0) to ``hi_c`` (255) for the nodes up to
     # that layer (nodes are sorted by layer), one block after the other; ``start`` where each block begins.
     snaps: dict | None = None
+    # How far the joints with the cells beside it in the same layer healed (the weakest, 0..1; NaN: none), the
+    # same welding integral as ``bond`` from when the later of two neighbouring beads was laid (T-727). Joints
+    # between lines inside one cell aren't followed: the cell is as fine as this looks.
+    side_bond: np.ndarray | None = None
 
 
 SNAP_MAX = 150  # at most this many replay snapshots (evenly spaced layers, always the last one)
@@ -529,6 +533,20 @@ def simulate(tp: Toolpath, tm: Timing, profile: Profile, tier: str = "quick", ov
     layer_time = np.diff(np.append(first, d["born"].max() + COOL_DOWN_S))
     t_begin, t_stop = float(d["born"].min()) - 1e-9, float(d["born"].max()) + COOL_DOWN_S
 
+    # In-layer joints (T-727): each pair of side-by-side cells of part plastic, welded like the joint below
+    # from when the later of the two is printed against the earlier one. Sorted by layer, like the edges.
+    pa = np.concatenate([np.flatnonzero(side[:, j] >= 0) for j in (0, 2)])
+    pb = np.concatenate([side[side[:, j] >= 0, j] for j in (0, 2)])
+    keep = d["part"][pa] & d["part"][pb]
+    pa, pb = pa[keep], pb[keep]
+    p_order = np.argsort(layer[pa], kind="stable")
+    pa, pb = pa[p_order], pb[p_order]
+    p_start = np.searchsorted(layer[pa], np.arange(n_layers + 1))
+    side_weld = np.zeros(len(pa))
+    formed = np.zeros(len(pa), bool)
+    # Heat crosses half a bead sideways before the two even out (as half a layer does downwards).
+    t_side = (profile.line_width * 1e-3 / 2) ** 2 * c["rho"] * c["cp_melt"] / c["k"]
+
     T = np.zeros(n + int(column.max()) + 1)  # nodes, then one lump per column for merged layers
     lump = n + column
     C_lump = np.zeros(len(T) - n)
@@ -622,6 +640,15 @@ def simulate(tp: Toolpath, tm: Timing, profile: Profile, tier: str = "quick", ov
             aux_eff += (aux_v[np.searchsorted(aux_t, t_next, side="right")] - aux_eff) * settle
         z_print = float(tp.layer_z[cur])
 
+        ps = slice(p_start[merged_upto + 1], p_start[min(cur + 2, n_layers)])
+        sa, sb = pa[ps], pb[ps]
+        meet = ~formed[ps] & born[sa] & born[sb]
+        if meet.any():  # the later bead lands against the earlier one: the contact temperature, as below
+            a, b = sa[meet], sb[meet]
+            later = d["born"][a] >= d["born"][b]
+            hot, cold = np.where(later, a, b), np.where(later, b, a)
+            side_weld[ps][meet] += t_side / _reptation_s((d["birth"][hot] + T[rep[cold]]) / 2, c)
+            formed[ps] |= meet
         Tn, Tl = T[nodes], T[lumps]
         # Losses to the air: the top until the next layer covers it, and the outer walls.
         covered = (up[nodes] >= 0) & born[np.maximum(up[nodes], 0)]
@@ -658,7 +685,10 @@ def simulate(tp: Toolpath, tm: Timing, profile: Profile, tier: str = "quick", ov
         A = coo_matrix((np.concatenate([diag, -g, -g]), (np.concatenate([np.arange(m), la, lb]), np.concatenate([np.arange(m), lb, la]))),
                        shape=(m, m)).tocsr()
         T_old = T[idx]
+        side_before = (T[rep[sa]] + T[rep[sb]]) / 2
         T[idx] = _solve(A, rhs, T_old)
+        if formed[ps].any():  # in-layer joints heal on while warm (T_int = mean of the two cells)
+            side_weld[ps] += formed[ps] * dt / _reptation_s((side_before + (T[rep[sa]] + T[rep[sb]]) / 2) / 2, c)
         if capture is not None:
             capture.record(t_next, T, rep)
 
@@ -699,7 +729,12 @@ def simulate(tp: Toolpath, tm: Timing, profile: Profile, tier: str = "quick", ov
     bond = np.where(has_below, np.minimum(weld, 1.0) ** exponent, np.nan)
     part_joint = has_below & d["part"] & d["part"][np.maximum(down, 0)]
     joint_z = np.where(part_joint, z - lh / 2, np.nan)
-    return Heat(layer=layer, xy=xy, z=z, volume=d["volume"], born_s=d["born"], birth_c=d["birth"], cover_c=cover_c,
+    side_bond = np.full(n, np.inf)  # each cell's weakest joint with a cell beside it
+    pair_bond = np.minimum(side_weld, 1.0) ** exponent
+    np.minimum.at(side_bond, pa[formed], pair_bond[formed])
+    np.minimum.at(side_bond, pb[formed], pair_bond[formed])
+    side_bond[~np.isfinite(side_bond)] = np.nan
+    return Heat(side_bond=side_bond,layer=layer, xy=xy, z=z, volume=d["volume"], born_s=d["born"], birth_c=d["birth"], cover_c=cover_c,
                 cover_s=cover_s, joint_c=joint, above_tg_s=above_tg, bond=bond, joint_z=joint_z,
                 overhang=d["overhang"], cooled=d["cooled"], shell=d["shell"], island=island, column=column, cell_mm=cell, tier=tier,
                 material=c["material"], tg_c=c["tg"], seconds=time.time() - started, steps=steps,

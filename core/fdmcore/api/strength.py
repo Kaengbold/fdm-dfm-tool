@@ -125,7 +125,7 @@ def _strength_story(mesh: Mesh, up, r: dict, p: Profile) -> str:
 
 def _use_story_list(p: Profile) -> list[dict]:
     """What heat and a load that stays on do to the result, in plain words."""
-    from ..service import CONSTANT_LOAD_SAFETY, heat_factor, heat_limit
+    from ..service import CONSTANT_LOAD_SAFETY, fatigue_share, heat_factor, heat_limit, repeated_uses
 
     out = []
     k = heat_factor(p)
@@ -140,6 +140,9 @@ def _use_story_list(p: Profile) -> list[dict]:
             out.append(_msg("strength.use.creep_early"))
     elif p.constant_load:
         out.append(_msg("strength.use.constant_load", target=round(CONSTANT_LOAD_SAFETY)))
+    uses = repeated_uses(p)
+    if uses is not None and fatigue_share(uses) < 0.5:
+        out.append(_msg("strength.use.repeated", uses=uses, share=round(fatigue_share(uses) * 100), target=round(required_safety(p), 1)))
     return out
 
 
@@ -244,7 +247,7 @@ def optimize(goal: str = "balanced", loads: list[dict] | None = None, depth: str
     reinforcements at Complete depth (or whenever ``change="design"``).
 
     ``loads`` as for strength (none, or goal quality: no strength solve). ``depth``: fast / extended / complete.
-    ``profile``: printer, nozzle, use_temp_c, constant_load and repeated_load (fillet advice only).
+    ``profile``: printer, nozzle, use_temp_c, constant_load and repeated_load (with ``uses``, how many times: a higher target for tiring, T-725).
     Lock a material with ``constraints``. ``owned``: materials on the user's shelf. ``materials`` / ``nozzles``: the only ones
     to consider (nozzles = the ticked sizes). ``environment``: {"temp_c", "touches": [water, food, outdoors,
     abrasion, oil_fuel, solvent, skin], "sun": in the sun (UV counts), "keep": materials chosen although they don't fit}. ``constraints`` ("Your choices", hard limits): material, nozzle,
@@ -678,7 +681,7 @@ def _strength_on_grid(cases, up, p, sh, detailed, h, *, apply_heat: bool = True,
         bond, source = _heat_mod._bond_per_cube(model, _S._require().gcode, h, material_for(p))
         if apply_heat:
             usual = evaluate_cases(cases, up, p, sh, printed, released=released)["safety_factor"]
-            printed = replace(printed, bond=bond)
+            printed = replace(printed, bond=bond, side_bond=_heat_mod._side_bond_per_cube(model, _S._require().gcode, h, material_for(p)))
     r = evaluate_cases(cases, up, p, sh, printed, released=released)
     r["detailed"] = {"missed_pct": round(missed * 100, 1), "fill_pct": round(float(printed.fill.mean()) * 100, 1)}
     if h is not None:
@@ -776,7 +779,7 @@ def _zoom(cases, r, loads, up, p, sh, detailed, h, apply_heat) -> dict | None:
                 return element_scale(model, up, sh, p), None, strain
             printed, _ = _printed(model, cache=False)
             if h is not None and apply_heat and with_heat:
-                printed = replace(printed, bond=_heat_mod._bond_per_cube(model, s.gcode, h, material_for(p))[0])
+                printed = _heat_mod._heated(printed, model, s.gcode, h, material_for(p))
             return printed.scale, printed, strain
         return material
 
@@ -804,7 +807,7 @@ def _zoom(cases, r, loads, up, p, sh, detailed, h, apply_heat) -> dict | None:
     residual = r.get("residual_stress")
     if residual is not None and residual.get("included") and residual.get("safety_factor_without") is not None:
         bond = r.get("heat", {}).get("applied") and h is not None
-        base = replace(printed, bond=_heat_mod._bond_per_cube(case.model, s.gcode, h, material_for(p))[0]) if bond else printed
+        base = _heat_mod._heated(printed, case.model, s.gcode, h, material_for(p)) if bond else printed
         plain = look(material_for_box(with_strain=False), evaluate_cases(cases, up, p, sh, base))
         if plain is not None:
             residual["safety_factor_without"] = plain["safety_factor"]

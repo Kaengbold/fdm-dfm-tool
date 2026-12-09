@@ -252,6 +252,15 @@ GOALS = ("balanced", "strength", "speed", "material")
 GOAL_ALIASES = {"strong": "strength", "fast": "speed", "light": "material", "quality": "balanced"}
 
 
+def _uses(value) -> int | None:
+    """How many times the load comes on: a whole number of at least 1, or None (not said)."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, bool) or not float(value) >= 1:
+        raise ValueError(f"uses must be a number of times, at least 1, got {value!r}")
+    return int(round(float(value)))
+
+
 def _tuning(d: dict, key: str, lo: float, hi: float) -> float | None:
     """One value of the profile's ``heat_tuning`` ({"sag_limit_c", "min_bond"}), checked; None when not given."""
     v = (d.get("heat_tuning") or {}).get(key)
@@ -281,6 +290,7 @@ class Profile:
     tuned_sag_c: float | None = None
     tuned_bond: float | None = None
     repeated_load: bool | None = None  # known use pattern for advice; None when not supplied
+    uses: int | None = None  # how many times a repeated load comes on (service.fatigue_share; None: REPEATED_USES)
 
     def __post_init__(self) -> None:
         lh = self.layer_height_mm
@@ -360,6 +370,7 @@ class Profile:
             tuned_sag_c=_tuning(d, "sag_limit_c", 30, 300),
             tuned_bond=_tuning(d, "min_bond", 0.02, 1.0),
             repeated_load=repeated_load if isinstance(repeated_load, bool) else (False if constant_load else None),
+            uses=_uses(d.get("uses")),
         )
         if p.goal not in GOALS:
             raise ValueError(f"Unknown goal: {p.goal} (use one of {', '.join(GOALS)})")

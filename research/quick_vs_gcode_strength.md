@@ -328,6 +328,7 @@ So the grid reads about the beam stress, whatever the corner. The concentration 
 **The factor.**
 - Kt is Pilkey, *Formulas for Stress, Strain, and Structural Matrices*, 2nd ed. (Wiley 2005): the shoulder-fillet fit for a stepped flat bar in bending, as given at amesweb.info/stress-concentration-factor-calculator/shoulder-fillets-in-flat-bar.aspx. It checks out against Peterson's chart values (D/d 1.5, r/d 0.1: 1.86; D/d 3, r/d 0.3: 1.42).
 - Used only inside the photoelastic data's r/d 0.03–0.3. The first-range fit (h/r ≤ 2) doesn't join the second at h/r = 2 for wide shoulders, which lie outside the data.
+- The fit's second range stops at h/r = 20. A taller step is taken as h = 20 r (D = d + 40 r), so h/r and 2h/D stay a pair the fit covers. Clipping h/r alone (as first done) kept 2h/D from the real step, and the factor then rose as the neck got wider: the flat dog-bone's neck 12 → 15 mm read Kt 2.42 → 2.59 and thickening it hardly helped (T-751). Now both read 2.81.
 - A printed "sharp" corner has r = 0.2 mm (half a line). Steps up to 0.6 mm are surface texture, left out.
 - A gentler bend takes Kt^((1−λ)/(1−λ₉₀)), with λ from Williams (1952): 0.5445 at 90°, 0.6736 at 45°.
 

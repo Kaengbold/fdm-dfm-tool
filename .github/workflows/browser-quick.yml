@@ -1,6 +1,6 @@
 name: Browser smoke test (quick)
 
-# Runs the short browser smoke check (~2 min) on every non-draft pull request that touches the web app,
+# Runs the short browser smoke check (~13 min by Dec 2026) on every non-draft pull request that touches the web app,
 # the engine files it loads, or the smoke test — no label needed. The full ~15 min suite stays in
 # browser.yml behind the "browser-test" label.
 on:
@@ -27,7 +27,7 @@ jobs:
     name: Browser smoke test (quick)
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20  # it ran 12–13 min on the [SIM] branches and hit 15 on some
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,7 +41,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-1.64.1
       - run: python -m playwright install --with-deps chromium
-      - run: python tools/e2e_smoke.py --quick --browser chromium
+      - run: python -u tools/e2e_smoke.py --quick --browser chromium  # -u: each PASS line shows up even if the job times out
       - uses: actions/upload-artifact@v4
         if: failure()  # screenshots only when something broke
         with:

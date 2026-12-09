@@ -1849,16 +1849,26 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
       - Fixed the optimiser saying "Nothing could be checked" when the best safety rounds to 0.
     - Notes in research/quick_vs_gcode_strength.md "Inside corners".
   - PR #397 (https://github.com/Kaengbold/fdm-dfm-tool/pull/397).
-- [ ] **T-751 P3** [SIM] One-sided thickening under a pull. · files: `core/fdmcore/features.py` · owner: —
+- [x] **T-751 P3** [SIM] One-sided thickening under a pull. · files: `core/fdmcore/features.py` · owner: Claude (`task/T-751-sideways-thicken`)
   - Seen (T-723): "make the weak spot thicker" on a flat part grows only upwards (nothing below the bed). Under a pull that moves the neck's middle up and bends it: on the dog-bone test the underside's stress rises about as much as the bigger section lowers it (beam theory +14 %, the grid agrees).
   - Do: for a member pulled along its length, grow it sideways first (in the bed plane) or by matching amounts, and check the variant before offering it.
   - Done when: the dog-bone's thickened neck reads at least 5 % stronger again.
+  - Outcome (2026-12-09, Claude): a member lying on the bed whose hot spots spread over at least half its height (`features._pulled_through`: hot spots over at least half its height and through its middle, so pulled or pushed, not bent across the bed, which is hot on both faces but not in between) grows sideways only; bent across the bed it still grows upwards (the bar test keeps checking that). Not done as written: the variant isn't strength-checked before it is offered; the hot spots decide instead (the optimiser checks what it applies anyway). Sideways alone only reached +4 %: the corner factor (T-723) rose as the neck got wider, because `corners.shoulder_kt` clipped h/r to the fit's 20 but kept 2h/D from the real step. Now a taller step is taken as h = 20 r (Kt 2.42 / 2.59 → 2.81 for both; the shoulder table in the research note is unchanged, its steps are inside the fit). Dog-bone: 0.87 → 0.97 (+11 %), test `test_thicken_only_the_neck_of_a_flat_dog_bone` asks ≥ 5 % and that the neck stays 6 mm tall.
+- [ ] **T-752 P2** Test `test_shell_state.py::test_quality_skips_and_undo_buttons` fails on main: `undo.is_enabled()` is False after the quality step (seen 2026-12-09 on origin/main cbf096a and on every [SIM] branch, alone and in the full run). · files: `core/tests/test_shell_state.py`, `web/shell.js` · owner: —
 - [ ] **T-724 P2** [SIM] Extra: animation of how the part bends under its load. · files: `core/fdmcore/api/strength.py` (displacement per surface point), `web/viewport/stage.js`, the strength view's step, `web/messages/en.js` · owner: —
   - Do: play the load from 0 to 100 % with the solve's displacement (the large-bending solve when it ran), shown exaggerated with an honest "shown ×N" label, the weak spot marked. Springing back only (no yielding until T-726). Expected accuracy: the shape is good, the amount about ±30–50 %.
   - Done when: the hook sample animates; e2e check.
-- [ ] **T-725 P3** [SIM] Repeated loads (fatigue): "used many times" lowers the allowed stress by a sourced factor for the number of uses (clips, snap fits, hinges). All levels. · owner: —
+- [x] **T-725 P3** [SIM] Repeated loads (fatigue): "used many times" lowers the allowed stress by a sourced factor for the number of uses (clips, snap fits, hinges). All levels. · owner: Claude (task/T-725-fatigue)
+  - Outcome: repeated loads raise the target from PLA's fatigue design curve (Ezeh & Susmel, Int. J. Fatigue 2019: 10 % of tensile strength at 2·10⁶ times, inverse slope 5.5, ≥90 % survive, in maximum stress).
+    - Target = max(2, 1/f(N)): "often" means 10,000 uses (×3.8); shaking means 2·10⁶ (×10).
+    - The profile takes `uses`; the page passes shaking from Load details.
+    - The explanation says why ("tires… at about 26 % of its one-off strength"). All levels, since it's the target.
+    - Other plastics use the PLA curve until tested.
+    - `research/fatigue.md`, `core/tests/test_fatigue.py`.
+  - PR #399 (https://github.com/Kaengbold/fdm-dfm-tool/pull/399).
 - [ ] **T-726 P3** [SIM] Yielding: PETG, nylon and TPU bend and stay bent before they break; an optional non-linear material in Detailed / Complete, then T-724's animation past yield. · owner: —
-- [ ] **T-727 P3** [SIM] Complete: the heat bond for neighbouring lines in the same layer too (today only joints between layers), when the heat model is tuned. · owner: —
+- [x] **T-727 P3** [SIM] Complete: the heat bond for neighbouring lines in the same layer too (today only joints between layers), when the heat model is tuned. · owner: Claude (`task/T-727-side-bond`)
+  - Outcome (2026-12-09, Claude): `thermal.simulate` follows the joints between side-by-side cells of a layer like the joint below: a contact weld when the later bead lands against the earlier one (half a bead width for the heat to cross), then healing while both are above the glass transition; `Heat.side_bond` is each cell's weakest. `api.heat._side_bond_per_cube` maps it onto the strength cubes (`Printed.side_bond`); `lines_index` (lines pulled apart sideways) and `seam_index` (a loop's end laid against its cooled start) use it, applied like the layer bond only once the heat model is tuned (Complete). Tests: two lines in one layer bond 1.0 laid straight after each other vs 0.59 after a 60 s pause (`test_lines_laid_against_a_cold_neighbour_bond_worse`); the indices double at half the bond. Limit: lines inside one heat cell (1–2 mm) aren't followed, so walls in the same cell count as one; not calibrated against a test (the layer bond's healing exponent stands in, as T-722's seam did).
 
 ## Done
 

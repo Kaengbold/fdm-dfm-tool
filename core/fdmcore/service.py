@@ -20,6 +20,16 @@ ROOM_C = 23.0
 # A load that stays on: plastics creep (slowly stretch) and can break under less than their short-term
 # strength. Without a usable calibration, ask for ×3 instead of ×2 (rule of thumb).
 CONSTANT_LOAD_SAFETY = 3.0
+# A load that comes on many times (clips, snap fits, hinges, a shaking machine): plastic tires and breaks under
+# less than its one-off strength. Printed PLA's design curve (Ezeh & Susmel, Int. J. Fatigue 126 (2019) 319–326,
+# section 4.3): the highest stress it survives N times, at least 90 % of parts, is 10 % of its tensile strength at
+# 2 million times, rising with slope 1/5.5 towards fewer; for loads that swing both ways or only one way (R −1 to
+# 0.3), any raster angle, 100 % infill, printed flat. Measured on PLA; other plastics use the same curve until tested
+# (nylon and PETG tire less, so it errs safe for them).
+FATIGUE_ENDURANCE_SHARE = 0.1
+FATIGUE_ENDURANCE_USES = 2_000_000
+FATIGUE_SLOPE = 5.5
+REPEATED_USES = 10_000  # "used often" without a number: ten times a day for about three years
 CREEP_LIFE_DAYS = 365
 CREEP_TIMES_MIN = (1, 60, 1440, 10080, 40320)
 
@@ -56,7 +66,28 @@ def creep_estimate(profile: Profile) -> dict | None:
             "provisional": len(readings) < 4 or readings[-1][0] < CREEP_TIMES_MIN[-1]}
 
 
+def fatigue_share(uses: int) -> float:
+    """Share of the one-off strength a part survives ``uses`` times (``FATIGUE_*``, at most 1)."""
+    return min(1.0, FATIGUE_ENDURANCE_SHARE * (FATIGUE_ENDURANCE_USES / max(uses, 1)) ** (1 / FATIGUE_SLOPE))
+
+
+def repeated_uses(profile: Profile) -> int | None:
+    """How many times the load comes on, when it comes on repeatedly (else None)."""
+    if not profile.repeated_load and profile.uses is None:
+        return None
+    return profile.uses if profile.uses is not None else REPEATED_USES
+
+
 def required_safety(profile: Profile) -> float:
+    """The safety the strength check asks for: 2 for a one-off load, more when it stays on (creep) or comes on
+    many times (fatigue). The fatigue curve is already a design curve (90 % of parts survive), so the margin is
+    1 on it, but never less than the usual 2."""
+    uses = repeated_uses(profile)
+    tired = 2.0 if uses is None else max(2.0, 1.0 / fatigue_share(uses))
+    return max(tired, _steady_safety(profile))
+
+
+def _steady_safety(profile: Profile) -> float:
     if not profile.constant_load:
         return 2.0
     creep = creep_estimate(profile)
