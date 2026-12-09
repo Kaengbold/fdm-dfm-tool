@@ -82,3 +82,24 @@ def test_strength_zooms_on_request_and_for_the_accuracy_check(monkeypatch):
     assert "zoom" in accurate or accurate["mesh"]["voxel_mm"] < 0.45 / 0.8  # nothing to add: cubes as small already
     monkeypatch.setitem(session._analysis, "zoom_boxes", 0)
     assert "zoom" not in api.strength([0, 0, 1], loads, {"material": "pla"}, zoom=True)
+
+
+def test_a_box_at_a_sharp_inside_corner_settles():
+    """A sharp inside corner's elastic stress never settles as the cubes shrink (Williams' singularity: an L
+    read 4.4 / 3.9 / 3.4 × safe at 0.5 / 0.33 / 0.25 mm). The boxes read it as Kt × nominal, as the
+    whole-part grid does (T-723), the nominal from the coarse run where the box ends before it, so the
+    answer stays put and near a whole-part run on the box's cubes (2.35–2.45 vs 2.21)."""
+    from test_corner_stress import _l_bracket
+
+    mesh = _l_bracket(0.0)
+    region = find_regions(mesh)
+    n, _ = mesh.normals_and_areas()
+    c = mesh.triangles.mean(axis=1)
+    held = int(region[np.flatnonzero(n[:, 1] < -0.99)[0]])
+    top = int(region[np.flatnonzero((n[:, 1] > 0.99) & (c[:, 1] > 10))[0]])
+    loads = [{"region": held, "kind": "fixed"}, {"region": top, "kind": "force", "kg": 1, "direction": [1, 0, 0]}]
+    p, sh = Profile.from_dict({"material": "pla"}), Shells(walls=3, infill=1.0, top=4, bottom=3)
+    case, r = run(mesh, region, loads, 1.0, p, sh)
+    a, b = (zoomed(mesh, region, loads, case, r, p, sh, h)["worst"]["safety_factor"] for h in (0.5, 0.25))
+    assert b == pytest.approx(a, rel=0.05)
+    assert a == pytest.approx(run(mesh, region, loads, 0.5, p, sh)[1]["safety_factor"], rel=0.12)
