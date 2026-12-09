@@ -97,6 +97,41 @@ def test_all_together_write_one_valid_step(applied):
 
 
 
+def test_a_turn_turns_the_cad_part_first(tmp_path):
+    """T-729: the Tools mode's "Which way up?" turns the part itself; for a STEP part a first ``turn`` entry in its
+    edits turns the solid in OpenCascade before the edits, so the written STEP lies the same way as the part shown
+    and edits made afterwards (in the turned coordinates) land where they were placed. Same faces, same volume."""
+    node = shutil.which("node")
+    if not node or not (MODULES / "replicad-opencascadejs").exists():
+        pytest.skip("needs node and tools/node_modules (replicad-opencascadejs)")
+    copy = tmp_path / "brep.mjs"
+    copy.write_text((ROOT / "web" / "brep.js").read_text(encoding="utf-8"), encoding="utf-8")
+    tip = [[1, 0, 0], [0, 0, -1], [0, 1, 0]]  # 90° about X: +Y goes up
+    script = (f'import Module from "replicad-opencascadejs";\nimport fs from "node:fs";\n'
+              f'import * as B from "{copy.as_uri()}";\n'
+              "const oc = await Module();\n"
+              f'oc.FS.writeFile("/in.step", fs.readFileSync({json.dumps(str(STEP))}));\n'
+              "const reader = new oc.STEPControl_Reader(); reader.ReadFile('/in.step'); reader.TransferRoots(new oc.Message_ProgressRange());\n"
+              "const solid = B.solids(oc, reader.OneShape())[0];\n"
+              "const box = (soup) => { const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];\n"
+              "  for (let i = 0; i < soup.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], soup[i + k]); hi[k] = Math.max(hi[k], soup[i + k]); }\n"
+              "  return [lo, hi]; };\n"
+              f"const turned = B.applyEdits(oc, solid, [{{ id: 'turn', op: 'turn', rotation: {json.dumps(tip)} }}]);\n"
+              "console.log(JSON.stringify({ before: { box: box(B.tessellate(oc, solid).soup), faces: B.faces(oc, solid).length, volume: B.volume(oc, solid) },\n"
+              "  after: { box: box(B.tessellate(oc, turned.shape).soup), faces: B.faces(oc, turned.shape).length, volume: B.volume(oc, turned.shape),\n"
+              "    valid: B.isValid(oc, turned.shape), notes: turned.notes } }));\n")
+    out = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, cwd=ROOT / "tools",
+                         timeout=300)
+    assert out.returncode == 0, out.stderr[-3000:]
+    r = json.loads(out.stdout.strip().splitlines()[-1])
+    before, after = r["before"], r["after"]
+    assert after["valid"] and after["notes"] == [] and after["faces"] == before["faces"]
+    assert after["volume"] == pytest.approx(before["volume"], rel=1e-6)
+    lo, hi = (np.asarray(b) for b in before["box"])
+    corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]) @ np.asarray(tip, float).T
+    np.testing.assert_allclose(after["box"], [corners.min(0), corners.max(0)], atol=0.05)
+
+
 def test_an_outline_a_hair_off_flat_is_made_flat(tmp_path):
     """T-668: an outline across a hole fitted from a STEP part's triangles comes 0.1 µm off flat after rounding, and
     OpenCascade refuses to make a face of it. brep.flattened moves such points onto one plane, and leaves an outline

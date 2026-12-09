@@ -1796,6 +1796,80 @@ def _tools_step(page) -> list[str]:
     return page.locator("[data-role=shop-download] .ui-hint").all_inner_texts()
 
 
+def check_new_ui_workshop_turn(browser, site: str) -> str:
+    """Which way up? (T-729): in the Tools mode the part turns before the tools: a quarter turn swaps its height and
+    depth and the check runs again, the STEP write-back turns the CAD solid the same way, a clicked flat face goes down
+    onto the bed (a click off a flat face says so), Back to as in your file undoes it, one of the engine's best ways up
+    shows on the bed while pointed at and turns the part when clicked, and waiting changes lock the turn."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    part = "() => fdmUI.store.get().part"
+    turned_box = """() => { const p = fdmUI.services.stage.partTriangles(); const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+      for (let i = 0; i < p.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[i + k]); hi[k] = Math.max(hi[k], p[i + k]); }
+      return [lo, hi]; }"""
+    near = lambda a, b, tol=0.2: all(abs(x - y) <= tol for x, y in zip(a, b))
+    try:
+        _tools_open(page, site, "Wall hook", "hook.step")
+        box = page.locator("[data-role=shop-turn]")
+        assert "Which way up?" in box.inner_text() and "as it lies in your file" in box.inner_text(), box.inner_text()
+        size0 = page.evaluate(part)["size"]
+        # A quarter turn: height and depth swap, the problems come back for the turned part.
+        page.locator("[data-role=shop-turn-forward]").click()
+        page.wait_for_function("() => fdmUI.store.get().part.turn", timeout=120_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        size1 = page.evaluate(part)["size"]
+        assert near(size1, [size0[0], size0[2], size0[1]]), (size0, size1)
+        assert "turned from how it lies" in page.locator("[data-role=shop-turn-now]").inner_text()
+        # The STEP write-back turns the CAD solid the same way as the part shown.
+        shown = page.evaluate(turned_box)
+        written = page.evaluate("""async () => { const src = fdmUI.services.getPart(); const { stepWithEdits } = await import(new URL('stepwrite.js', location.href).href);
+          const r = await stepWithEdits(src.stepBytes, src.stepVolume, src.stepEdits); const p = r.soup; const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+          for (let i = 0; i < p.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[i + k]); hi[k] = Math.max(hi[k], p[i + k]); }
+          return { box: [lo, hi], notes: r.notes }; }""")
+        assert near(written["box"][0], shown[0]) and near(written["box"][1], shown[1]), (written["box"], shown)
+        assert written["notes"] == [], written["notes"]
+        # Put a face on the bed: a click off a flat face says so; a flat face whose outside points +X goes down.
+        pick = "(hit) => fdmUI.services.picker.listeners.pick.forEach((fn) => fn(hit))"
+        page.locator("[data-role=shop-turn-face]").click()
+        page.wait_for_selector("[data-role=shop-turn-pick]")
+        page.evaluate(pick, {"kind": "edge", "point": [0, 0, 0], "info": {}})
+        page.wait_for_function("() => document.querySelector('[data-role=shop-turn-pick]')?.textContent.includes(\"isn't on a flat face\")")
+        page.evaluate(pick, {"kind": "face", "region": 0, "point": [0, 0, 0], "info": {"kind": "flat", "normal": [1, 0, 0]}})
+        page.wait_for_function(f"() => Math.abs(fdmUI.store.get().part.size[2] - {size1[0]}) < 0.2", timeout=120_000)
+        assert page.locator("[data-role=shop-turn-pick]").count() == 0
+        # Back to as in your file.
+        page.wait_for_selector("[data-role=shop-turn-reset]:not([disabled])", timeout=240_000)
+        page.locator("[data-role=shop-turn-reset]").click()
+        page.wait_for_function("() => !fdmUI.store.get().part.turn", timeout=120_000)
+        assert near(page.evaluate(part)["size"], size0), (size0, page.evaluate(part)["size"])
+        assert page.evaluate("() => fdmUI.services.getPart().stepEdits.length") == 0
+        # The engine's best ways up: shown on the bed while pointed at, the part turns that way on a click.
+        page.wait_for_selector("[data-role=shop-turn-best]:not([disabled])", timeout=240_000)
+        page.locator("[data-role=shop-turn-best]").click()
+        page.wait_for_selector("[data-role=shop-turn-option]", timeout=240_000)
+        option = page.locator("[data-role=shop-turn-option]").first
+        option.hover()
+        assert page.evaluate("() => fdmUI.services.stage.oriented") is not None
+        page.screenshot(path=str(OUT / "tools_turn_1280x720.png"))
+        name = option.inner_text().split(":")[0]
+        option.click()
+        page.wait_for_function("() => fdmUI.store.get().part.turnName || (!fdmUI.store.get().part.turn && !document.querySelector('[data-role=shop-turn-option]'))", timeout=120_000)
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        now = page.locator("[data-role=shop-turn-now]").inner_text()
+        assert name in now or "as it lies in your file" in now, (name, now)  # the best way may be the way it lies
+        # Waiting changes lock the turn (they're placed in the part as it is now).
+        page.evaluate("() => fdmUI.store.set({ pending: [{ id: 'x', kind: 'design', title: 'x', edits: [] }] })")
+        page.wait_for_selector("[data-role=shop-turn-locked]")
+        assert page.locator("[data-role=shop-turn-forward]").count() == 0
+        page.evaluate("() => fdmUI.store.set({ pending: [] })")
+        page.wait_for_selector("[data-role=shop-turn-forward]")
+        assert not errors, errors
+        return f"turned {size0} → {size1}, STEP turned the same way, face on the bed, back, best way up '{name}', locked while changes wait"
+    finally:
+        page.close()
+
+
 def check_new_ui_workshop_picker(browser, site: str) -> str:
     """The Tools mode's clicks on the part (T-730): the face regions every hover and click needs come before the check
     (behind it they waited for all of it, minutes on a big part, and the tools seemed dead), and a Cancel while they
@@ -1861,6 +1935,22 @@ def check_new_ui_workshop_more(browser, site: str) -> str:
         card_count = page.locator("[data-role=shop-tools] [data-tool]").count()
         icon_count = page.locator("[data-role=shop-tools] [data-tool] svg[data-icon]").count()
         assert card_count >= 20 and icon_count == card_count, (card_count, icon_count)
+        # T-728: pointing at a card plays its worked example above the list; keyboard focus does the same, and the
+        # example stays in view while the list scrolls to its last card.
+        assert "Point at a tool" in page.locator("[data-role=shop-demo]").inner_text()
+        page.locator("[data-tool=sidebrace]").hover()
+        page.wait_for_selector("[data-role=shop-demo][data-demo=sidebrace] [data-role=tool-demo] svg .td-click")
+        demo_text = page.locator("[data-role=shop-demo]").inner_text()
+        assert "Breakaway side brace" in demo_text and "wobble" in demo_text, demo_text
+        page.locator("[data-tool=magnet]").focus()
+        page.wait_for_selector("[data-role=shop-demo][data-demo=magnet] [data-role=tool-demo]")
+        page.locator("[data-tool=knurl]").scroll_into_view_if_needed()
+        page.locator("[data-tool=knurl]").hover()
+        page.wait_for_selector("[data-role=shop-demo][data-demo=knurl]")
+        demo_box = page.locator("[data-role=shop-demo]").bounding_box()
+        panel_box = page.locator(".panel-body").bounding_box()
+        assert demo_box and panel_box and demo_box["y"] >= panel_box["y"] - 1 and demo_box["y"] + demo_box["height"] <= panel_box["y"] + panel_box["height"], (demo_box, panel_box)
+        page.screenshot(path=str(OUT / "tools_demo_hover.png"))
         title = _tools_place(page, "ledge", [12, 12, 20])
         assert title == "45° fill under this ledge", title
         added = _tools_apply(page)
@@ -3523,6 +3613,8 @@ CHECKS = [
     ("lighter and tuned settings", "check_new_ui_lighter_tuned"),
     ("more tools", "check_new_ui_tools"),
     ("tools mode", "check_new_ui_workshop"),
+    ("tools mode, which way up", "check_new_ui_workshop_turn"),
+
     ("tools mode, clicks on the part", "check_new_ui_workshop_picker"),
     ("tools mode, more tools", "check_new_ui_workshop_more"),
     ("quality settings and tests", "check_new_ui_quality_calibration"),

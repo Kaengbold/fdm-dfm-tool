@@ -9,12 +9,49 @@
 .shop-tool { display: grid; gap: var(--s-1); align-content: start; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r);
   background: var(--surface-raised); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .shop-tool:hover { border-color: var(--accent); background: var(--accent-soft); }
+/* T-728: the worked example of the tool under the pointer (or keyboard focus), kept in view while the list scrolls. */
+.shop-demo { position: sticky; top: 0; z-index: 2; display: grid; grid-template-rows: 72px minmax(0, 1fr); gap: var(--s-2);
+  height: 176px; overflow: hidden; padding: var(--s-2) var(--s-3); border: 1px solid var(--line); border-radius: var(--r);
+  background: var(--surface-raised); }  /* a fixed height, so pointing at a card never moves the cards */
+.shop-demo__hint { grid-row: 1 / -1; align-self: center; justify-self: center; margin: 0; font-size: var(--fs-sm); color: var(--text-2); text-align: center; }
+.shop-demo__text { display: grid; gap: var(--s-1); align-content: start; }
+.shop-demo__text b { font-size: var(--fs-sm); }
+.shop-demo__text p { margin: 0; font-size: var(--fs-xs); color: var(--text-2); line-height: 1.4; }
+.tool-demo { position: relative; display: grid; place-items: center; margin: 0; min-height: 0; border-radius: var(--r); background: var(--surface-sunken); }
+.tool-demo__svg { display: block; height: 68px; width: auto; max-width: 100%; }
+.tool-demo__svg :is(.pa-fix-add, .pa-fix-cut, .tp-drop-piece, .tp-wall-ring, .tp-accent-arrow, .tp-pause-line, .tp-layer-line, .tp-pin) {
+  animation: td-change 4.5s ease-in-out infinite; }
+.td-click { fill: none; stroke: var(--accent); stroke-width: 2.5; opacity: 0; transform-box: fill-box; transform-origin: center;
+  animation: td-click 4.5s ease-out infinite; }
+.tool-demo__badge { position: absolute; top: var(--s-1); left: var(--s-1); display: grid; font-size: var(--fs-xs); font-weight: 600; }
+.tool-demo__badge > span { grid-area: 1 / 1; padding: 0 var(--s-1); border-radius: var(--r); background: var(--surface-raised); }
+.td-before { color: var(--text-2); animation: td-before 4.5s step-end infinite; }
+.td-after { color: var(--good); animation: td-after 4.5s step-end infinite; }
+/* 0–35 %: the part as it is; ~30 %: the click; 40–92 %: with the change. */
+@keyframes td-change { 0%, 36% { opacity: 0; } 46%, 92% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes td-click { 0%, 22% { opacity: 0; transform: scale(0.5); } 26% { opacity: 1; transform: scale(0.7); } 38% { opacity: 0; transform: scale(1.6); } 100% { opacity: 0; } }
+@keyframes td-before { 0% { opacity: 1; } 40% { opacity: 0; } 96% { opacity: 1; } }
+@keyframes td-after { 0% { opacity: 0; } 40% { opacity: 1; } 96% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  /* The result, still. */
+  .tool-demo__svg *, .td-before, .td-after { animation: none !important; }
+  .td-click, .td-before { opacity: 0; }
+  .td-after { opacity: 1; }
+}
+/* Touch screens have no pointing: a tap opens the tool, whose own picture shows how it works. */
+@media (hover: none) and (pointer: coarse) { .shop-demo { display: none; } }
 .shop-tool__head { display: flex; align-items: flex-start; gap: var(--s-2); }
 .shop-tool__icon { width: 20px; height: 20px; flex: none; fill: none; stroke: var(--accent-text); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .shop-tool__line { font-size: var(--fs-sm); color: var(--text-2); }
 .shop-batch { display: grid; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--accent); border-radius: var(--r); background: var(--surface-raised); }
 .shop-batch p { margin: 0; }
 .shop-downloads { flex-wrap: wrap; }
+/* Which way up? (T-729): turn buttons wrap; the engine's best ways up stack, one per line. */
+.shop-turn p { margin: 0; }
+.shop-turn__now { font-size: var(--fs-sm); font-weight: var(--fw-bold); }
+.shop-turn__buttons { display: flex; flex-wrap: wrap; gap: var(--s-1); }
+.shop-turn__opts { display: grid; gap: var(--s-1); }
+.shop-turn__opts .ui-btn { justify-content: flex-start; text-align: left; }
 .shop-hand { padding: var(--s-3); border: 1px solid var(--line-strong); border-radius: var(--r); }
 .shop-hand__head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
 .shop-pick { margin: 0; padding: var(--s-2) var(--s-3); border-radius: var(--r); background: var(--accent-soft); font-size: var(--fs-sm); }

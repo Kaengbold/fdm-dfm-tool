@@ -116,3 +116,22 @@ def test_every_tool_card_has_icon_picture_and_message_key():
     ]
     assert data["gaps"][0]["text"] == "3 gaps · Ø 0.2 mm"
     assert [x["text"] for x in data["bridge"]] == ["Ø 8.0 → Ø 4.0 mm", "2 bridge layers (0.4 mm)"]
+
+
+def test_tool_card_lines_are_short_and_plain():
+    """T-728: the line under each tool card says what it does in one short, plain sentence (hobbyists, not engineers);
+    the how-it-works detail lives in the example shown on hover."""
+    ws = (ROOT / "web" / "steps" / "workshop.js").read_text(encoding="utf-8")
+    card_ids = re.findall(r'id:\s*"([^"]+)"', re.search(r"export const TOOL_CARDS = \[(.*?)\];", ws, re.S).group(1))
+    en = (ROOT / "web" / "messages" / "en.js").read_text(encoding="utf-8")
+    text = dict(re.findall(r'^  "([\w.]+)":\s*"((?:[^"\\]|\\.)*)",', en, re.M))
+    for key in ("workshop.demo.hint", "workshop.demo.before", "workshop.demo.after"):
+        assert key in text, key
+    jargon = re.compile(r"perimeter|arachne|tolerance|registration|flank|crest|M\d+\+|≥|male|female", re.I)
+    for cid in card_ids:
+        line = text[f"workshop.tool.{cid}.line"]
+        first = line.split(". ")[0]
+        assert len(first) <= 90, (cid, line)
+        assert not jargon.search(line), (cid, line)
+        # The how-it-works sentence fits the example box's fixed height (three short lines).
+        assert len(text[f"hand.pic.{cid}"]) <= 150, (cid, text[f"hand.pic.{cid}"])
