@@ -591,6 +591,16 @@ def failure_index(fi, layer_scale: float, material_scale: float, buckling_scale:
     return max(layers * layer_scale, material * material_scale, max(buckling, default=0) * buckling_scale)
 
 
+def wall_depth(walls: int, profile: Profile) -> float:
+    """How deep (mm) ``walls`` wall lines reach into the part, counted as solid plastic. Neighbouring lines are laid
+    closer than their width: a line's sides are rounded, so slicers space them width - layer height x (1 - pi/4)
+    apart (Slic3r's flow model, which PrusaSlicer, Bambu Studio and OrcaSlicer share; Prusa's knowledge base
+    "Extrusion width"). With 0.45 mm lines and 0.2 mm layers that's 0.407 mm a line, and OrcaSlicer's G-code
+    lays down about as much (T-679, research/quick_vs_gcode_strength.md); a whole line width counted ~10 % too much
+    wall on thin parts."""
+    return walls * max(profile.line_width - profile.layer_height * (1 - np.pi / 4), 0.5 * profile.line_width)
+
+
 def solid_fraction(model: Model, up, shells: Shells, profile: Profile) -> np.ndarray:
     """Fraction of each element that is solid shell (walls, top or bottom layers) for build
     direction ``up``; ``up=None`` treats every surface as a wall (direction-free, for one shared solve).
@@ -598,7 +608,7 @@ def solid_fraction(model: Model, up, shells: Shells, profile: Profile) -> np.nda
     the same cube."""
     h = model.grid.h
     pts = model.grid.centers(model.elems)
-    wall = shells.walls * profile.line_width
+    wall = wall_depth(shells.walls, profile)
     span = h * np.maximum(_fill(model), 1e-3)  # depth range the plastic in each cube covers
 
     def frac(dirs, shell):  # (len(dirs), E)
@@ -670,7 +680,7 @@ def _zoned(model: Model, up, shells: Shells, profile: Profile) -> tuple[np.ndarr
             inside = z.gap(q) == 0
             out[inside] = solid(max(z.walls, shells.walls))[inside]  # a zone only ever adds strength
             infill[inside] = max(z.infill, shells.infill)
-        wall = shells.walls * profile.line_width
+        wall = wall_depth(shells.walls, profile)
         for z in shells.zones:  # gaps last: their walls are printed whatever the zone says
             if not z.void:
                 continue

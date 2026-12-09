@@ -353,3 +353,40 @@ The fillet itself also thickens the root, which the grid sees. The sharp L-brack
 - Elastic Kt only. PETG and nylon yield and spread the peak (T-726); repeated loads need a fatigue Kf (T-725).
 - Not checked against printed parts: Zabihollah et al. (2024, T-342 note) measured apparent static factors of 1.85–2.2 on PLA fillets, the same size as these.
 - Design changes tried on the grid (`augment_cases`, the optimiser's quick look at a round or rib) drop the factor where the new plastic touches the corner. Their result reads up to Kt too strong (about 1.4 for a 3 mm round on a 4 mm wall). The check of the changed part itself (`strength_variant`, a new load) finds its corners again.
+
+## Round 4 (2026-12-09, T-679): wall depth, and where the quick level stands after T-718 … T-751
+
+All [SIM] changes up to T-719 / T-751 in, OrcaSlicer 2.x, Bambu Lab P1S, 0.4 mm, 15 % infill, 4 top / 3 bottom,
+`python tools/quick_vs_gcode.py` (Detailed on the quick level's cubes, no zoom) and `--detailed-grid line` (Detailed on
+its own cubes of about a line width, no zoom). 54 cases each.
+
+**Wall share.** On the same cubes the quick level counted more solid shell than the G-code lays down on every thin
+part, by 5–11 points (PLA, 3 walls: hook 69 / 60 %, L-bracket 65 / 55 %, shelf bracket 63 / 55 %, tall pin 75 / 66 %,
+clip 83 / 79 %; the 60 × 12 × 8 bar 46 / 46 %). Per cube, the difference sits in the cubes at the inner edge of the
+walls (tall pin, cubes the quick level counts 50–99 % wall: quick 0.98, G-code 0.46): the quick walls reached too deep.
+They were `walls × line width` deep, but neighbouring lines overlap: a line's sides are rounded, so slicers space them
+`width − layer height × (1 − π/4)` apart (Slic3r's flow model, shared by PrusaSlicer, Bambu Studio and OrcaSlicer;
+Prusa knowledge base, "Extrusion width"). With 0.45 mm lines and 0.2 mm layers that's 0.407 mm a line, 3 walls
+1.22 mm instead of 1.35 mm (`strength.wall_depth`, test `test_walls_are_as_deep_as_the_slicer_lays_them`).
+
+| | Detailed on the same cubes | Detailed on line-width cubes |
+|---|---|---|
+| before | min −30 %, median −2 %, max +45 %; 59 % within ±10 % | min −42 %, median −11 %, max +20 %; 39 % within ±10 % |
+| after  | min −28 %, median +5 %, max +44 %; 52 % within ±10 % | min −40 %, median −9 %, max +23 %; 48 % within ±10 % |
+
+(Gap = Detailed / Quick − 1; negative: the quick level is too strong.) Against the detailed level on its own cubes,
+which is what the app shows since T-718, the change helps (tall pin −10 → −5 %, L-bracket at 4 walls −36 → −14 %,
+hook at 2 walls −30 → −23 %). On the same cubes the median moves to +5 %, mostly the bar (+5 → +8 %) and the L-bracket
+at 4 walls, where its thin section stops being solid all through (−4 → +30 %): a step the quick level now takes at a
+different wall count than the G-code.
+
+**What decides the rest** (line-width cubes, after):
+
+- Hook −23 … −28 %, drawer handle −24 … −40 %, L-bracket on its shelf −14 … −27 %, bar −9 … −12 %: the cube size, not
+  the shell (on the same cubes these parts agree within 0 … +12 %, except the L-bracket). This is T-750: the normal
+  12 000-cube grid reads too safe where the shell is one or two cubes thick and at corners.
+- Shelf bracket +15 … +23 % at 2 and 3 walls: the detailed level is the stronger one.
+- On the same cubes the L-bracket at 2–3 walls is +43 % (the detailed level stronger), and the shelf bracket at 3
+  walls −28 %, decided by its seam (T-722): the only 2 of 54 cases a seam decides.
+- `quick_vs_gcode_range` stays [0.7, 1.2], not narrowed: its weak end covers the toolpath gap (same cubes, down to
+  0.72) but not the grid's (line-width cubes, down to 0.60), which T-750 has to close in the quick level itself.

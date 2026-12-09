@@ -114,7 +114,7 @@ def test_compressed_wall_buckling_sets_case_and_verdict(monkeypatch):
     buckling = result["geometry_checks"]["buckling"]
     assert "geometry_checks" not in result["cases"][0]
     assert buckling["load_factor"] == result["safety_factor"]
-    assert buckling["load_factor"] == pytest.approx(0.734116, rel=1e-4)
+    assert buckling["load_factor"] == pytest.approx(0.722463, rel=1e-4)  # 0.734 before walls overlapped (T-679)
     assert result["range"][1] == pytest.approx(buckling["load_factor"])
     assert buckling["message"]["key"] == "strength.geometry.buckling"
     assert any(fix["domain"] == "process" for fix in buckling["fixes"])
