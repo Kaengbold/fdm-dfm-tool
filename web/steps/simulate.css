@@ -17,3 +17,13 @@
   padding: var(--s-2) var(--s-3); border-radius: var(--r); background: var(--surface-raised); box-shadow: var(--shadow-pop); font-size: var(--fs-sm); pointer-events: auto; }
 .sim-legend span { color: var(--text-3); }
 .sim-legend__note { padding-top: var(--s-1); border-top: 1px solid var(--line); color: var(--text-2); }
+
+/* The detailed strength check beside the quick estimate (T-721, web/steps/strengthsim.js). */
+.strength-sim { display: grid; gap: var(--s-2); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface-raised); }
+.strength-sim h3 { margin: 0; font-size: var(--fs-md); }
+.strength-sim p { margin: 0; }
+.strength-sim__row { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: var(--s-2); }
+.strength-sim__cell { display: grid; gap: var(--s-1); }
+.strength-sim__cell span { font-size: var(--fs-sm); color: var(--text-2); }
+.strength-sim__cell b { font-size: var(--fs-lg); }
+.strength-sim__cell small { font-size: var(--fs-xs); color: var(--text-2); }
