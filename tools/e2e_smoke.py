@@ -1015,6 +1015,58 @@ def check_new_ui_simulation(browser, site: str) -> str:
         page.close()
 
 
+def check_new_ui_strength_sim(browser, site: str) -> str:
+    """The detailed strength check in the Simulation step (T-721): the loaded hook project with its held face and
+    load, the hook's OrcaSlicer G-code picked as "Have a sliced file?", Run simulations. The status list has a
+    Strength line, and the panel shows the quick estimate beside the detailed safety (the heat model isn't tuned
+    in a fresh browser, so it says why there is no complete number)."""
+    import gzip
+
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.get_by_role("button", name="Optimize your print").click()
+        page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "web" / "samples" / "loaded_hook.json"))
+        page.wait_for_function("() => fdmUI.store.get().part?.name === 'hook.stl' && fdmUI.store.get().catalog?.printers", timeout=240_000)
+        assert page.evaluate("() => (fdmUI.store.get().holds ?? []).length + (fdmUI.store.get().loads ?? []).length") >= 2
+        # The option the hook's G-code was sliced for (core/tests/test_gcode.py): on its side, two walls.
+        quick = page.evaluate("""async () => {
+          const up = [1, 0, 0];
+          fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s' }, goal: 'balanced', optimized: 1 });
+          const st = await fdmUI.services.engine.call('strength', { up, profile: { printer: 'bambu_p1s', material: 'pla', nozzle: '0.4' },
+            loads: [{ region: 2, kind: 'fixed' }, { region: 5, kind: 'force', kg: 2, direction: [0, 0, -1] }], walls: 2, infill: 0.15, top: 4, bottom: 3 });
+          fdmUI.store.set({ option: { up, orientation: 'On its side', material: 'pla', material_name: 'PLA', nozzle: '0.4', layer_height: 0.2,
+            walls: 2, top: 4, bottom: 3, infill: 0.15, safety: st.safety_factor, target: 3,
+            settings: { wall_loops: '2', top_shell_layers: '4', bottom_shell_layers: '3', sparse_infill_density: '15%', layer_height: '0.20' } } });
+          fdmUI.go('sim');
+          return st.safety_factor; }""")
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Simulation'")
+        gcode = gzip.decompress((ROOT / "core" / "tests" / "gcode" / "quick_vs_gcode_hook_w2.gcode.gz").read_bytes())
+        page.set_input_files(".sim-slice input[type=file]", files=[{"name": "hook.gcode", "mimeType": "text/plain", "buffer": gcode}])
+        page.wait_for_selector("text=Using your sliced file hook.gcode")
+        page.get_by_role("button", name="Run simulations").click()
+        page.wait_for_selector(".strength-sim", timeout=900_000)
+        status = page.locator(".sim-status").inner_text().replace("\n", " ")
+        assert "Strength" in status and "as sliced" in status, status
+        box = page.locator(".strength-sim")
+        assert box.locator(".drop-error").count() == 0, box.inner_text()
+        cells = box.locator(".strength-sim__cell b").all_inner_texts()
+        assert len(cells) >= 2 and all(re.fullmatch(r"\d+\.\d", c) for c in cells), cells
+        assert abs(float(cells[0]) - quick) < 0.06, (cells, quick)
+        text = box.inner_text()
+        assert "Quick estimate" in text and "Detailed" in text, text
+        if len(cells) == 2:
+            assert "tune" in text.lower() or "sag" in text.lower(), text  # why there is no complete number
+        page.screenshot(path=str(OUT / "new-ui-strength-sim.png"))
+        assert not errors, errors
+        return f"hook: quick {cells[0]}, detailed {cells[1]}" + (f", complete {cells[2]}" if len(cells) > 2 else "") + f"; status '{status[-60:]}'"
+    finally:
+        page.close()
+
+
 def check_new_ui_heat(browser, site: str) -> str:
     """The heat model in the new UI's Simulation step (T-478): a real OrcaSlicer G-code of the test fixture, picked as
     "Have a sliced file?", goes through Run simulations. The status list has the cooling plan, its summary counts the
@@ -3467,6 +3519,7 @@ CHECKS = [
     ("options", "check_new_ui_options"),
     ("simulation", "check_new_ui_simulation"),
     ("simulation, heat", "check_new_ui_heat"),
+    ("simulation, strength", "check_new_ui_strength_sim"),
     ("quality", "check_new_ui_quality"),
     ("problems", "check_new_ui_problems"),
     ("good to do", "check_new_ui_good_to_do"),
