@@ -34,16 +34,20 @@ PARTS = [
     for p in (
         sorted((ROOT / "web" / "samples").glob("*.stl"))
         + sorted((Path(__file__).parent / "corpus").glob("*.stl"))
+        + sorted((Path(__file__).parent / "corpus_complex").glob("*.stl"))  # rounded and curved stand-ins (T-441)
     )
     if not p.stem.endswith("_80k")
 ]
 PART_BY_NAME = {p.stem: p for p in PARTS}
 
 BBOX_TOL_MM = 0.02
+FOOT_SHRINK_MM = 0.5 + BBOX_TOL_MM  # the usual foot chamfer (features `foot_chamfer_mm`)
 # Cutters and overlapping additions deliberately extend past the surface they touch so boolean
 # operations fuse cleanly (teardrops include the empty hole cylinder; foot chamfers overhang the
 # outer bottom edge), so the part volume changes by a fraction of the edit mesh's own volume.
-MIN_VOL_RATIO = 0.05
+# A ledge fill under a rounded edge lies mostly inside it: 0.72 of its 15 mm3 wedge lands on the filleted bracket
+# (T-441), so the floor is 3 %, low enough for that and still well above an edit that does nothing.
+MIN_VOL_RATIO = 0.03
 MAX_VOL_RATIO = 1.05
 
 # feature_test oriented "On its side" was option 0 in the 2026-11 audit (before T-405 re-ranked
@@ -122,6 +126,10 @@ def _edit_volumes(edit: dict) -> tuple[float, float]:
     return add_v, cut_v
 
 
+def _fixes(edit: dict) -> str | None:
+    return (edit.get("fixes") or {}).get("rule")
+
+
 def _may_change_outer_size(edit: dict) -> bool:
     """Whether an edit says it grows the part's outer size (``grows_mm``, added by T-436)."""
     return any(edit.get("grows_mm") or [])
@@ -184,7 +192,10 @@ def _assert_outer_size_unchanged(
     lo1, hi1 = result.bounds()
     grow = np.maximum(lo0 - lo1, 0.0) + np.maximum(hi1 - hi0, 0.0)
     shrink = np.maximum(lo1 - lo0, 0.0) + np.maximum(hi0 - hi1, 0.0)
-    assert np.all(grow <= BBOX_TOL_MM) and np.all(shrink <= BBOX_TOL_MM), (
+    # A foot chamfer takes the elephant's foot off the bottom edge. On a part widest right at the bed (the curved
+    # housing, T-441) that edge is the outer size, so it shrinks by up to the chamfer: what the chamfer is for.
+    shrink_tol = FOOT_SHRINK_MM if any(_fixes(e) == "elephant_foot" for e in edits) else BBOX_TOL_MM
+    assert np.all(grow <= BBOX_TOL_MM) and np.all(shrink <= shrink_tol), (
         f"{label}: outer bounding box changed (grow={np.round(grow, 4).tolist()} mm, "
         f"shrink={np.round(shrink, 4).tolist()} mm)"
     )

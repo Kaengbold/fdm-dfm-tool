@@ -3,6 +3,10 @@
 Stand-ins built from primitives, so there is no licence question; the expected orientation and
 key findings per part live in core/tests/test_corpus.py. Dev-only: needs `pip install trimesh manifold3d`.
 
+Also the complex stand-ins for the design-change harness (T-441, ``core/tests/corpus_complex/``): rounded on
+every edge and curved, where design changes are more likely to break than on the flat-sided samples. They
+are built with manifold3d (hulls of spheres) and only feed ``test_design_edits``.
+
 Usage: python tools/make_corpus.py
 """
 
@@ -15,6 +19,7 @@ from shapely.geometry import box as sbox
 from trimesh.creation import box, cylinder, uv_sphere
 
 OUT = Path(__file__).resolve().parents[1] / "core" / "tests" / "corpus"
+OUT_COMPLEX = OUT.parent / "corpus_complex"
 U = lambda *parts: trimesh.boolean.union(list(parts), engine="manifold")
 D = lambda *parts: trimesh.boolean.difference(list(parts), engine="manifold")
 
@@ -170,6 +175,58 @@ def ribbed_housing():
     return U(shell, *ribs)
 
 
+def _rbox(sx, sy, sz, r, seg=24):
+    """Box with every edge and corner rounded: the hull of 8 spheres (manifold3d)."""
+    from manifold3d import Manifold
+
+    s = Manifold.sphere(r, seg)
+    return Manifold.batch_hull([s.translate((x, y, z)) for x in (r, sx - r) for y in (r, sy - r) for z in (r, sz - r)])
+
+
+def _mcyl(r, h, seg=48):
+    from manifold3d import Manifold
+
+    return Manifold.cylinder(h, r, r, seg)
+
+
+def filleted_bracket():
+    """L-bracket rounded on every edge (r 1.5), a filleted inside corner, a gusset, two counterbored holes
+    and a hole across the upright (T-441)."""
+    from manifold3d import CrossSection, Manifold
+
+    fillet = (Manifold.cube((4, 40, 4)) - _mcyl(4, 40).rotate((-90, 0, 0)).translate((9, 0, 9))).translate((5, 0, 5))
+    gusset = Manifold.extrude(CrossSection([[(0, 0), (25, 0), (0, 25)]]), 4).rotate((90, 0, 0)).translate((5, 22, 5))
+    part = _rbox(60, 40, 5, 1.5) + _rbox(5, 40, 35, 1.5) + fillet + gusset
+    for y in (10, 30):
+        part = part - _mcyl(2.2, 10).translate((40, y, -1)) - _mcyl(4.2, 3).translate((40, y, 3))
+    return part - _mcyl(2.5, 10).rotate((0, 90, 0)).translate((-1, 20, 25))
+
+
+def curved_housing():
+    """Half an ellipsoid shell (2 mm) with cross ribs and four screw bosses reaching into its wall (T-441)."""
+    from manifold3d import Manifold
+
+    ellipsoid = lambda a, b, c: Manifold.sphere(1, 96).scale((a, b, c))  # noqa: E731
+    upper = lambda z: Manifold.cube((100, 100, z)).translate((-50, -50, 0))  # noqa: E731
+    inner, mid = ellipsoid(38, 26, 20), ellipsoid(39, 27, 21)  # ribs and bosses reach into the wall, not just touch it
+    shell = (ellipsoid(40, 28, 22) - inner) ^ upper(30)
+    ribs = Manifold.cube((76, 1.6, 30)).translate((-38, -0.8, 0)) + Manifold.cube((1.6, 54, 30)).translate((-0.8, -27, 0))
+    part = shell + (ribs ^ (mid ^ upper(14)))
+    for x, y in ((-24, -12), (24, -12), (-24, 12), (24, 12)):
+        part = part + ((_mcyl(3.5, 16) - _mcyl(1.4, 17)).translate((x, y, 0)) ^ mid)
+    return part
+
+
+COMPLEX = {f.__name__: f for f in (filleted_bracket, curved_housing)}
+
+
+def _export_manifold(m, path: Path):
+    mesh = m.to_mesh()
+    tris = np.asarray(mesh.vert_properties)[:, :3][np.asarray(mesh.tri_verts)]
+    trimesh.Trimesh(*trimesh.triangles.to_kwargs(tris).values()).export(path)
+    return len(tris), np.ptp(tris.reshape(-1, 3), axis=0).round(1)
+
+
 PARTS = {
     f.__name__: f
     for f in (
@@ -185,3 +242,9 @@ if __name__ == "__main__":
         assert m.is_watertight, name
         m.export(OUT / f"{name}.stl")
         print(f"{name}: {len(m.faces)} faces, {m.extents.round(1)} mm")
+    OUT_COMPLEX.mkdir(parents=True, exist_ok=True)
+    for name, fn in COMPLEX.items():
+        m = fn()
+        assert m.status().name == "NoError", name
+        n, size = _export_manifold(m, OUT_COMPLEX / f"{name}.stl")
+        print(f"{name}: {n} faces, {size} mm")
