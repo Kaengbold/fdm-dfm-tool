@@ -17,6 +17,7 @@ from typing import Callable
 
 import numpy as np
 
+from .corners import Concentration, corner_concentration
 from .fea import Model, build_model, element_stress, rotate_stiffness, solve, stiffness, surface_stress
 from .mesh import Mesh
 from .orientation import rotation_to_z
@@ -43,6 +44,7 @@ class Box:
     pick: np.ndarray  # (E,) index of each cube in ``material`` (whose grid reaches further, see ``make_box``)
     material: Model  # the box plus room around it, so walls and infill aren't cut off at the box's sides
     moved: np.ndarray  # (n_nodes, 3) displacement each node starts from: the coarse run's (0 where held)
+    corners: Concentration | None = None  # inside corners in the box (corners.py), read as Kt × nominal
 
 
 def spots(case: LoadCase, fi: np.ndarray, half: float, count: int = SPOTS, share: float = SPOT_SHARE) -> list[np.ndarray]:
@@ -116,7 +118,24 @@ def make_box(mesh: Mesh, region: np.ndarray, loads: list[dict], coarse: LoadCase
     centres = grid.centers(model.elems)
     inner = np.all(np.abs(centres - centre) <= half, axis=1)
     case = LoadCase(model, forces, fixed, ignore)
-    return Box(case, inner, pick, material, moved)
+    return Box(case, inner, pick, material, moved, corner_concentration(mesh, region, model, within=True))
+
+
+def _coarse_readings(k: Concentration, coarse: LoadCase, fi: np.ndarray) -> Concentration:
+    """The box's corners with the coarse run's reading (``fi``, its cubes) wherever the box ends before the
+    point a wall's nominal stress is read (one or two wall thicknesses out): only near the box's corner
+    itself are the box's own cubes better, the nominal stress further along a wall is a coarse run's too."""
+    from scipy.spatial import cKDTree
+
+    g = coarse.model.grid
+    centres = g.centers(coarse.model.elems)
+    tree = cKDTree(centres)
+
+    def read(points, off):
+        d, i = tree.query(points)
+        return np.where(off & (d <= g.h), fi[i], np.nan)
+
+    return replace(k, near_value=read(k.near_at, k.near_off), far_value=read(k.far_at, k.far_off))
 
 
 def _left_out_around(mesh: Mesh, region: np.ndarray, loads: list[dict], model: Model, normals: np.ndarray) -> np.ndarray:
@@ -176,6 +195,8 @@ def solve_box(box: Box, up, profile: Profile, material: MaterialFn) -> dict:
     locked = None if released is None else scale[:, None] * (released[box.pick] @ c.T)
     points = [element_stress(model, c, scale, u), *surface_stress(model, c, scale, u)]
     pick = point_indices(points, up, mat, scale, printed, locked)
+    if box.corners is not None:  # a sharp corner's own reading never settles: Kt × nominal, as on the whole part
+        pick = {k: box.corners.apply(v, replace=True) for k, v in pick.items()}
     ok = box.inner & ~case.ignore
     worst = {k: float(v[ok].max(initial=0)) for k, v in pick.items()}
     mode = max(worst, key=worst.get)
@@ -201,6 +222,8 @@ def zoom(mesh: Mesh, region: np.ndarray, loads: list[dict], case: LoadCase, u: n
     cubes = case.model.grid.centers(case.model.elems)
     for centre in centres:
         box = make_box(mesh, region, loads, case, u, np.asarray(centre, float), half, h, room)
+        if box is not None and box.corners is not None:
+            box.corners = _coarse_readings(box.corners, case, fi)
         if box is None or not (box.inner & ~box.case.ignore).any():
             continue
         result = solve_box(box, up, profile, material)
