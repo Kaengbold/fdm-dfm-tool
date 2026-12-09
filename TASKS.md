@@ -1847,6 +1847,7 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
     - No engine change: `vertex_disp` and `field_triangles` were already in the result.
     - e2e (`simulation, strength`): the hook bends ×10 and the shape changes between frames.
     - Found and fixed on the way: an opened project file with holds or loads lost its 3D part. A re-render while the regions loaded cleared the stage before the store had the part (`web/steps/part.js`).
+  - PR #398 (https://github.com/Kaengbold/fdm-dfm-tool/pull/398).
 - [ ] **T-725 P3** [SIM] Repeated loads (fatigue): "used many times" lowers the allowed stress by a sourced factor for the number of uses (clips, snap fits, hinges). All levels. · owner: —
 - [ ] **T-726 P3** [SIM] Yielding: PETG, nylon and TPU bend and stay bent before they break; an optional non-linear material in Detailed / Complete, then T-724's animation past yield. · owner: —
 - [ ] **T-727 P3** [SIM] Complete: the heat bond for neighbouring lines in the same layer too (today only joints between layers), when the heat model is tuned. · owner: —
