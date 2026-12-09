@@ -175,9 +175,8 @@ def solve_box(box: Box, up, profile: Profile, material: MaterialFn) -> dict:
     u = v + box.moved
     locked = None if released is None else scale[:, None] * (released[box.pick] @ c.T)
     points = [element_stress(model, c, scale, u), *surface_stress(model, c, scale, u)]
-    fi_layer, fi_plane, fi_lines = point_indices(points, up, mat, scale, printed, locked)
+    pick = point_indices(points, up, mat, scale, printed, locked)
     ok = box.inner & ~case.ignore
-    pick = {"layers": fi_layer, "material": fi_plane, **({} if fi_lines is None else {"lines": fi_lines})}
     worst = {k: float(v[ok].max(initial=0)) for k, v in pick.items()}
     mode = max(worst, key=worst.get)
     fi = pick[mode]

@@ -14,9 +14,11 @@ def box_mesh(sx, sy, sz) -> Mesh:
     return Mesh(v[np.array(f)])
 
 
-def slice_box(sx, sy, sz, walls=2, infill=0.2, along=None, at=(100.0, 100.0)) -> str:
+def slice_box(sx, sy, sz, walls=2, infill=0.2, along=None, at=(100.0, 100.0), seam=None) -> str:
     """A tiny slicer for a box (OrcaSlicer-style comments): ``walls`` loops, then infill lines
-    alternating along x / y each layer (``along`` "x" or "y": all layers the same way)."""
+    alternating along x / y each layer (``along`` "x" or "y": all layers the same way). ``seam``
+    (x from the box's left end, "front" (y min) or "back"): every loop starts and ends there
+    (aligned seams); else at the front left corner."""
     out = ["; generated for tests", "M83", "G90"]
     x0, y0 = at[0] - sx / 2, at[1] - sy / 2
 
@@ -32,6 +34,13 @@ def slice_box(sx, sy, sz, walls=2, infill=0.2, along=None, at=(100.0, 100.0)) ->
             d = (i + 0.5) * W
             out.append(f"; FEATURE: {'Outer' if i == 0 else 'Inner'} wall")
             c = [(x0 + d, y0 + d), (x0 + sx - d, y0 + d), (x0 + sx - d, y0 + sy - d), (x0 + d, y0 + sy - d), (x0 + d, y0 + d)]
+            if seam is not None:
+                sx_at, side = seam
+                if side == "front":
+                    c = [(x0 + sx_at, y0 + d), *c[1:4], (x0 + d, y0 + d), (x0 + sx_at, y0 + d)]
+                else:
+                    p = (x0 + sx_at, y0 + sy - d)
+                    c = [p, (x0 + d, y0 + sy - d), (x0 + d, y0 + d), (x0 + sx - d, y0 + d), (x0 + sx - d, y0 + sy - d), p]
             for a, b in zip(c, c[1:]):
                 line(*a, *b, z)
         if infill <= 0:
@@ -113,6 +122,29 @@ def test_lines_pulled_apart_sideways_are_weak():
     assert out["x"]["mode"] == "lines"
     assert out["x"]["safety_factor"] < 0.8 * out["y"]["safety_factor"]
     assert "pulled apart" in out["x"]["explanation"]
+
+
+def test_seams_are_found_where_each_wall_loop_starts():
+    tp = gcode.parse(slice_box(40, 8, 1, walls=2, infill=0.2, seam=(12, "front")))
+    at, cut = gcode.seams(tp)
+    assert len(at) == 2 * 5  # two loops a layer, five layers
+    assert np.allclose(at[:, 0], 100 - 20 + 12) and np.allclose(at[:, 1], [100 - 4 + (i + 0.5) * W for i in (0, 1)] * 5)
+    assert cut == pytest.approx(W * LH, rel=1e-3)
+    assert len(gcode.seams(gcode.parse(slice_box(40, 8, 1, walls=0, infill=0.2)))[0]) == 0  # infill lines aren't loops
+
+
+def test_a_seam_on_the_stretched_side_is_the_weak_spot():
+    """T-722: bend a bar of wall loops sideways; with every loop starting and ending on the stretched side
+    the walls there hold only about the layer bond along their lines, on the squeezed side they don't care."""
+    api.load(to_binary_stl(box_mesh(40, 8, 4)), "bar")
+    loads = [{"point": [0, 4, 2], "radius": 3, "kind": "fixed"}, {"point": [40, 4, 2], "radius": 3, "kind": "force", "kg": 5, "direction": [0, 1, 0]}]
+    out = {}
+    for side in ("front", "back"):  # pushed towards +y at the tip: the front (y = 0) is stretched
+        api.load_gcode(slice_box(40, 8, 4, walls=2, infill=0.2, seam=(12, side)), [0, 0, 1])
+        out[side] = api.strength([0, 0, 1], loads, detailed=True, zoom=False)
+    assert out["front"]["mode"] == "seam" and abs(out["front"]["critical_point"][0] - 12) < 2
+    assert out["front"]["safety_factor"] < 0.85 * out["back"]["safety_factor"]
+    assert "seam" in out["front"]["explanation"]
 
 
 def test_detailed_needs_the_same_orientation():
