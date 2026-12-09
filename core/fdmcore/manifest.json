@@ -63,5 +63,6 @@
  "topopt.py",
  "voxel.py",
  "warp.py",
+ "yielding.py",
  "zoom.py"
 ]
