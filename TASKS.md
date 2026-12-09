@@ -1856,7 +1856,7 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
 - [ ] **T-724 P2** [SIM] Extra: animation of how the part bends under its load. · files: `core/fdmcore/api/strength.py` (displacement per surface point), `web/viewport/stage.js`, the strength view's step, `web/messages/en.js` · owner: —
   - Do: play the load from 0 to 100 % with the solve's displacement (the large-bending solve when it ran), shown exaggerated with an honest "shown ×N" label, the weak spot marked. Springing back only (no yielding until T-726). Expected accuracy: the shape is good, the amount about ±30–50 %.
   - Done when: the hook sample animates; e2e check.
-- [ ] **T-725 P3** [SIM] Repeated loads (fatigue): "used many times" lowers the allowed stress by a sourced factor for the number of uses (clips, snap fits, hinges). All levels. · owner: —
+- [ ] **T-725 P3** [SIM] Repeated loads (fatigue): "used many times" lowers the allowed stress by a sourced factor for the number of uses (clips, snap fits, hinges). All levels. · owner: Claude (task/T-725-fatigue)
 - [ ] **T-726 P3** [SIM] Yielding: PETG, nylon and TPU bend and stay bent before they break; an optional non-linear material in Detailed / Complete, then T-724's animation past yield. · owner: —
 - [ ] **T-727 P3** [SIM] Complete: the heat bond for neighbouring lines in the same layer too (today only joints between layers), when the heat model is tuned. · owner: —
 
