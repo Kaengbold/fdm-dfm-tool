@@ -1695,7 +1695,10 @@ From the owner's feedback on 2026-12-06. Research by Gemini 4 Neon, read by Clau
   - Cause: the engine does one call at a time. The face regions (every hover and click needs them) were asked for after the Tools check had started, so they waited for all of it (seconds on a sample, minutes on a big part), and a tool's own request waited the same. A Cancel (or an engine crash) while the regions waited lost them for good: no face lit up again for that part. And after any engine restart, hand tools that work out the part's faces failed ("…loading-packages.html…") because scipy is only loaded for calls on a list.
   - Outcome: the regions come before the check, and are asked for again after a restart; opening a tool stops a running check (it runs again back on the list, where it shows); the worker loads scipy and runs a call once more when it stops at the scipy import; a changed part no longer keeps the file's old face ids (an engine restart or a later visit refused it: "face_ids must have one entry per triangle") and reloads with the Tools mode's own load settings. e2e `tools mode, clicks on the part`.
 - [ ] **T-731 P3** [TM3] Tools: engine errors show Python's class name and only the last line ("ValueError: No sharp edge there…", or just a pyodide.org link). Show the plain message. · files: `web/worker.js`, `web/steps/handtools.js` · owner:
-
+- [x] **T-732 P1** CI: cap manifold3d below 4. · files: `pyproject.toml`, `core/pyproject.toml` · owner: Claude (`task/T-732-pin-manifold`)
+  - Why (2026-12-09): manifold3d 4.0.0 came out and CI installed it (`manifold3d>=3.0`); 160 engine tests failed with "Not manifold" (cuts, joins, split, label plate, thread, knurl …). 3.5.5 was the last green.
+  - Outcome: `manifold3d>=3.0,<4` in both pyproject files; engine tests green on CI again. Moving to 4.0 is T-733.
+- [ ] **T-733 P3** Engine: work with manifold3d 4.0, then lift the `<4` cap (T-732). Find what changed (160 tests fail with "Not manifold" under 4.0.0) and fix the meshes we hand it. · files: `core/fdmcore/booleans.py`, `pyproject.toml`, `core/pyproject.toml` · owner:
 ### Placing features by distance, like CAD
 
 - [x] **T-685 P1** [TM3] Tools: place a feature by its distance to the face's edges. · files: `core/fdmcore/faceframe.py`, `core/fdmcore/api/design.py` (`face_frame`), `web/steps/handtools.js`, `web/steps/handmore.js`, `web/steps/placeface.js`, `web/viewport/faceplace.js` · owner: Gemini Neon for Claude (`task/T-685-edge-distance`)
@@ -1852,6 +1855,8 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
 - [ ] **T-725 P3** [SIM] Repeated loads (fatigue): "used many times" lowers the allowed stress by a sourced factor for the number of uses (clips, snap fits, hinges). All levels. · owner: —
 - [ ] **T-726 P3** [SIM] Yielding: PETG, nylon and TPU bend and stay bent before they break; an optional non-linear material in Detailed / Complete, then T-724's animation past yield. · owner: —
 - [ ] **T-727 P3** [SIM] Complete: the heat bond for neighbouring lines in the same layer too (today only joints between layers), when the heat model is tuned. · owner: —
+- [x] **T-753 P1** CI: pin manifold3d below 4; quick browser test 20 min, unbuffered. · files: `core/pyproject.toml`, `.github/workflows/browser-quick.yml` · owner: Claude (`task/T-753-pin-manifold`)
+  - Seen 2026-12-09: the engine tests on GitHub installed manifold3d 4.0.0 (`>=3.0` unpinned) and 160 tests failed with `ManifoldError: Not manifold` (Booleans in hand edits, split, label plates…); locally 3.5.5 passes them. Pinned `<4` in `local` and `dev` until the code is checked against 4.x. The quick browser test ran 12–13 min on the [SIM] branches and was cancelled at its 15 min limit on #399–#401 with no output (Python buffered it): now 20 min and `python -u`.
 
 ## Done
 
