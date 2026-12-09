@@ -23,7 +23,6 @@ may work here in parallel; these rules keep their work from colliding.
 | `core/fdmcore/data/` | `presets.yaml`, `rules.yaml` (knowledge base) |
 | `core/tests/` | pytest suite |
 | `web/` | Static app (no build step): `index.html` → `main.js`; `shell.js` header / step rail / panel, `state.js` the store, `flow.js` the steps; `steps/` one module per step, `ui/` components, `viewport/` the 3D stage, picker and gizmo; `tokens.css` the design tokens (see DESIGN.md); `worker.js` Pyodide, `slicer-worker.js` the browser OrcaSlicer, `geometry.js` manifold-3d, `step.js` STEP import, `stepwrite.js` STEP write-back, `mypresets.js` user presets, `report.js` HTML report, `project.js` project files (same format as `core/fdmcore/project.py`) |
-| `fusion/FDMDFM/` | Fusion add-in: `bridge.py` (no `adsk`, tested in `core/tests`), `FDMDFM.py` UI, `install_deps.py` |
 | `agents/` | Guide for the user's own agent: `fdm-check/SKILL.md` (Claude Code skill), `AGENTS-snippet.md` (Codex) |
 | `tools/` | `make_samples.py`, `make_manifest.py`, `e2e_smoke.py` |
 | `research/` | Background material (unverified unless stated) |

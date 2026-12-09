@@ -2,6 +2,8 @@
 // worker itself. Progress comes as {fraction, text}; a usable result before the call ends as onPartial (T-552). Cancelling kills the worker (Python can't be interrupted) and a
 // fresh one boots; the caller gives it the part again (restore()).
 
+import { t } from "./i18n.js";
+
 export class Cancelled extends Error {}
 
 export function createEngine({ url = new URL("./worker.js", import.meta.url), onProgress = () => {}, onPartial = () => {} } = {}) {
@@ -30,7 +32,7 @@ export function createEngine({ url = new URL("./worker.js", import.meta.url), on
           const { resolve: ok, reject: fail } = pending.get(data.id);
           pending.delete(data.id);
           if (data.fatal) {
-            fail(new Error(data.error));
+            fail(new Error(t("engine.crashed"))); // Pyodide's own text asks for a bug report, with a link (T-731)
             restart(); // a crashed Pyodide fails every later call
           } else if (data.error) fail(new Error(data.error));
           else ok(data.result);

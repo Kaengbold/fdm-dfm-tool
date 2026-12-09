@@ -95,9 +95,20 @@ onmessage = async ({ data: { id, method, args, data } }) => {
     }
     postMessage({ id, result });
   } catch (err) {
-    // Python tracebacks are long; the last line is the useful one.
-    const msg = String(err.message ?? err).trim().split("\n").pop();
-    // A C++ error (GEOS) aborts Pyodide for good: the page has to start a fresh engine.
-    postMessage({ id, error: msg, fatal: Boolean(err.pyodide_fatal_error) });
+    // A C++ error (GEOS) aborts Pyodide for good: the page has to start a fresh engine (and says so in its words).
+    postMessage({ id, error: plainError(err), fatal: Boolean(err.pyodide_fatal_error) });
   }
 };
+
+/** The sentence the engine meant for people, out of a Python traceback (T-731): "ValueError: No sharp edge
+ * there." gives "No sharp edge there."; Pyodide's own lines (links to pyodide.org, "Please report this") are
+ * skipped. An error without a message keeps its class name, which is all there is. */
+function plainError(err) {
+  const lines = String(err?.message ?? err).split("\n").map((l) => l.trim())
+    .filter((l) => l && !/pyodide\.org|Please report this|browser console/i.test(l));
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = /^(?:[A-Za-z_][\w.]*\.)?([A-Za-z_]\w*(?:Error|Exception|Exit|Interrupt|Warning)):\s*(.*)$/.exec(lines[i]);
+    if (m) return m[2] || m[1];
+  }
+  return lines.pop() ?? "";
+}
