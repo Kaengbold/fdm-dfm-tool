@@ -143,6 +143,7 @@ class Printed:
     first_s: np.ndarray  # (E,) when the cube was first printed (s since start)
     bond: np.ndarray | None = None  # (E,) strength of the weakest modeled joint crossing each cube; 1 or None: usual
     seam: np.ndarray | None = None  # (E,) share of the cube's wall lines that start or end there (a loop's seam)
+    side_bond: np.ndarray | None = None  # (E,) like ``bond``, for the joints between lines in a layer (T-727)
 
 
 def printed_from(dep: dict, model: Model, inside: np.ndarray) -> Printed:
@@ -1177,10 +1178,11 @@ def seam_index(stress: np.ndarray, mat: Material, printed: Printed) -> np.ndarra
     """Failure index for a wall loop pulled apart along its lines where it starts and ends (T-722). The
     loop's end is laid against its start, which has cooled: the same weld as between layers, so that
     share of the cube's walls holds only the layer bond along the lines (until calibrated, like
-    ``lines_index``); the rest holds the plastic's own strength. Only tension along the lines counts."""
+    ``lines_index``; with the heat model, as far as the joint beside it healed: ``Printed.side_bond``, T-727);
+    the rest holds the plastic's own strength. Only tension along the lines counts."""
     s = printed.seam
     along = np.einsum("ei,eij,ej->e", printed.lines, voigt_tensor(stress), printed.lines)
-    bond = mat.strength_z if printed.bond is None else mat.strength_z * printed.bond
+    bond = mat.strength_z if printed.side_bond is None else mat.strength_z * printed.side_bond
     strength = (1 - s) * mat.strength_xy + s * bond
     return np.where(s > 0, np.maximum(along, 0) / strength / np.maximum(printed.scale, 1e-3), 0.0)
 
@@ -1225,7 +1227,8 @@ def layer_index(cases: list[LoadCase], up, profile: Profile, shells: Shells = Sh
 def lines_index(stress: np.ndarray, up: np.ndarray, mat: Material, printed: Printed) -> np.ndarray:
     """Failure index for printed lines pulled or slid apart sideways (a bolt tearing out through
     the walls). Neighbouring lines in a layer are welded like layers are, so their bond is taken as
-    the layer bond (until calibrated). Counts only as far as the lines in a cube run one way: where
+    the layer bond (until calibrated), scaled with the heat model by how far that joint healed
+    (``Printed.side_bond``, T-727). Counts only as far as the lines in a cube run one way: where
     they cross (grid infill, alternating solid layers) the other lines carry the load."""
     up = up / np.linalg.norm(up)
     across = np.cross(up, printed.lines)
@@ -1233,7 +1236,8 @@ def lines_index(stress: np.ndarray, up: np.ndarray, mat: Material, printed: Prin
     traction = np.einsum("eij,ej->ei", voigt_tensor(stress), across)
     normal = np.einsum("ei,ei->e", traction, across)
     shear = np.linalg.norm(traction - normal[:, None] * across, axis=1)
-    return printed.aligned * np.hypot(np.maximum(normal, 0), shear) / mat.strength_z / np.maximum(printed.scale, 1e-3)
+    strength = mat.strength_z if printed.side_bond is None else mat.strength_z * printed.side_bond
+    return printed.aligned * np.hypot(np.maximum(normal, 0), shear) / strength / np.maximum(printed.scale, 1e-3)
 
 
 def von_mises(stress: np.ndarray) -> np.ndarray:
