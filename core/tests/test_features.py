@@ -326,12 +326,16 @@ def test_thicken_only_the_neck_of_a_flat_dog_bone():
     out = apply_edits(api._require().mesh, [edit])
     t = out.triangles.reshape(-1, 3)
     head = (t[:, 0] < 18) | (t[:, 0] > 62)
-    neck = (t[:, 0] > 30) & (t[:, 0] < 50)
+    # The neck's section at x = 40, where its edges cross the plane: its long faces may have no corner there
+    # (manifold3d 4 triangulates them end to end, T-733).
+    a, b = out.triangles, np.roll(out.triangles, -1, axis=1)
+    cross = (a[..., 0] - 40) * (b[..., 0] - 40) < 0
+    neck = (a + (b - a) * ((40 - a[..., 0]) / np.where(cross, b[..., 0] - a[..., 0], 1))[..., None])[cross]
     assert t[:, 2].min() > -0.01  # still flat on the bed
     assert np.abs(t[head, 1]).max() < 20.01 and t[head, 2].max() < 6.01  # the wide ends stay as they are
     # Pulled, the neck grows sideways only: grown upwards (nothing can go below the bed) its middle moved up and
     # the pull bent it too, the underside's stress rising about as much as the bigger section lowered it (T-751).
-    assert np.abs(t[neck, 1]).max() > 7 and t[neck, 2].max() < 6.01
+    assert np.abs(neck[:, 1]).max() > 7 and neck[:, 2].max() < 6.01
     assert check(to_binary_stl(out)) > 1.05 * before
 
 

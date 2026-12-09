@@ -11,13 +11,33 @@ from .mesh import Mesh
 
 
 def _to_manifold(tris: np.ndarray):
+    """A manifold3d solid from a triangle soup, or a stand-in whose ``status()`` says it isn't closed.
+
+    Works with manifold3d 3.x and 4.x (T-733): 3.x merges the corners in place and reports a mesh that isn't
+    closed through ``status()``; 4.x returns the merged copy and raises ``ManifoldError`` instead."""
+    import manifold3d
     from manifold3d import Manifold
     from manifold3d import Mesh as MMesh
 
     v = tris.reshape(-1, 3).astype(np.float32)
     mesh = MMesh(vert_properties=v, tri_verts=np.arange(len(v), dtype=np.uint32).reshape(-1, 3))
-    mesh.merge()
-    return Manifold(mesh)
+    merged = mesh.merge()
+    if isinstance(merged, MMesh):
+        mesh = merged
+    try:
+        return Manifold(mesh)
+    except getattr(manifold3d, "ManifoldError", ()):
+        return _NotClosed(manifold3d.Error.NotManifold)
+
+
+class _NotClosed:
+    """What manifold3d 3.x gave back for a mesh that isn't a closed solid: callers only ask its status."""
+
+    def __init__(self, status):
+        self._status = status
+
+    def status(self):
+        return self._status
 
 
 def inspect_mesh(part: Mesh) -> dict:
@@ -143,10 +163,13 @@ def _drop_loose(result, original):
     """Without the pieces that don't overlap the part: a bit of an addition that ends up apart from it
     (two changes meeting at a corner, a taper cut short) would print as a loose crumb. Pieces a cut
     splits off the part still overlap it and stay, and so do closed hollows inside (negative volume)."""
-    from manifold3d import Manifold
-
     pieces = result.decompose()
     if len(pieces) == 1:
         return result
     keep = [m for m in pieces if m.volume() < 0 or (m ^ original).volume() > 1e-3]
-    return result if len(keep) == len(pieces) else Manifold.compose(keep)
+    if len(keep) == len(pieces):
+        return result
+    # Put the kept pieces back together as they are (``Manifold.compose`` is gone in manifold3d 4; a union
+    # would turn a hollow's inside-out shell into everything around it).
+    tris = [m.to_mesh() for m in keep]
+    return _to_manifold(np.concatenate([np.asarray(t.vert_properties)[:, :3][np.asarray(t.tri_verts)] for t in tris]))

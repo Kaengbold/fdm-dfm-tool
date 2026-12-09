@@ -21,7 +21,7 @@ dependencies = ["numpy>=1.24", "shapely>=2.0", "pyyaml>=6"]
 
 [project.optional-dependencies]
 strength = ["scipy>=1.11"]
-local = ["scipy>=1.11", "mcp>=2.3", "manifold3d>=3.0,<4"]
+local = ["scipy>=1.11", "mcp>=2.3", "manifold3d>=3.0"]
 
 [project.scripts]
 fdmdfm = "fdmcore.cli:main"
