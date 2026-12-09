@@ -350,6 +350,7 @@ strength.use.warm: "At {temp} °C {material} keeps only about {share}% of its st
 strength.use.creep: "Your room-temperature creep test estimates {factor} times the initial sag after a year. The strength check uses a ×{target} target based on that estimate."
 strength.use.creep_early: "This early estimate may change as you add readings through four weeks."
 strength.use.constant_load: "The load stays on: the check asks for at least ×{target} because plastic slowly stretches under a steady load (creep). Warmth makes creep much worse."
+strength.use.repeated: "The load comes on again and again (about {uses} times): printed plastic tires and may break at about {share}% of its one-off strength, so the check asks for at least ×{target}."
 strength.zoned.short:
   one: "Stronger only where it's needed: {count} zone with {zone_infill}% infill and {zone_walls} walls, the rest {walls} walls and {infill}% infill only reach {safety} (you need ×{target})."
   other: "Stronger only where it's needed: {count} zones with {zone_infill}% infill and {zone_walls} walls, the rest {walls} walls and {infill}% infill only reach {safety} (you need ×{target})."
