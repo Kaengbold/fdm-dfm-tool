@@ -1904,14 +1904,10 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
   - Seen 2026-12-09: the engine tests on GitHub installed manifold3d 4.0.0 (`>=3.0` unpinned) and 160 tests failed with `ManifoldError: Not manifold` (Booleans in hand edits, split, label plates…); locally 3.5.5 passes them. Pinned `<4` in `local` and `dev` until the code is checked against 4.x. The quick browser test ran 12–13 min on the [SIM] branches and was cancelled at its 15 min limit on #399–#401 with no output (Python buffered it): now 20 min and `python -u`.
 
 
-## Housekeeping and versions (2026-12-09)
+## Housekeeping (2026-12-09)
 
-- [x] **T-754 P3** Drop the Fusion add-in (T-090) and photo recognition (T-699): not in the plan any more. · files: `fusion/`, `core/tests/test_fusion_bridge.py`, README, PLAN, AGENTS, `.github/workflows/engine.yml` · owner: Claude (`task/T-754-drop-fusion`)
+- [x] **T-754 P3** Drop the Fusion add-in (T-090) and photo recognition (T-699): not in the plan any more. (T-755, the version switcher, is in #414.) · files: `fusion/`, `core/tests/test_fusion_bridge.py`, README, PLAN, AGENTS, `.github/workflows/engine.yml` · owner: Claude (`task/T-754-drop-fusion`)
   - Outcome: `fusion/` and its bridge test removed, mentions taken out of README / PLAN / AGENTS and the engine workflow's paths; T-090 and T-699 marked dropped.
-- [ ] **T-755 P2** Versions: switch the 3D model back to a kept version (T-221's switcher, lost in the UI redesign). · files: `web/steps/tools/versions.js`, `web/state.js` · owner: —
-  - Why (owner, 2026-12-09): the Versions tool keeps only a version's numbers (time, plastic, strength, problems); you can't go back to the model itself. Undo / redo (T-220) are there: header buttons, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z.
-  - Do: a kept version also keeps what makes the model (design changes, holds, loads, option); "Switch to this" puts them back as one undoable step and the 3D view shows it; the table marks the version you're on.
-  - Done when: keep a version, apply a design change, keep another, switch back and forth: the model, numbers and marked row follow; undo after a switch goes back; saved in the project; e2e.
 
 ## Done
 
