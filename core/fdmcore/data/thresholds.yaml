@@ -416,6 +416,17 @@ grip_fins:
   min_wall_mm: 1.2                # plastic left around the pocket
   count_by_diameter: [[6, 3], [12, 4], [1000, 6]]   # partner up to Ø mm: fins
 
+yielding:
+  # Past yield (T-726, yielding.py): elastic up to the in-plane strength (presets.yaml tensile_xy_mpa), then flat
+  # until the strain at break. Printed X-Y specimens, ISO 527:
+  #   petg: 8.4 % — Polymaker PolyLite PETG TDS V5.4 (elongation at break X-Y 8.4 ± 1.7 %; Z 3.3 %),
+  #         https://polymaker.com/wp-content/uploads/lana-downloads/PolyLite_PETG_TDS_EN_V5.4.pdf
+  #         (Prusament PETG yields at 5.1 % strain: the flat stretch starts well before break).
+  # Left out: PLA (PolyLite PLA breaks at 6.3 % X-Y but Prusament PLA yields at 2.9 %; printed PLA mostly snaps
+  # near its peak, so "stays bent" would promise too much), TPU 95A (an elastomer without a yield point:
+  # PolyFlex TPU95 stretches 330–550 % elastically), nylon blends (pa_cf: varies with grade, moisture, fibre).
+  break_strain_pct: {petg: 8.4}
+
 strength_uncertainty:
   # Rough sensitivity trial; see process effects in research/sourced_B_strength.yaml.
   z_strength_factor_range: [0.8, 1.2]

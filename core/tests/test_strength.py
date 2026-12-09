@@ -50,6 +50,18 @@ def test_thin_strip_strength_follows_its_thickness():
     assert out[1]["safety_factor"] / out[0]["safety_factor"] == pytest.approx(1.43, rel=0.1)
 
 
+def test_walls_are_as_deep_as_the_slicer_lays_them():
+    """Wall lines overlap: three 0.45 mm lines at 0.2 mm layers fill ~1.22 mm, not 1.35 mm (T-679), so an upright
+    8 × 40 mm block is walls in the ring that deep around its outline."""
+    p = Profile.from_dict({"material": "pla", "nozzle": "0.4"})
+    assert strength.wall_depth(3, p) == pytest.approx(3 * (0.45 - 0.2 * (1 - np.pi / 4)), abs=1e-9)
+    m = Mesh(extrude(box(0, 0, 8, 40), 0, 20))
+    model = build_model(voxelize(m, h=0.25, partial=True))
+    solid = strength.solid_fraction(model, [0, 0, 1], strength.Shells(walls=3, infill=0.15, top=0, bottom=0), p)
+    d = strength.wall_depth(3, p)
+    assert solid.mean() == pytest.approx(1 - (8 - 2 * d) * (40 - 2 * d) / 320, rel=0.03)  # 1.35 mm deep would be 0.38
+
+
 @pytest.fixture
 def loaded_grid_part(monkeypatch):
     from fdmcore.api import session as api_session

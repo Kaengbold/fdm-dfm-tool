@@ -162,7 +162,7 @@ def test_abs_bar_curls_less_in_preheated_chamber():
     cold = warp.simulate(mesh, [0, 0, 1], profile, h=1, climate=climate)
     preheated = {**climate, "chamber_c": 60, "chamber_start_c": 60}
     warm = warp.simulate(mesh, [0, 0, 1], profile, h=1, climate=preheated)
-    assert [warp.curl(r) for r in (cold, warm)] == pytest.approx([0.358970, 0.203229], abs=1e-5)
+    assert [warp.curl(r) for r in (cold, warm)] == pytest.approx([0.359258, 0.203398], abs=1e-5)  # walls overlap since T-679
 
 
 def test_warp_shrink_follows_the_chamber_during_the_sliced_print():

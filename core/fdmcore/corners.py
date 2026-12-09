@@ -25,12 +25,15 @@ Steps no taller than a printed line are left out: printed test bars carry the sa
 on every face, so the measured strengths already include them, and slopes in design changes are built
 from 0.5 mm slabs (``features.THICKEN_STEP_MM``) that print as that same staircase.
 
-Zoom boxes (T-719) solve the corner in their own small cubes, so the factor is for the whole-part grid
-only. It applies to every way to break, as the stress itself is higher there; elsewhere it is 1.
+Zoom boxes (T-719) use it too, and there the corner cubes take Kt × nominal whatever they read: at a sharp
+corner the elastic stress is singular (Williams), so in smaller cubes their own reading keeps rising and
+never settles (a sharp L read 4.4 / 3.9 / 3.4 × safe at 0.5 / 0.33 / 0.25 mm cubes without it; with it 2.35–2.45,
+a whole-part run on 0.5 mm cubes 2.21). A box ends close to its corner, so the wall's nominal stress one or two
+wall thicknesses out comes from the coarse run where the box has no cube there (zoom._coarse_readings). It applies to every way to break, as the stress itself is higher there; elsewhere it is 1.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -193,17 +196,36 @@ class Concentration:
     near: np.ndarray
     far: np.ndarray
     kt: np.ndarray
+    # Zoom boxes: where each reading should be taken, flagged where the box has no cube there (it ends close
+    # to the corner), and the reading a coarser run gives there instead (NaN: read the grid after all).
+    near_at: np.ndarray | None = None
+    far_at: np.ndarray | None = None
+    near_off: np.ndarray | None = None
+    far_off: np.ndarray | None = None
+    near_value: np.ndarray | None = None
+    far_value: np.ndarray | None = None
 
-    def apply(self, fi: np.ndarray) -> np.ndarray:
-        """``fi`` with the corners raised; the grid's own corner reading stays where it is higher already."""
+    def apply(self, fi: np.ndarray, replace: bool = False) -> np.ndarray:
+        """``fi`` with the corners raised; the grid's own corner reading stays where it is higher already.
+        ``replace``: the corner cubes take Kt × nominal whatever they read themselves (zoom boxes: in small
+        cubes a sharp corner's own reading keeps rising as the cubes shrink, Williams' singularity)."""
         out = fi.copy()
-        nominal = np.maximum(2 * fi[self.near] - fi[self.far], fi[self.near])
+        near, far = fi[self.near], fi[self.far]
+        if self.near_value is not None:
+            near = np.where(np.isnan(self.near_value), near, self.near_value)
+        if self.far_value is not None:
+            far = np.where(np.isnan(self.far_value), far, self.far_value)
+        nominal = np.maximum(2 * near - far, near)
+        if replace:
+            out[self.target] = 0.0
         np.maximum.at(out, self.target, self.kt * nominal)
         return out
 
 
-def corner_concentration(mesh: Mesh, region: np.ndarray | None, model: Model) -> Concentration | None:
-    """The inside corners of ``mesh`` on ``model``'s grid, or None without any that concentrate stress."""
+def corner_concentration(mesh: Mesh, region: np.ndarray | None, model: Model, within: bool = False) -> Concentration | None:
+    """The inside corners of ``mesh`` on ``model``'s grid, or None without any that concentrate stress.
+    ``within`` (a zoom box, which ends close to its corners): also where each reading should be taken and
+    whether the grid has a cube there (``Concentration.near_at`` …), for a coarser run to fill in."""
     corners = _corners(mesh, region, model.grid.h / 2)
     if not corners:
         return None
@@ -215,7 +237,7 @@ def corner_concentration(mesh: Mesh, region: np.ndarray | None, model: Model) ->
     centres = g.centers(model.elems)
     tree = cKDTree(centres)
     inside = 0.75 * g.h
-    targets, nears, fars, factors = [], [], [], []
+    targets, nears, fars, factors, where = [], [], [], [], []
     for p1, p2, n1, n2, t1, t2, radius, bend, steps in corners:
         off = (1.5 * g.h + radius)[:, None]
         # Each wall's own cubes at the corner take its own factor times its own nominal stress: d across the
@@ -245,6 +267,8 @@ def corner_concentration(mesh: Mesh, region: np.ndarray | None, model: Model) ->
             _, far_cube = tree.query(far_at)
             gone = np.linalg.norm(centres[far_cube] - far_at, axis=1) > g.h
             far_cube = np.where(gone, near_cube, far_cube)
+            near_at = surface + along * wall
+            near_off = np.linalg.norm(centres[near_cube] - near_at, axis=1) > g.h
             for k, near in enumerate(tree.query_ball_point(at, reach)):
                 near = np.asarray(near, dtype=int)
                 near = near[(centres[near] - at[k]) @ along[k] >= -0.5 * g.h]  # this wall's side of the corner
@@ -252,6 +276,12 @@ def corner_concentration(mesh: Mesh, region: np.ndarray | None, model: Model) ->
                 nears.append(np.full(len(near), near_cube[k]))
                 fars.append(np.full(len(near), far_cube[k]))
                 factors.append(np.full(len(near), kt[hit[k]]))
+                if within:
+                    where.append(np.repeat([[*near_at[k], *far_at[k], near_off[k], gone[k]]], len(near), axis=0))
     if not targets or not sum(len(t) for t in targets):
         return None
-    return Concentration(*(np.concatenate(x) for x in (targets, nears, fars, factors)))
+    out = Concentration(*(np.concatenate(x) for x in (targets, nears, fars, factors)))
+    if not within:
+        return out
+    w = np.concatenate(where)
+    return replace(out, near_at=w[:, :3], far_at=w[:, 3:6], near_off=w[:, 6] > 0, far_off=w[:, 7] > 0)
