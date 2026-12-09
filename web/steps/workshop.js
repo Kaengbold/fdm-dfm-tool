@@ -82,6 +82,7 @@ let cutAnchorKey = null;
 
 let res = null; // {key, check, design} for the part as it is now
 let work = null; // text while checking, applying or undoing
+let checking = false; // the check runs (a tool opened now stops it, T-730)
 let error = null;
 let openId = null;
 let refused = []; // what the last apply couldn't make: [{title, reason}]
@@ -104,15 +105,20 @@ async function runCheck(store, services) {
   const key = keyOf(store);
   const profile = toolsProfile(store.get());
   work = t("workshop.checking");
+  checking = true;
   error = null;
   services.rerender();
   try {
+    // The part's faces first (seconds): the tools need them for every hover and click, and behind the check they'd
+    // wait for all of it, minutes on a big part (T-730).
+    await services.regionsReady?.();
     const check = await services.engine.call("check", { up: TOOLS_UP, profile });
     const design = await services.engine.call("design", { up: TOOLS_UP, profile, findings: check.findings });
     res = { key, check, design: { edits: (design.edits ?? []).map((e) => ({ ...e, mesh: f32(e.mesh) })), advice: design.advice ?? [] } };
   } catch (e) {
     if (!(e instanceof Cancelled)) error = e.message;
   } finally {
+    checking = false;
     work = null;
     services.rerender();
   }
@@ -122,8 +128,12 @@ async function runCheck(store, services) {
 async function loadSoup(soup, name, source, s, services, design = s.design) {
   const { stlBytes } = await import("../geometry.js");
   const bytes = stlBytes(soup);
-  const info = await services.engine.call("load", { name, keep_together: true, designed_supports: designedSupportsOf(design) }, bytes);
-  services.setPart?.({ ...source, name, bytes, kind: "stl" });
+  const load = { keep_together: true, designed_supports: designedSupportsOf(design) };
+  const info = await services.engine.call("load", { name, ...load }, bytes);
+  // The file's face ids only while they still fit the triangles (a STEP hollow gives new ones; other changes don't):
+  // an engine restart or a later visit loads the part again with them (T-730).
+  const faceIds = source.faceIds?.length === soup.length / 9 ? source.faceIds : undefined;
+  services.setPart?.({ ...source, name, bytes, kind: "stl", faceIds, load });
   services.stage.showPart(trianglesOf(info));
   return { ...s.part, name, kind: "stl", original: s.part.original ?? s.part.name, size: info.size_mm, faces: info.faces, volume: info.volume_mm3 };
 }
@@ -437,6 +447,9 @@ function syncCutAnchor(services) {
 }
 
 function openHand(id, store, services) {
+  // The engine does one thing at a time: behind a running check every click with the tool would wait for all of it
+  // (minutes on a big part), so the check stops and runs again back on the tool list, where it shows (T-730).
+  if (checking) services.engine.cancel();
   if (active) TOOLS[active].reset(services);
   active = id;
   lastPick = null;
@@ -657,7 +670,7 @@ registerStep("workshop", {
     }
     if (undos.length && partKey(s.part) !== ownPart) undos.length = 0;
     wire(store, services);
-    if (!work && res?.key !== keyOf(store)) Promise.resolve().then(() => !work && res?.key !== keyOf(store) && runCheck(store, services));
+    if (!active && !work && res?.key !== keyOf(store)) Promise.resolve().then(() => !active && !work && res?.key !== keyOf(store) && runCheck(store, services));
     const workLine = () => {
       if (work) body.append(h("div", { class: "sim-running", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, work),
         Button({ label: t("ui.cancel"), variant: "ghost", onClick: () => services.engine.cancel() })));

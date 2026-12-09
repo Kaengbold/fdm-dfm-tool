@@ -745,6 +745,23 @@ def _strength_grid_check(cases, r, loads, up, p, sh, detailed, h, apply_heat: bo
     return cases, r, check
 
 
+def detailed_voxels(volume: float, line_width: float) -> int:
+    """Cubes for the detailed level (T-718): about one line width per cube, so a wall line is a cube or two
+    and the cube size doesn't grow with the part; never coarser than the normal grid, at most the Expert
+    cap ``detailed_voxels`` (above it the cubes grow again)."""
+    want = abs(volume) / line_width**3
+    return int(min(max(want, _S._grid("strength_voxels")), _S._grid("detailed_voxels")))
+
+
+def _grid_voxels(p: Profile, fine: bool, detailed: bool) -> int | None:
+    """Cubes for a strength solve: the normal grid (None), the finer accuracy check, or the detailed level's
+    line-width grid (its accuracy check doubles that, and never goes below the normal fine grid)."""
+    if not detailed:
+        return _S._grid("fine_voxels") if fine else None
+    n = detailed_voxels(_S._require().mesh.volume(), p.line_width)
+    return max(2 * n, _S._grid("fine_voxels")) if fine else n
+
+
 def strength(up, loads: list[dict], profile: dict | None = None, walls: int | None = None, infill: float | None = None,
              top: int | None = None, bottom: int | None = None, fine: bool = False, detailed: bool = False,
              zones: list[dict] | None = None, heat: bool | None = None) -> dict:
@@ -753,7 +770,7 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
     (default: the goal's usual settings). With several load cases (``case`` on forces) the weakest
     decides; ``cases`` lists them all. ``fine`` uses a finer grid (slower): if the answer barely
     changes, the coarse one can be trusted (the usual mesh-convergence check in FEA). ``detailed``
-    uses the G-code from ``load_gcode`` instead of walls/infill/top/bottom: the plastic really in
+    solves on cubes about one line width across (``mesh.voxel_mm``; capped by ``detailed_voxels``) and uses the G-code from ``load_gcode`` instead of walls/infill/top/bottom: the plastic really in
     each spot and which way its lines run (lines pulled apart sideways become a third way to break).
     ``zones``: stronger zones from optimise_strength (slicer modifier volumes). ``detailed`` alone is the
     ideal print: the material's usual layer bond everywhere, whatever heat result exists. ``heat=True``
@@ -770,7 +787,7 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
 
     s = _S._require()
     p = Profile.from_dict(profile)
-    cases = _load_case(loads, _S._grid("fine_voxels") if fine else None)
+    cases = _load_case(loads, _grid_voxels(p, fine, detailed))
     sh = _shells(p, walls, infill, top, bottom, zones)
     h = None
     if detailed:
@@ -788,7 +805,7 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
     # The optimiser can reuse these stresses on its usual grid even if the display uses a finer one.
     base_case = next(c for c in cases if c.number == r["case"])
     base_fi = r["fi"]
-    if not fine:
+    if not (fine or detailed):  # the detailed grid is already about a line width (T-718); zoom boxes refine it (T-719)
         cases, r, grid_check = _strength_grid_check(cases, r, loads, up, p, sh, detailed, h, apply_heat)
         if grid_check is not None:
             r["grid_check"] = grid_check

@@ -66,7 +66,8 @@ def test_untuned_heat_model_only_advises(wall):
         advice = complete["heat"]
         assert not advice["applied"] and advice["message"]["key"] == "strength.heat.not_tuned"
         assert "sag test" in advice["text"] and "safety_factor" not in advice
-        assert advice["weak_joint"]["layer"] > 1 and advice["weak_joint"]["strength_pct"] < 70
+        # A joint weaker than the usual bond (which one leads depends on the cube size: 72 % at line-width cubes).
+        assert advice["weak_joint"]["layer"] > 1 and advice["weak_joint"]["strength_pct"] < 80
 
 
 def test_only_cubes_crossing_the_cold_joint_lose_strength(wall):

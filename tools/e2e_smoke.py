@@ -1870,6 +1870,53 @@ def check_new_ui_workshop_turn(browser, site: str) -> str:
         page.close()
 
 
+def check_new_ui_workshop_picker(browser, site: str) -> str:
+    """The Tools mode's clicks on the part (T-730): the face regions every hover and click needs come before the check
+    (behind it they waited for all of it, minutes on a big part, and the tools seemed dead), and a Cancel while they
+    wait asks for them again once the engine has the part back (before, no face ever lit up again for that part). A tool
+    opened while the check runs stops it, so its clicks don't wait for all of it; the check runs again on the list."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        # Note whether the picker had its faces when the problems list first showed.
+        page.evaluate("""() => { window.__facesAtProblems = null; new MutationObserver((_, obs) => {
+          if (document.querySelector('[data-role=shop-problems]')) { window.__facesAtProblems = Boolean(fdmUI.services.picker.data); obs.disconnect(); }
+        }).observe(document.body, { childList: true, subtree: true }); }""")
+        page.get_by_role("button", name="Tools for your design").click()
+        page.get_by_role("button", name="Sample parts").click()
+        page.locator(".sample-card", has_text="Wall hook").click()
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        assert page.evaluate("() => window.__facesAtProblems") is True, "the check finished before the faces came"
+        # Cancel while the faces wait: they still come, and a click on a face reaches the open tool.
+        page.evaluate("() => fdmUI.go('part')")
+        page.get_by_role("button", name="Sample parts").click()
+        page.locator(".sample-card", has_text="Mushroom").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Tools' && fdmUI.store.get().part?.name === 'mushroom.step'", timeout=240_000)
+        if not page.evaluate("() => Boolean(fdmUI.services.picker.data)"):
+            page.evaluate("() => fdmUI.services.engine.cancel()")
+        page.locator("[data-tool=hole]").click()
+        page.wait_for_selector("[data-role=hand-hole]")
+        page.wait_for_function("() => Boolean(fdmUI.services.picker.data)", timeout=120_000)
+        top = page.evaluate("""() => { const pk = fdmUI.services.picker; const i = pk.data.regions.findIndex((r) => r.kind === 'flat' && r.normal[2] > 0.9);
+          const r = pk.data.regions[i]; return pk.toClient(r.centroid); }""")
+        page.mouse.move(top["x"] - 4, top["y"] - 4)
+        page.mouse.move(top["x"], top["y"])
+        page.wait_for_function("() => fdmUI.services.picker.hit !== null", timeout=10_000)
+        page.mouse.click(top["x"], top["y"])
+        page.wait_for_function("() => !document.querySelector('[data-role=hand-hole] .sim-running') && document.querySelector('[data-role=hand-preview]')",
+                               timeout=120_000)
+        # Opening the tool stopped the check (a click would wait for all of it); back on the list it runs again.
+        page.locator(".shop-hand").get_by_role("button", name="All tools").click()
+        page.wait_for_selector("[data-role=shop-problems]", timeout=240_000)
+        assert not [e for e in errors if e != "Cancelled"], errors
+        return "faces before the check; a tool opened during the check stops it, faces come back and a click reaches the tool; the check runs again on the list"
+    finally:
+        page.close()
+
+
 def check_new_ui_workshop_more(browser, site: str) -> str:
     """The Tools mode's second round of hand tools (T-666 …), each on a sample opened as STEP, applied and written back
     into the STEP: the 45° fill under the mushroom's cap (T-666), a nut hole through it (T-667), a teardrop and a flat roof on the hole block (T-668), gussets in the L-bracket's corner (T-669),
@@ -3567,6 +3614,8 @@ CHECKS = [
     ("more tools", "check_new_ui_tools"),
     ("tools mode", "check_new_ui_workshop"),
     ("tools mode, which way up", "check_new_ui_workshop_turn"),
+
+    ("tools mode, clicks on the part", "check_new_ui_workshop_picker"),
     ("tools mode, more tools", "check_new_ui_workshop_more"),
     ("quality settings and tests", "check_new_ui_quality_calibration"),
 ]

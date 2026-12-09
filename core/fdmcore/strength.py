@@ -41,8 +41,12 @@ from .voxel import VoxelGrid, depth, voxelize
 G = 9.81
 POINT_RADIUS = 3.0  # mm around a picked point that carries the load
 # Element rings around supports and loads left out of the verdict: a rigid clamp or a load on a few
-# voxels gives stress peaks that grow as the grid gets finer (a singularity), as in any FEA.
+# voxels gives stress peaks that grow as the grid gets finer (a singularity), as in any FEA. At least
+# SINGULAR_RINGS cubes, and around held faces and spot loads at least SINGULAR_MM: a band of fixed width keeps the answer from drifting as
+# the cubes shrink (T-718: with 2 rings only, a 60 mm bar went ×0.92 → ×0.64 from 12 000 to 100 000
+# cubes and an L-bracket ×1.59 → ×0.73; with 3 mm both settle, within ~10 % from about one line width).
 SINGULAR_RINGS = 2
+SINGULAR_MM = 3.0
 NEAR_SUPPORT_VOXELS = 4  # weakest spot this close to a held face: say the clamp may spread the load
 E_Z_RATIO = 0.85  # layer-direction stiffness vs. in-plane (stiffness drops far less than strength)
 INFILL_EXPONENT = 1.5  # Gibson–Ashby-style scaling for stiffness and strength of sparse infill
@@ -280,6 +284,7 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
     elem_id = np.full(grid.solid.shape, -1)
     elem_id[tuple(model.elems.T)] = np.arange(len(model.elems))
     ignore = np.zeros(len(model.elems), dtype=bool)
+    peaked = np.zeros(len(model.elems), dtype=bool)  # at held faces and spot loads (see SINGULAR_MM)
     surface = None
     contact_nodes, contact_normals = [], []
 
@@ -295,6 +300,8 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
         if len(elems) == 0:
             raise ValueError(f"{_where(load)} is too small for the analysis grid")
         ignore[elems] = True
+        if load["kind"] == "fixed" or on_spots(load):
+            peaked[elems] = True
         nodes = np.unique(_element_nodes(model, elems))
         if load["kind"] == "fixed":
             hold = load.get("hold", "clamped")
@@ -338,8 +345,20 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
             raise ValueError("The load isn't connected to a held face (at the analysis resolution, thin links are lost)")
         fixed |= loose
         forces[loose] = 0.0
+    seeds = ignore.copy()
     for _ in range(SINGULAR_RINGS):  # stresses right at supports and loads are an artefact of rigid clamps / point loads
         ignore = _grow(ignore, model, elem_id)
+    # Held faces and loads on a spot peak without limit at their rim, where they meet free surface; a load
+    # spread over a whole face doesn't, and the weak spot often sits just past either (a post's root on a
+    # held plate), so only those rims get the band of fixed width.
+    if peaked.any():
+        if surface is None:
+            surface = depth(grid.solid)[tuple(model.elems.T)] == 1
+        free = surface & ~seeds
+        peaked &= _grow(free, model, elem_id)
+        for _ in range(singular_rings(grid.h)):
+            peaked = _grow(peaked, model, elem_id)
+        ignore |= peaked
     if contact is not None:
         contact = (contact[0][~loose[contact[0]]], contact[1][~loose[contact[0]]])
     return LoadCase(model, forces, fixed, ignore, contact=contact)
@@ -1261,6 +1280,11 @@ def _lookup(pts, grid: VoxelGrid, elem_id) -> np.ndarray:
 
 def _element_nodes(model: Model, elems: np.ndarray) -> np.ndarray:
     return model.edof[elems][:, 0::3] // 3
+
+
+def singular_rings(h: float) -> int:
+    """Cube rings left out around loads and supports on a grid of ``h`` mm cubes (see SINGULAR_MM)."""
+    return max(SINGULAR_RINGS, int(np.ceil(SINGULAR_MM / h - 1e-6)))
 
 
 def _grow(mask: np.ndarray, model: Model, elem_id) -> np.ndarray:

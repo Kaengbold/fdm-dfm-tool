@@ -216,3 +216,37 @@ layer's section and the beads as rectangles at their real widths: 90.9 % at z 5,
 of the area). The narrow arm gets Arachne walls of 0.37–0.44 mm and small gaps where the loops meet, which the
 quick level's "walls are solid" doesn't know. That is a real difference for the quick level to learn (T-679, after
 the grid and zoom work in T-718 / T-719), not a counting error any more.
+
+## Grid size (2026-12-08, T-718)
+
+The detailed level now solves on cubes about one line width across (part volume / line width³, between the normal
+12 000 and the Expert cap `detailed_voxels`, 150 000). Before that could work, the cubes left out around clamps and
+spot loads had to become a fixed width: with 2 rings they shrank with the cubes and the clamp's endless stress peak
+crept in (L-bracket detailed ×1.59 at 12 000 cubes, ×0.73 at 150 000). Now at least 3 mm around the rim of held
+areas and spot loads; a load spread over a whole face keeps 2 rings.
+
+Quick level, PLA, 3 walls, 15 % infill, normal grid vs about one line width (native, Python):
+
+| Part | 12 000 cubes | ~line width | Change |
+|---|---:|---:|---:|
+| Bar 60×12×8, cantilever 5 kg | 1.07 (0.78 mm) | 0.87 (0.45 mm, 12 s) | −19 % |
+| Hook sample | 10.6 (0.87 mm) | 5.64 (0.45 mm, 17 s) | −47 % |
+| L-bracket sample, on shelf | 1.11 (1.05 mm) | 0.84 (0.45 mm, 43 s) | −25 % |
+| L-bracket flat, pull on hole | 10.7 (1.05 mm) | 8.06 (0.45 mm, 41 s) | −24 % |
+| Shelf bracket (corpus) | 1.70 (1.00 mm) | 1.03 (0.43 mm, 35 s) | −39 % |
+| Pegboard hook (corpus) | 2.32 (0.70 mm) | 1.40 (0.30 mm*) | −40 % |
+| Drawer handle (corpus) | 6.45 (1.09 mm) | 4.48 (0.50 mm, 32 s) | −31 % |
+| Cable clip sample | 3.33 (0.43 mm) | 1.96 (0.21 mm*) | −41 % |
+| Tall pin (corpus) | 0.68 (0.58 mm) | 0.33 (0.40 mm*) | −52 % |
+
+\* finer than a line width (a slip in the measuring script); the trend is the same.
+
+Convergence with the 3 mm band (Quick): bar ×1.07 / 1.02 / 0.88 / 0.81 / 0.84 / 0.78 at 12 / 30 / 63 / 100 / 160 /
+250 thousand cubes; L-bracket ×1.11 / 0.86 / 0.83 at 12 / 40 / 100 thousand. About one line width is within ~10 % of
+the finest runs. So the normal grid is 20–50 % too safe on every part here: the plain 8-node cubes are too stiff in
+bending with few across a wall, and the stress is read half a cube inside the surface (T-750). Browser time of the
+whole detailed check (L-bracket, Pyodide): 42 000 cubes 25 s, 104 000 cubes 43 s, 157 000 cubes 105 s
+(`node tools/time_detailed_pyodide.mjs`).
+
+The rounds above compare Quick and Detailed on the same grid (`tools/quick_vs_gcode.py --detailed-grid same`, the
+default), so they measure what the G-code changes; `--detailed-grid line` includes the grid difference.
