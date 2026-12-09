@@ -40,6 +40,7 @@ from .mesh import Mesh
 SHARP_RADIUS_MM = 0.2  # an inside corner as printed: half of a 0.4 mm line
 R_OVER_D = (0.03, 0.3)  # the range of the photoelastic data behind the fit
 MAX_STEP = 3.0  # D/d of the widest shoulder in the charts
+H_OVER_R = 20.0  # the tallest step the fit covers, in fillet radii
 MIN_ANGLE_DEG = 30.0  # sharper bends than this are inside corners (features.concave_edges)
 MIN_STEP_MM = 0.6  # smaller steps are the surface's own texture (see above)
 
@@ -52,8 +53,11 @@ def shoulder_kt(d, big, r):
     d_ = np.where(ok, d, 1.0)
     big = np.minimum(np.where(ok, big, 2.0), MAX_STEP * d_)
     r = np.clip(r, R_OVER_D[0] * d_, R_OVER_D[1] * d_)
-    h = (big - d_) / 2
-    x = np.clip(h / r, 0.1, 20.0)
+    # The fit holds for h/r up to 20. A taller step is taken as that tall (D = d + 40 r), not h/r alone
+    # clipped: that left 2h/D outside the fit's pairs, and a neck made wider read a higher factor (T-751).
+    h = np.minimum((big - d_) / 2, H_OVER_R * r)
+    big = d_ + 2 * h
+    x = np.maximum(h / r, 0.1)
     s = np.sqrt(x)
     low = x <= 2.0
     c1 = np.where(low, 1.006 + 0.967 * s + 0.013 * x, 1.058 + 1.002 * s - 0.038 * x)

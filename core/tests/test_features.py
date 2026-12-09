@@ -329,11 +329,10 @@ def test_thicken_only_the_neck_of_a_flat_dog_bone():
     neck = (t[:, 0] > 30) & (t[:, 0] < 50)
     assert t[:, 2].min() > -0.01  # still flat on the bed
     assert np.abs(t[head, 1]).max() < 20.01 and t[head, 2].max() < 6.01  # the wide ends stay as they are
-    assert np.abs(t[neck, 1]).max() > 7 and t[neck, 2].max() > 7  # the neck is thicker
-    # The neck grows only upwards (nothing below the bed), so its middle moves up and the pull also bends it:
-    # the underside's stress rises about as much as the bigger section lowers it (beam theory: +14 %). With the
-    # inside corners counted (T-723) that decides the safety; the change mustn't make it much worse.
-    assert check(to_binary_stl(out)) > 0.8 * before
+    # Pulled, the neck grows sideways only: grown upwards (nothing can go below the bed) its middle moved up and
+    # the pull bent it too, the underside's stress rising about as much as the bigger section lowered it (T-751).
+    assert np.abs(t[neck, 1]).max() > 7 and t[neck, 2].max() < 6.01
+    assert check(to_binary_stl(out)) > 1.05 * before
 
 
 def test_round_where_it_prints_chamfer_where_it_would_hang():

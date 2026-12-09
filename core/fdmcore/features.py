@@ -1999,6 +1999,11 @@ def _thicker_weak_spot(mesh: Mesh, weak_spot, grow: float, hot_spots=None, up=No
     sleeve = max(THICKEN_REACH_MM, thickness)  # full thickness this far past the stretch...
     reach = sleeve + grow  # ...then a 45° end
     around = Point(s[:2]).buffer(reach + grow, quad_segs=8)
+    # A member lying on the bed can only grow upwards. Under a pull that moves its middle up and bends it as
+    # well, which can cost as much as the bigger section gains (flat dog-bone: +14 % stress underneath), so
+    # there it grows sideways only (T-751). Under bending across the bed it keeps growing upwards: that is
+    # where the extra depth pays most.
+    level = bed is not None and _pulled_through(s, r, base, up, narrow, wide, hot_spots)
     pieces = []
     for layer in layers:
         dz = max(lo - layer.z, layer.z - hi, 0.0)
@@ -2019,7 +2024,7 @@ def _thicker_weak_spot(mesh: Mesh, weak_spot, grow: float, hot_spots=None, up=No
         if max(x1 - x0, y1 - y0) > 2 * reach:  # a wide section (a plate): only round the spot
             grown = grown.intersection(around)
         if bed is not None:
-            grown = shapely.intersection(grown, bed(layer.z), grid_size=1e-4)
+            grown = shapely.intersection(grown, bed(layer.z, shape if level else None), grid_size=1e-4)
         for poly in parts(grown.simplify(0.05), 0.05):
             if not poly.intersects(piece):  # a bit cut off by the round around the spot: it would float
                 continue
@@ -2152,11 +2157,39 @@ def _above_bed(turned: np.ndarray, r: np.ndarray, up):
     n, t = u[:2] / across, np.array([-u[1], u[0]]) / across
     big = 1e4
 
-    def half(z: float):
+    def half(z: float, below=None):
+        """With ``below`` (a section), also no higher than its top: the band it already spans."""
         q = n * (floor - z * u[2]) / across  # on the bed line in this layer
-        return Polygon([q - t * big, q + t * big, q + t * big + n * big, q - t * big + n * big])
+        depth = big if below is None else max(float((np.asarray(below.exterior.coords) @ n).max() - q @ n), 0.0)
+        return Polygon([q - t * big, q + t * big, q + t * big + n * depth, q - t * big + n * depth])
 
     return half
+
+
+PULL_SPAN = 0.5  # hot spots spread over at least this share of the member's height above the bed: pulled, not bent
+
+
+def _pulled_through(s: np.ndarray, r: np.ndarray, base: float, up, narrow, near: float, hot_spots) -> bool:
+    """Whether the stress at the weak spot runs through the member's whole height (a pull or push along
+    it), not along its faces (bending across the bed: stretched on one, squeezed on the other, nothing in
+    the middle): the hot spots near ``s`` (turned frame, within ``near``) spread over at least PULL_SPAN of
+    the narrowest section's height along ``up`` and reach its middle fifth."""
+    if hot_spots is None or narrow is None or up is None:
+        return False
+    u = r @ (np.asarray(up, float) / np.linalg.norm(up))
+    h = hot_spots[0] @ r.T - [0, 0, base]
+    h = h[np.linalg.norm(h - s, axis=1) <= near]
+    if len(h) < 2:
+        return False
+    across = np.hypot(u[0], u[1])
+    if across < 1e-3:
+        return False
+    level = u[:2] / across  # heights within a layer: the section's slab and the hot spots compare in-plane
+    side = np.asarray(narrow.exterior.coords) @ level
+    height = float(np.ptp(side))
+    hot = h[:, :2] @ level
+    middle = np.abs(hot - (side.min() + side.max()) / 2) <= 0.1 * height
+    return bool(height > 0 and np.ptp(hot) >= PULL_SPAN * height and middle.any())
 
 
 def _member_axis(mesh: Mesh, spot: np.ndarray, reach: float) -> tuple[np.ndarray, float]:
