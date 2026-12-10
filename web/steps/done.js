@@ -31,7 +31,7 @@ let busy = null; // {what, text} while an export runs
 let error = null;
 let stepNotes = null; // {count, notes}: how the last changed STEP came out, for the design changes it was made for
 let checked = null; // {key, check, design} when Done had to run the check itself
-let gcodeCooled = false; // Download G-code on Done: plain vs cooling-optimized (T-615)
+let gcodeProfiles = null; // {key, machine, process, filament}: the OrcaSlicer profiles the last G-code was sliced with
 let slicerAvail = null; // null | true | false: whether the browser OrcaSlicer WASM is available
 let slicerChecking = false;
 let moreOpen = false; // More tools stays open across re-renders (slicer changes and checks arrive later)
@@ -262,10 +262,22 @@ async function cadChecklist(store, services) {
   }
 }
 
-async function downloadGcode(store, services, cooled = gcodeCooled) {
+/** The slicer changes for the G-code: the same ticked ones as the 3MF (T-756), so the G-code is OrcaSlicer's stock
+ * profile for this printer plus exactly the changes listed on Done. Thin layers per height can't go into a mesh slice. */
+async function gcodeSettings(store, services) {
   const s = store.get();
-  const res = await optionGcode(store, services);
+  const { check } = await currentCheck(store, services);
+  const off = new Set(s.exportOff ?? []);
+  return Object.fromEntries(settingRows(s, check).filter((r) => !off.has(r.key) && r.key !== "fine_layers").map((r) => [r.key, r.value]));
+}
+
+const gcodeKey = (store) => JSON.stringify([store.deps("model", "option"), store.get().exportOff ?? []]);
+
+async function downloadGcode(store, services, cooled = false) {
+  const s = store.get();
+  const res = await optionGcode(store, services, await gcodeSettings(store, services));
   if (res?.state !== "ready") throw new Error(t(`sim.slice.fallback.${["too_big", "no_profile", "unavailable"].includes(res?.reason) ? res.reason : "failed"}`));
+  gcodeProfiles = res.profiles ? { key: gcodeKey(store), ...res.profiles } : null;
   if (!cooled) {
     download(res.gcode, `${baseName(s)}.gcode`, "text/x.gcode");
     return;
@@ -321,6 +333,44 @@ function settingsList(store, rows) {
   return Disclosure({ label: t("done.changes", { count: rows.filter((r) => !off.has(r.key)).length }), summary: t("done.changesNote"), content: list });
 }
 
+/** The print file (T-756, owner 2026-12-10): G-code for this printer sliced by OrcaSlicer with its stock profiles and
+ * our changes, a 3MF for the user's own slicer, or the bare part as STL, turned the way it prints. */
+function fileCards(store, services) {
+  const s = store.get();
+  const o = s.option;
+  const printer = s.catalog?.printers?.[s.profile?.printer]?.name ?? s.profile?.printer ?? "";
+  const material = o.material_name ?? s.catalog?.materials?.[o.material]?.name ?? o.material;
+  const noSlicer = slicerAvail === false;
+  const card = (role, title, text, ...rest) => h("div", { class: "done-file", dataset: { role } }, h("b", {}, title), h("span", {}, text), ...rest);
+  const used = gcodeProfiles?.key === gcodeKey(store) ? gcodeProfiles : null;
+  const gcode = card("done-file-gcode", t("done.file.gcode.title", { printer }), t("done.file.gcode.text", { material, nozzle: o.nozzle }),
+    h("div", { class: "done-gcode" },
+      Button({ label: t("done.gcode"), variant: "primary", disabled: Boolean(busy) || noSlicer, title: noSlicer ? t("done.gcodeUnavailable") : null,
+        onClick: () => run("gcode", t("done.slicing"), () => downloadGcode(store, services), services) }),
+      used ? h("small", { class: "ui-hint", dataset: { role: "done-gcode-profiles" } }, t("done.file.gcode.profiles", used)) : null,
+      h("small", { class: "ui-hint" }, t(noSlicer ? "done.gcodeUnavailable" : "done.gcodeSafety"))));
+  const slicer = targetSlicer();
+  const mf = card("done-file-3mf", t("done.file.3mf.title"), t("done.file.3mf.text"),
+    h("div", { class: "done-export-row" },
+      SegmentedControl({ label: t("done.slicer"), size: "small", value: slicer, options: SLICERS.map((v) => ({ value: v, label: t(`done.slicer.${v}`) })),
+        onChange: (v) => { setTargetSlicer(v); services.rerender(); } }),
+      Button({ label: t("done.export"), variant: noSlicer ? "primary" : "secondary", disabled: Boolean(busy),
+        onClick: () => run("3mf", t("done.exporting"), () => export3mf(store, services, slicer), services) })),
+    slicer === "cura" ? h("small", { class: "ui-hint" }, t("done.curaNote", { settings: Object.values(CURA_GLOBAL_LABELS).join(", ") })) : null);
+  const stl = card("done-file-stl", t("done.file.stl.title"), t("done.file.stl.text"),
+    h("div", { class: "row" }, Button({ label: t("done.stl"), disabled: Boolean(busy),
+      onClick: () => run("stl", t("done.exporting"), async () => download(await printStl(store, services), `${baseName(s)}.stl`, "model/stl"), services) })));
+  return h("section", { class: "done-files", dataset: { role: "done-files" } }, h("h3", { class: "done-h" }, t("done.files.title")), gcode, mf, stl);
+}
+
+/** The part as it prints (the chosen way up, resting on the bed, with any design changes): what the G-code is sliced from. */
+async function printStl(store, services) {
+  const s = store.get();
+  const [{ stlBytes }, mesh] = await Promise.all([import("../geometry.js"),
+    services.engine.call("print_mesh", { up: upOf(s), profile: profileOf(s) })]);
+  return stlBytes(new Float32Array(new Uint8Array(mesh.triangles).slice().buffer));
+}
+
 registerStep("done", {
   render({ body, store, go, openRoute, services }) {
     const s = store.get();
@@ -347,15 +397,7 @@ registerStep("done", {
     currentCheck(store, services).then(({ check }) => rowsHost.replaceChildren(settingsList(store, settingRows(store.get(), check))))
       .catch((e) => rowsHost.replaceChildren(h("p", { class: "drop-error" }, e.message)));
 
-    const slicer = targetSlicer();
-    body.append(h("div", { class: "done-export-row" },
-      SegmentedControl({ label: t("done.slicer"), size: "small", value: slicer, options: SLICERS.map((v) => ({ value: v, label: t(`done.slicer.${v}`) })),
-        onChange: (v) => { setTargetSlicer(v); services.rerender(); } }),
-      Button({ label: t("done.export"), variant: "primary", disabled: Boolean(busy), onClick: () => run("3mf", t("done.exporting"), () => export3mf(store, services, slicer), services) })));
-    if (slicer === "cura") {
-      const curaKeys = Object.entries(CURA_GLOBAL_LABELS).map(([, label]) => label).join(", ");
-      body.append(h("p", { class: "ui-hint" }, t("done.curaNote", { settings: curaKeys })));
-    }
+    body.append(fileCards(store, services));
 
     const original = s.part.original ?? s.part.name;
     const fromStep = /\.(step|stp)$/i.test(original);
@@ -364,10 +406,6 @@ registerStep("done", {
     const canStep = Boolean(s.design?.length && src?.stepBytes && src.stepEdits?.length);
     if (canStep) {
       actions.append(Button({ label: t("done.step"), disabled: Boolean(busy), onClick: () => run("step", t("done.stepWorking"), () => downloadStep(store, services), services) }));
-    }
-    if (s.design?.length) {
-      actions.append(Button({ label: t("done.stl"), disabled: Boolean(busy),
-        onClick: () => run("stl", t("done.exporting"), async () => download(await partStl(services), `${baseName(s)}.stl`, "model/stl"), services) }));
     }
     actions.append(
       Button({ label: t("done.save"), variant: "secondary", disabled: Boolean(busy), onClick: () => run("project", t("done.saving"), async () => download(await projectText(store, services), `${baseName(s)}.fdmcheck.json`, "application/json"), services) }),
@@ -385,16 +423,10 @@ registerStep("done", {
     const card = (title, text, action) => h("div", { class: "done-card" }, h("b", {}, title), h("span", {}, text), action);
     const noSlicer = slicerAvail === false;
     const extras = h("div", { class: "done-cards" },
-      card(t("done.tuned.title"), o.cooling ? t("done.tuned.on") : t("done.tuned.text"), h("div", { class: "done-gcode" },
-        noSlicer ? null : SegmentedControl({ label: t("done.gcodeMode"), size: "small", value: gcodeCooled ? "cooled" : "plain",
-          options: [{ value: "plain", label: t("done.gcodePlain") }, { value: "cooled", label: t("done.gcodeCooled") }],
-          onChange: (v) => { gcodeCooled = v === "cooled"; services.rerender(); } }),
-        h("div", { class: "row" },
-          Button({ label: gcodeCooled && !noSlicer ? t("done.gcodeDownloadCooled") : t("done.gcode"), size: "small",
-            disabled: Boolean(busy) || noSlicer, title: noSlicer ? t("done.gcodeUnavailable") : null,
-            onClick: () => run("gcode", gcodeCooled ? t("done.slicingCooled") : t("done.slicing"), () => downloadGcode(store, services, gcodeCooled), services) }),
-          Button({ label: t("done.tuned.open"), size: "small", variant: "ghost", onClick: () => go("tuned") })),
-        h("small", { class: "ui-hint" }, t(noSlicer ? "done.gcodeUnavailable" : "done.gcodeSafety")))),
+      card(t("done.tuned.title"), o.cooling ? t("done.tuned.on") : t("done.tuned.text"), h("div", { class: "row" },
+        noSlicer ? null : Button({ label: t("done.gcodeDownloadCooled"), size: "small", disabled: Boolean(busy),
+          onClick: () => run("gcode", t("done.slicingCooled"), () => downloadGcode(store, services, true), services) }),
+        Button({ label: t("done.tuned.open"), size: "small", variant: "ghost", onClick: () => go("tuned") }))),
       card(t("done.tol.title"), t("done.tol.text"), Button({ label: t("done.tol.open"), size: "small", onClick: () => go("tolerances") })),
       s.goal === "quality" ? null : card(t("done.lighter.title"), o.lighter ? t("done.lighter.on") : t("done.lighter.text"),
         Button({ label: t("done.lighter.open"), size: "small", onClick: () => go("lighter") })));

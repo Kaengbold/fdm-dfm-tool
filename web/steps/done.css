@@ -18,3 +18,10 @@
 .done-export { display: grid; gap: var(--s-3); }
 .done-gcode { display: grid; gap: var(--s-2); justify-items: start; }
 .done-pre { margin: 0; white-space: pre-wrap; font-size: var(--fs-sm); }
+/* The print file (T-756): G-code for this printer first, then 3MF for your slicer, then the bare STL. */
+.done-files { display: grid; gap: var(--s-2); }
+.done-file { display: grid; gap: var(--s-1); padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r); font-size: var(--fs-sm); }
+.done-file > span { color: var(--text-2); }
+.done-file:first-of-type { border-color: var(--accent); }
+.done-file .done-export-row, .done-file .row, .done-file .done-gcode { margin-top: var(--s-1); }
+.done-file .row, .done-card .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }

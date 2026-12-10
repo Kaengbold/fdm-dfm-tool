@@ -71,10 +71,13 @@ export function summarize(result) {
   return { cooling: cooling.length, issues: issues.length, verdict, warpBad, problems: cooling.length + issues.length + (warpBad ? 1 : 0) };
 }
 
-function startSlice(store, services) {
+/** Slice the chosen option in the browser OrcaSlicer, in the background. The printer's own stock OrcaSlicer profiles
+ * (its speeds, accelerations, temperatures) with only our changes on top: ``settings`` when given (Done passes the
+ * same ticked changes that go into the 3MF, T-756), else the option's. */
+function startSlice(store, services, settings = null) {
   const s = store.get();
   const o = s.option;
-  const key = JSON.stringify(store.deps(...DEPENDS));
+  const key = JSON.stringify([store.deps(...DEPENDS), settings]);
   if (!o || !s.part || (slice && slice.key === key)) return;
   slice?.abort?.abort();
   const abort = new AbortController();
@@ -84,13 +87,13 @@ function startSlice(store, services) {
     try {
       const mod = await import("../slicer-worker.js");
       const mesh = await services.engine.call("print_mesh", { up: o.up, profile: simProfile(s, o) });
-      const { nozzle_diameter: _n, ...settings } = o.settings ?? {};
+      const { nozzle_diameter: _n, ...own } = settings ?? o.settings ?? {};
       const res = await mod.sliceInBrowser({ mesh: f32(mesh.triangles), name: s.part.name ?? "part.stl",
         printer: s.catalog?.printers?.[s.profile?.printer]?.name ?? s.profile?.printer, nozzle: String(o.nozzle),
-        material: o.material, layerHeight: o.layer_height, settings },
+        material: o.material, layerHeight: o.layer_height, settings: own },
       { signal: abort.signal, onProgress: (p) => { mine.percent = Math.round(p?.percent ?? 0); updateLine(); } });
       if (res.cancelled) return;
-      if (res.ok) Object.assign(mine, { state: "ready", source: "orca", gcode: res.gcode, seconds: (res.timings?.wallMs ?? 0) / 1000 });
+      if (res.ok) Object.assign(mine, { state: "ready", source: "orca", gcode: res.gcode, seconds: (res.timings?.wallMs ?? 0) / 1000, profiles: res.profiles ?? null });
       else Object.assign(mine, { state: "fallback", reason: res.reason ?? "failed" });
     } catch (e) {
       Object.assign(mine, { state: "fallback", reason: e instanceof Cancelled ? "cancelled" : "failed" });
@@ -100,10 +103,11 @@ function startSlice(store, services) {
   })();
 }
 
-/** The chosen option's G-code (Done's Download G-code): the background slice when it is for this option (or the
- * user's own sliced file), else a new one. Resolves to {state: ready | fallback, gcode, source, reason}. */
-export async function optionGcode(store, services) {
-  startSlice(store, services);
+/** The chosen option's G-code (Done's Download G-code): the background slice when it is for this option and these
+ * ``settings`` (or the user's own sliced file), else a new one. Resolves to {state: ready | fallback, gcode, source,
+ * reason, profiles: {machine, process, filament} names}. */
+export async function optionGcode(store, services, settings = null) {
+  if (!(settings && slice?.source === "file")) startSlice(store, services, settings);
   await slice?.promise;
   return slice;
 }
@@ -123,7 +127,7 @@ function updateLine() {
 async function useFile(file, store, services) {
   slice?.abort?.abort();
   const gcode = new Uint8Array(await file.arrayBuffer());
-  slice = { key: JSON.stringify(store.deps(...DEPENDS)), state: "ready", source: "file", name: file.name, gcode };
+  slice = { key: JSON.stringify([store.deps(...DEPENDS), null]), state: "ready", source: "file", name: file.name, gcode };
   services.rerender();
 }
 

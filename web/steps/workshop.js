@@ -27,6 +27,7 @@ import { splitTool } from "./tools/split.js";
 import { stepNoteLines } from "./done.js";
 import { ghostLabels, toolDemo, toolIcon, toolPicture } from "./problemanim.js";
 import { IDENTITY, QUICK_TURNS, faceDown, isIdentity, mul, tidy, transpose, turnSoup } from "./tools/turn.js";
+import { openRotateGizmo } from "../viewport/rotategizmo.js";
 
 const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
 
@@ -96,6 +97,7 @@ let stepNotes = null; // {count, lines}: what the last STEP download couldn't ma
 let turnPick = false; // "Put a face on the bed" waits for a click on a flat face (T-729)
 let turnNote = null; // why the last such click didn't turn the part
 let turnOpts = null; // {key, list}: the engine's best ways up for this part, printer and material
+let rotating = null; // the rotation rings while "Rotate" is on (T-756)
 
 const keyOf = (store) => JSON.stringify([store.deps("model", "profile"), toolsProfile(store.get())]);
 const designItems = (s) => s.pending.filter((p) => p.kind === "design");
@@ -286,6 +288,7 @@ async function turnPart(rotation, name, store, services) {
   if (work || !canTurn(s, services)) return;
   turnPick = false;
   turnNote = null;
+  stopRotate(services);
   work = t("workshop.turn.turning");
   error = null;
   services.rerender();
@@ -306,6 +309,32 @@ async function turnPart(rotation, name, store, services) {
     work = null;
     services.rerender();
   }
+}
+
+/** "Rotate" (T-756): OrcaSlicer-style rings on the part, turned by dragging (no numbers). The shown part turns while
+ * dragging; "Apply turn" turns the real part once, like the other turns. */
+function startRotate(store, services) {
+  turnPick = false;
+  turnNote = null;
+  services.stage.orient(null);
+  rotating = openRotateGizmo(services.stage, {
+    onChange: () => services.rerender(),
+    onCancel: () => { rotating = null; services.rerender(); },
+  });
+  services.rerender();
+}
+
+function stopRotate(services, keep = false) {
+  if (!rotating) return null;
+  const r = keep ? rotating.apply() : (rotating.cancel(), null);
+  rotating = null;
+  services.rerender?.();
+  return r;
+}
+
+function applyRotate(store, services) {
+  const r = stopRotate(services, true);
+  if (r) turnPart(r, null, store, services);
 }
 
 /** A click while "Put a face on the bed" waits: a flat face goes down onto the bed. */
@@ -354,8 +383,17 @@ function turnBox(store, services) {
     b.dataset.focusKey = role;
     return b;
   };
+  if (rotating) {
+    sec.append(h("p", { class: "ui-hint", role: "status", dataset: { role: "shop-turn-rotating" } }, t("workshop.turn.rotateHint")),
+      h("div", { class: "shop-turn__buttons" },
+        button("shop-turn-apply", t("workshop.turn.rotateApply"), () => applyRotate(store, services), "primary"),
+        button("shop-turn-cancel", t("ui.cancel"), () => stopRotate(services), "ghost")));
+    if (!rotating.turned()) sec.querySelector('[data-role="shop-turn-apply"]').disabled = true;
+    return sec;
+  }
   const quick = (k) => button(`shop-turn-${k}`, t(`workshop.turn.${k}`), () => turnPart(QUICK_TURNS[k], null, store, services));
   sec.append(h("div", { class: "shop-turn__buttons" },
+    button("shop-turn-rotate", t("workshop.turn.rotate"), () => startRotate(store, services), "primary"),
     button("shop-turn-face", t(turnPick ? "workshop.turn.stopFace" : "workshop.turn.face"), () => { turnPick = !turnPick; turnNote = null; services.rerender(); }, turnPick ? "primary" : "secondary"),
     quick("forward"), quick("side"), quick("flip")));
   if (turnPick) sec.append(h("p", { class: turnNote ? "is-warn" : "ui-hint", role: "status", dataset: { role: "shop-turn-pick" } }, turnNote ?? t("workshop.turn.faceHint")));
@@ -450,6 +488,7 @@ function openHand(id, store, services) {
   // The engine does one thing at a time: behind a running check every click with the tool would wait for all of it
   // (minutes on a big part), so the check stops and runs again back on the tool list, where it shows (T-730).
   if (checking) services.engine.cancel();
+  if (rotating) { rotating.cancel(); rotating = null; }
   if (active) TOOLS[active].reset(services);
   active = id;
   lastPick = null;
@@ -652,6 +691,7 @@ function wire(store, services) {
   wired = true;
   services.picker.on("pick", (hit) => {
     if (store.get().step !== "workshop" || !hit?.point) return;
+    if (rotating) return;
     if (!active && turnPick && !work) { pickBedFace(hit, store, services); return; }
     if (!active || TOOLS[active].state.busy) return;
     lastPick = { point: hit.point, normal: hit.info?.normal ?? services.stage.surfaceNormalAt(hit.point) };
@@ -671,6 +711,7 @@ registerStep("workshop", {
       return;
     }
     if (undos.length && partKey(s.part) !== ownPart) undos.length = 0;
+    if (rotating && !rotating.alive()) { rotating.close(); rotating = null; } // another part came in (undo, load)
     wire(store, services);
     if (!active && !work && res?.key !== keyOf(store)) Promise.resolve().then(() => !active && !work && res?.key !== keyOf(store) && runCheck(store, services));
     const workLine = () => {
@@ -712,6 +753,7 @@ registerStep("workshop", {
     return active ? () => closeHand(services) : null;
   },
   leave({ services }) {
+    if (rotating) { rotating.cancel(); rotating = null; }
     if (active) TOOLS[active].reset(services);
     active = null;
     turnPick = false;
