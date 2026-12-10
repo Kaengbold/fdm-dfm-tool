@@ -357,18 +357,26 @@ function fileCards(store, services) {
       Button({ label: t("done.export"), variant: noSlicer ? "primary" : "secondary", disabled: Boolean(busy),
         onClick: () => run("3mf", t("done.exporting"), () => export3mf(store, services, slicer), services) })),
     slicer === "cura" ? h("small", { class: "ui-hint" }, t("done.curaNote", { settings: Object.values(CURA_GLOBAL_LABELS).join(", ") })) : null);
-  const stl = card("done-file-stl", t("done.file.stl.title"), t("done.file.stl.text"),
-    h("div", { class: "row" }, Button({ label: t("done.stl"), disabled: Boolean(busy),
-      onClick: () => run("stl", t("done.exporting"), async () => download(await printStl(store, services), `${baseName(s)}.stl`, "model/stl"), services) })));
-  return h("section", { class: "done-files", dataset: { role: "done-files" } }, h("h3", { class: "done-h" }, t("done.files.title")), gcode, mf, stl);
+  return h("section", { class: "done-files", dataset: { role: "done-files" } }, h("h3", { class: "done-h" }, t("done.files.title")), gcode, mf,
+    modelCard(store, services, card));
 }
 
-/** The part as it prints (the chosen way up, resting on the bed, with any design changes): what the G-code is sliced from. */
-async function printStl(store, services) {
+/** The changed model, only after design changes (owner, 2026-12-10): STL, and STEP when the part came as STEP (the
+ * changes written into the original CAD solid, stepwrite.js), both as they lie in the file, for going back to CAD. */
+function modelCard(store, services, card) {
   const s = store.get();
-  const [{ stlBytes }, mesh] = await Promise.all([import("../geometry.js"),
-    services.engine.call("print_mesh", { up: upOf(s), profile: profileOf(s) })]);
-  return stlBytes(new Float32Array(new Uint8Array(mesh.triangles).slice().buffer));
+  if (!s.design?.length) return null;
+  const src = services.getPart?.();
+  const canStep = Boolean(src?.stepBytes && src.stepEdits?.length);
+  const fromStep = /\.(step|stp)$/i.test(s.part.original ?? s.part.name);
+  const lines = canStep && stepNotes?.count === s.design.length ? stepNoteLines(stepNotes.notes) : [];
+  return card("done-file-model", t("done.file.model.title"), t(canStep ? "done.file.model.textStep" : "done.file.model.text"),
+    h("div", { class: "row" },
+      canStep ? Button({ label: t("done.step"), disabled: Boolean(busy), onClick: () => run("step", t("done.stepWorking"), () => downloadStep(store, services), services) }) : null,
+      Button({ label: t("done.stl"), disabled: Boolean(busy),
+        onClick: () => run("stl", t("done.exporting"), async () => download(await partStl(services), `${baseName(s)}.stl`, "model/stl"), services) })),
+    canStep ? h("small", { class: "ui-hint" }, t("done.stepFirst")) : fromStep ? h("small", { class: "ui-hint" }, t("done.stepNote")) : null,
+    ...lines.map((line) => h("small", { class: "ui-hint" }, line)));
 }
 
 registerStep("done", {
@@ -399,23 +407,12 @@ registerStep("done", {
 
     body.append(fileCards(store, services));
 
-    const original = s.part.original ?? s.part.name;
-    const fromStep = /\.(step|stp)$/i.test(original);
     const actions = h("div", { class: "done-actions" });
-    const src = services.getPart?.();
-    const canStep = Boolean(s.design?.length && src?.stepBytes && src.stepEdits?.length);
-    if (canStep) {
-      actions.append(Button({ label: t("done.step"), disabled: Boolean(busy), onClick: () => run("step", t("done.stepWorking"), () => downloadStep(store, services), services) }));
-    }
     actions.append(
       Button({ label: t("done.save"), variant: "secondary", disabled: Boolean(busy), onClick: () => run("project", t("done.saving"), async () => download(await projectText(store, services), `${baseName(s)}.fdmcheck.json`, "application/json"), services) }),
       Button({ label: t("done.share"), variant: "secondary", disabled: Boolean(busy), onClick: () => run("report", t("done.reporting"), () => shareReport(store, services), services) }),
       Button({ label: t("done.cad"), variant: "ghost", disabled: Boolean(busy), onClick: () => run("cad", t("done.cadWorking"), () => cadChecklist(store, services), services) }));
     body.append(actions);
-    if (canStep) {
-      const lines = stepNotes?.count === s.design.length ? stepNoteLines(stepNotes.notes) : [];
-      body.append(h("p", { class: "ui-hint" }, t("done.stepFirst")), ...lines.map((line) => h("p", { class: "ui-hint" }, line)));
-    } else if (s.design?.length && fromStep) body.append(h("p", { class: "ui-hint" }, t("done.stepNote")));
     if (busy) body.append(h("div", { class: "sim-running", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, busy.text)));
     if (error) body.append(h("p", { class: "drop-error", role: "alert" }, error));
 

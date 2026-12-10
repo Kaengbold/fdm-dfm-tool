@@ -1428,11 +1428,14 @@ def check_new_ui_done(browser, site: str) -> str:
             page.get_by_role("button", name="Share report").click()
         report = open(dl.value.path(), encoding="utf-8").read()
         assert "Print check: hole_block.stl" in report and "fdm-check-project" in report
-        # The bare part as STL, turned the way it prints (T-756): a binary STL, 50 bytes per triangle after the header.
-        with page.expect_download(timeout=120_000) as dl:
-            page.locator("[data-role=done-file-stl]").get_by_role("button", name="Download STL").click()
-        stl = open(dl.value.path(), "rb").read()
-        assert dl.value.suggested_filename == "hole_block.stl" and len(stl) == 84 + 50 * int.from_bytes(stl[80:84], "little") > 84, len(stl)
+        # No design changes: no changed-model card (STL / STEP only come after design changes).
+        assert page.locator("[data-role=done-file-model]").count() == 0
+        # With a design change the changed model comes as STL (an STL part: no STEP to write the change into).
+        page.evaluate("() => fdmUI.store.set({ design: [{ id: 'e2e', kind: 'design', title: 'x', edits: [] }] }, { undoable: false })")
+        model = page.locator("[data-role=done-file-model]")
+        assert model.get_by_role("button", name="Download changed STL").count() == 1 and model.get_by_role("button", name="Download changed STEP").count() == 0
+        page.evaluate("() => fdmUI.store.set({ design: [] }, { undoable: false })")
+        page.wait_for_function("() => !document.querySelector('[data-role=done-file-model]')")
         # The browser OrcaSlicer is there only after tools/vendor.py (local runs, the Pages build), not in CI.
         if not site.startswith("http://127.0.0.1:") or any((ROOT / "vendor").glob("muon3d-slicer-engine@*/engine-st.mjs")):
             with page.expect_download(timeout=300_000) as dl:
