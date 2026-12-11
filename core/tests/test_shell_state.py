@@ -162,7 +162,7 @@ def page():
 
 def test_walk_the_empty_flow(page):
     assert page.locator(".app-header").bounding_box()["y"] == 0
-    page.get_by_role("button", name="Optimize your print").click()
+    page.get_by_role("button", name="Part to optimal print").click()
     assert page.locator("#step-title").inner_text() == "Part"
     assert page.get_by_role("button", name="Next").is_disabled(), "Next works without a part"
     # What the later steps will set (T-531 …): a part, a printer, a hold, a load, a picked option.

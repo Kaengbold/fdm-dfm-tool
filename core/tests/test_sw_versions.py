@@ -41,7 +41,7 @@ def _serve(directory: Path, seen: list[str]):
 def _visit(ctx, url: str) -> str:
     page = ctx.new_page()
     page.goto(url)
-    page.get_by_role("button", name="Optimize your print").wait_for(timeout=60_000)
+    page.get_by_role("button", name="Part to optimal print").wait_for(timeout=60_000)
     page.evaluate("navigator.serviceWorker.ready.then(() => 1)")
     controlled = page.evaluate("Boolean(navigator.serviceWorker.controller)")
     text = page.evaluate("fetch('messages/en.js').then((r) => r.text())")

@@ -28,7 +28,10 @@ def turns(tmp_path_factory):
               "const tri = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);\n"
               "const back = T.mul(T.transpose(T.QUICK_TURNS.side), T.mul(T.transpose(T.QUICK_TURNS.forward), T.mul(T.QUICK_TURNS.forward, T.QUICK_TURNS.side)));\n"
               "console.log(JSON.stringify({ normals, down: normals.map((n) => T.faceDown(n)), quick: T.QUICK_TURNS,\n"
-              "  soup: Array.from(T.turnSoup(tri, T.QUICK_TURNS.forward)), back: T.isIdentity(back) }));\n")
+              "  soup: Array.from(T.turnSoup(tri, T.QUICK_TURNS.forward)), back: T.isIdentity(back),\n"
+              "  axis: [0, 1, 2].map((k) => [T.axisTurn(k, 90), T.axisTurn(k, 37.5)]),\n"
+              "  frame: T.inPartFrame(T.axisTurn(2, 90), T.QUICK_TURNS.forward),\n"
+              "  snap: [T.snapTurn(52, true), T.snapTurn(-8, true), T.snapTurn(52.345, false)] }));\n")
     out = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout
     return json.loads(out)
 
@@ -52,3 +55,29 @@ def test_quick_turns_are_exact_quarter_and_half_turns(turns):
 def test_triangles_turn_with_the_part(turns):
     soup = np.asarray(turns["soup"]).reshape(3, 3)
     np.testing.assert_allclose(soup, (np.asarray(turns["quick"]["forward"]) @ np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]]).T).T)
+
+
+def test_ring_turns_are_right_handed_about_their_axis(turns):
+    """Rotate rings (T-756): red / green / blue turn about X / Y / Z, counter-clockwise seen from the axis' tip, like
+    the slicers; any angle stays a proper rotation."""
+    for k, (quarter, any_angle) in enumerate(turns["axis"]):
+        q = np.asarray(quarter)
+        e = np.eye(3)
+        np.testing.assert_allclose(q @ e[(k + 1) % 3], e[(k + 2) % 3], atol=1e-12)  # X: y → z, Y: z → x, Z: x → y
+        np.testing.assert_allclose(q @ e[k], e[k], atol=1e-12)
+        a = np.asarray(any_angle)
+        np.testing.assert_allclose(a @ a.T, np.eye(3), atol=1e-12)
+        assert np.linalg.det(a) == pytest.approx(1.0)
+        assert np.degrees(np.arccos((np.trace(a) - 1) / 2)) == pytest.approx(37.5)
+
+
+def test_a_screen_turn_becomes_the_same_turn_of_the_shown_part(turns):
+    """Turning the shown part (shown = q · part) by d on screen is turning the part itself by qᵀ · d · q."""
+    q = np.asarray(turns["quick"]["forward"], float)
+    d = np.asarray(turns["axis"][2][0], float)
+    m = np.asarray(turns["frame"], float)
+    np.testing.assert_allclose(q @ m, d @ q, atol=1e-12)
+
+
+def test_dragging_over_the_scale_turns_in_15_degree_steps(turns):
+    assert turns["snap"] == [45, -15, 52.3]

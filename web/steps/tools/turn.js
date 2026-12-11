@@ -49,3 +49,21 @@ export function turnSoup(soup, r) {
   }
   return out;
 }
+
+/** A turn of ``deg`` degrees about axis 0 (X), 1 (Y) or 2 (Z), right-handed: the rotation rings' turn (T-756). */
+export function axisTurn(axis, deg) {
+  const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const m = [[c, -s], [s, c]];
+  const [i, j] = [[1, 2], [2, 0], [0, 1]][axis];
+  const r = IDENTITY.map((row) => row.slice());
+  r[i][i] = m[0][0]; r[i][j] = m[0][1]; r[j][i] = m[1][0]; r[j][j] = m[1][1];
+  return tidy(r);
+}
+
+/** ``deg`` in whole steps of ``step`` degrees when ``snap`` (dragging over the ring's scale), else to 0.1° so the
+ * label and the turn agree. */
+export const snapTurn = (deg, snap, step = 15) => (snap ? Math.round(deg / step) * step : Math.round(deg * 10) / 10);
+
+/** A turn ``d`` made on the screen (world axes) as a turn of the part itself, when the part is shown turned by ``q``:
+ * shown = q · part, so d · q · part = q · (qᵀ · d · q) · part. */
+export const inPartFrame = (d, q) => tidy(mul(transpose(q), mul(d, q)));

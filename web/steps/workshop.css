@@ -13,6 +13,12 @@
 .shop-demo { position: sticky; top: 0; z-index: 2; display: grid; grid-template-rows: 72px minmax(0, 1fr); gap: var(--s-2);
   height: 176px; overflow: hidden; padding: var(--s-2) var(--s-3); border: 1px solid var(--line); border-radius: var(--r);
   background: var(--surface-raised); }  /* a fixed height, so pointing at a card never moves the cards */
+/* T-756: with top: 0 the box stuck below the panel's top padding, so cards scrolling past showed in that strip and
+   round its corners, as if the box floated over them. It sticks to the panel's top edge instead (minus the padding),
+   with a band of panel colour round it that hides the corners and the gaps, and a soft shadow under it: the cards
+   slide beneath. */
+.shop-demo { top: calc(-1 * var(--s-5)); box-shadow: 0 0 0 var(--s-2) var(--surface-raised),
+  0 var(--s-3) var(--s-3) calc(-1 * var(--s-1)) color-mix(in srgb, var(--text) 14%, transparent); }
 .shop-demo__hint { grid-row: 1 / -1; align-self: center; justify-self: center; margin: 0; font-size: var(--fs-sm); color: var(--text-2); text-align: center; }
 .shop-demo__text { display: grid; gap: var(--s-1); align-content: start; }
 .shop-demo__text b { font-size: var(--fs-sm); }
