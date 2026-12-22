@@ -67,6 +67,13 @@ def test_every_api_method_has_a_tool():
     assert set(m.API_TOOLS.values()) - tools == set()
 
 
+def test_quick_print_tool():
+    m.load_part(str(SAMPLES / "l_bracket.stl"))
+    r = m.quick_print("fast", "nothing", material="petg")
+    assert r["ask"] is False and r["strength"] is None and "result" not in r
+    assert r["option"]["material"] == "petg" and r["option"]["settings"]
+
+
 def test_creep_calibration_tool_saves_the_print_and_instructions(tmp_path):
     path = tmp_path / "creep.stl"
     result = m.calibration_part("creep", str(path))

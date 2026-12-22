@@ -1,11 +1,12 @@
 """Browser smoke test of the web app (headless Edge/Chrome via Playwright).
 
     pip install playwright
-    python tools/e2e_smoke.py [--quick] [--headed] [--browser chrome|chromium] [--gemini-review] [--url URL]
+    python tools/e2e_smoke.py [--quick] [--only TEXT] [--headed] [--browser chrome|chromium] [--gemini-review] [--url URL]
 
 Starts its own static server (or, with --url, uses a published copy such as https://kaengbold.github.io/fdm-dfm-tool/),
 drives the app (web/index.html) like a user, and prints one line per check plus every
 console error. Screenshots go to ./e2e-output/ (the page as each check left it). Exit code 1 on failure.
+--only runs the checks whose name holds TEXT (several: a|b), e.g. to run parts at the same time.
 Without --quick it also walks the whole app as one user journey at 1280×720 and 1440×900 (T-581).
 With --gemini-review, the Gemini CLI looks at each screenshot for visual problems and writes its notes to
 e2e-output/gemini-review.md (it only gets the image, no shell access).
@@ -184,7 +185,7 @@ def check_new_ui(browser, site: str) -> str:
         help_dlg.wait_for(state="detached")
         fix_btn = page.locator("button[data-role='start-fix']")
         assert fix_btn.is_visible() and fix_btn.is_enabled(), "Fix your broken prints Start card not active"
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         assert page.locator("#step-title").inner_text() == "Part"
         assert page.locator("h1").count() == 1 and page.locator("h1#step-title").count() == 1
         texts = page.locator(".drop-wrap").inner_text().split("\n")
@@ -289,7 +290,7 @@ def check_new_ui_picker(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="L-bracket").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup'", timeout=240_000)
@@ -380,7 +381,7 @@ def check_new_ui_settings(browser, site: str) -> str:
         page.wait_for_function("() => Boolean(fdmUI.services.settings?.isEngineSynced?.())", timeout=240_000)
 
         # Load a sample part so we can verify "Back to your part" preserves it.
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         assert page.locator(".sample-card .sample-thumb").count() == 8
         page.wait_for_function("() => document.querySelectorAll('.sample-thumb.is-loading').length === 0", timeout=30_000)
@@ -504,7 +505,7 @@ def check_new_ui_gizmo(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="L-bracket").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup'", timeout=240_000)
@@ -554,7 +555,7 @@ def check_new_ui_holds(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="L-bracket").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup'", timeout=240_000)
@@ -610,7 +611,7 @@ def check_new_ui_loads(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="L-bracket").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup'", timeout=240_000)
@@ -693,7 +694,7 @@ def check_new_ui_analyse(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         assert page.locator(".sample-card .sample-thumb").count() == 8
         page.wait_for_function("() => document.querySelectorAll('.sample-thumb.is-loading').length === 0", timeout=30_000)
@@ -773,7 +774,7 @@ def check_new_ui_custom(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.wait_for_function("() => document.querySelectorAll('.sample-thumb.is-loading').length === 0", timeout=30_000)
         page.locator(".sample-card", has_text="Wall hook").click()
@@ -833,7 +834,7 @@ def check_new_ui_options(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         assert page.locator(".sample-card .sample-thumb").count() == 8
         page.wait_for_function("() => document.querySelectorAll('.sample-thumb.is-loading').length === 0", timeout=30_000)
@@ -971,7 +972,7 @@ def check_new_ui_simulation(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         assert page.locator(".sample-card .sample-thumb").count() == 8
         page.wait_for_function("() => document.querySelectorAll('.sample-thumb.is-loading').length === 0", timeout=30_000)
@@ -1030,7 +1031,7 @@ def check_new_ui_strength_sim(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "web" / "samples" / "loaded_hook.json"))
         page.wait_for_function("() => fdmUI.store.get().part?.name === 'hook.stl' && fdmUI.store.get().catalog?.printers", timeout=240_000)
         assert page.evaluate("() => (fdmUI.store.get().holds ?? []).length + (fdmUI.store.get().loads ?? []).length") >= 2
@@ -1105,7 +1106,7 @@ def check_new_ui_heat(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         # From the checkout, not fetched: a published site (--url) has no test files.
         page.evaluate("""async (b64) => {
           const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -1195,7 +1196,7 @@ def check_new_ui_quality(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="Phone stand").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
@@ -1248,7 +1249,7 @@ def check_new_ui_problems(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="Hole block").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
@@ -1316,7 +1317,7 @@ def check_new_ui_good_to_do(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.set_input_files(".drop-wrap input[type=file]", str(ROOT / "web" / "samples" / "loaded_hook.json"))
         page.wait_for_function("() => fdmUI.store.get().part?.name === 'hook.stl' && fdmUI.store.get().catalog?.printers", timeout=240_000)
         page.evaluate("""async () => {
@@ -1382,7 +1383,7 @@ def check_new_ui_done(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="Hole block").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
@@ -1394,6 +1395,9 @@ def check_new_ui_done(browser, site: str) -> str:
           fdmUI.go('sim'); }""")
         page.wait_for_selector(".sim-slice__text", timeout=30_000)
         page.wait_for_function("() => !/Getting ready|Slicing with/.test(document.querySelector('.sim-slice__text')?.textContent ?? '')", timeout=120_000)
+        # A sliced file opened in Simulation is only read there: Done must never hand it back as ours (T-757).
+        page.set_input_files(".sim-slice input[type=file]", files=[{"name": "other.gcode", "mimeType": "text/plain", "buffer": b"; SOMEONE ELSE'S PART\nG1 X1\n"}])
+        page.wait_for_function("() => document.querySelector('.sim-slice__text')?.textContent.includes('other.gcode')", timeout=15_000)
         page.evaluate("() => fdmUI.go('done')")
         page.wait_for_selector(".done-grid")
         grid = " ".join(page.locator(".done-grid").inner_text().split())
@@ -1442,6 +1446,7 @@ def check_new_ui_done(browser, site: str) -> str:
                 page.get_by_role("button", name="Download G-code").click()
             gcode = open(dl.value.path(), "rb").read()
             assert dl.value.suggested_filename == "hole_block.gcode" and b"G1 " in gcode, len(gcode)
+            assert b"SOMEONE ELSE" not in gcode, "Done gave back the file opened in Simulation"
             # The printer's stock OrcaSlicer profiles, named (T-756), and the same ticked changes as the 3MF: ironing
             # was unticked above, so it stays off; the 3MF's elephant-foot change is in.
             used = page.locator("[data-role=done-gcode-profiles]").inner_text()
@@ -1499,6 +1504,75 @@ def check_new_ui_done(browser, site: str) -> str:
         page.close()
 
 
+def check_quick_print(browser, site: str) -> str:
+    """Quick print (T-773): goal and file in one step. Strong on a stand asks where it's held (the answer changes the
+    direction) and takes "I'm not sure"; the result makes no strength claim, gives a file, and Fine-tune goes on in the
+    detailed check. The next part starts clean (T-758)."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    verdict = "[data-role=quick-verdict]"
+
+    def sample(name: str) -> None:
+        page.get_by_role("button", name="Sample parts").click()
+        page.locator(".sample-card", has_text=name).click()
+        page.wait_for_selector("[data-role=quick-make]", timeout=240_000)
+
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.locator("[data-role=start-quick]").click()
+        sample("Phone stand")
+        make = page.locator("[data-role=quick-make]")
+        assert make.is_disabled(), "no printer yet"
+        page.locator("[data-role=quick-printer] button").first.click()
+        page.keyboard.type("P1S")
+        page.keyboard.press("Enter")
+        assert "goal" in make.inner_text() and make.is_disabled(), make.inner_text()
+        page.locator("[role=radio][data-value=strong]").click()
+        make.click()
+        page.wait_for_selector("[data-role=quick-ask]", timeout=240_000)
+        page.wait_for_function("() => fdmUI.services.picker.enabled && fdmUI.services.picker.data", timeout=60_000)
+        spots = page.locator(".quick-marker").count()
+        assert spots >= 2 and page.locator(".quick-holds button").count() == spots
+        page.get_by_role("button", name="I'm not sure").click()
+        page.wait_for_selector(verdict, timeout=240_000)
+        said = page.locator(".panel-body").inner_text()
+        assert "Not checked for a specific load" in said and "×" not in said, said
+        page.wait_for_function("() => !document.querySelector('[data-role=quick-gcode]')?.disabled", timeout=240_000)
+        with page.expect_download(timeout=120_000) as dl:
+            page.locator("[data-role=quick-3mf]").click()
+        assert dl.value.suggested_filename == "phone_stand.3mf"
+        if page.locator("[data-role=quick-gcode]").count():  # only with the browser slicer (tools/vendor.py)
+            page.locator("[data-role=quick-gcode]").click()
+            asked = page.locator("dialog.ui-modal").inner_text()
+            assert "Bambu Lab P1S" in asked and "PLA" in asked, asked
+            with page.expect_download(timeout=120_000) as dl:
+                page.get_by_role("button", name="Yes, download").click()
+            walls = page.evaluate("() => fdmUI.store.get().option.walls")
+            assert f"; wall_loops = {walls}".encode() in open(dl.value.path(), "rb").read()
+            got = "G-code"
+        else:
+            assert "3MF" in page.locator("[data-role=quick-no-gcode]").inner_text()
+            got = "3MF (no browser slicer here)"
+        page.locator("[data-role=quick-tune]").click()
+        state = page.evaluate("() => { const s = fdmUI.store.get(); return [s.mode, s.step, s.goal, s.profile.material, Boolean(fdmUI.store.result('optimize')), fdmUI.store.isStale('optimize')]; }")
+        assert state == ["optimize", "setup", "strong", "pla", True, False], state
+        # Back to Quick print with another part: nothing of the stand is left, the printer is.
+        page.evaluate("() => { fdmUI.store.set({ mode: 'quick', holds: [{ region: 1 }] }, { undoable: false }); fdmUI.go('part'); }")
+        sample("Hook")
+        left = page.evaluate("() => { const s = fdmUI.store.get(); return [s.option, s.holds.length, s.quickHold, s.profile.printer, fdmUI.store.result('quick') ?? null]; }")
+        assert left == [None, 0, None, "bambu_p1s", None], left
+        page.locator("[role=radio][data-value=fast]").click()
+        page.locator("[data-role=quick-make]").click()
+        page.wait_for_selector(verdict, timeout=240_000)
+        assert "Strength wasn't checked" in page.locator(verdict).inner_text()
+        assert not errors, errors
+        return f"asked with {spots} spots, no strength claim, {got}, fine-tune, next part clean"
+    finally:
+        page.close()
+
+
 def check_new_ui_tolerances(browser, site: str) -> str:
     """Tolerances & fits (T-570), from Done's card: the electronics box's round holes and pegs are listed; heat-set
     inserts in all four screw holes (a ghost goes in, the hole is resized) go into Problems' batch through the
@@ -1510,7 +1584,7 @@ def check_new_ui_tolerances(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="Electronics box").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
@@ -2948,7 +3022,7 @@ def check_new_ui_lighter_tuned(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="Hole block").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
@@ -2989,7 +3063,7 @@ def check_new_ui_lighter_tuned(browser, site: str) -> str:
         assert "needs the G-code" in page.locator(".panel").inner_text()
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         part = ROOT / "core" / "tests" / "gcode"
         page.set_input_files(".drop-wrap input[type=file]", str(part / "part.stl"))
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
@@ -3060,7 +3134,7 @@ def check_new_ui_tools(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="Electronics box").click()
         page.wait_for_function(f"() => ({title})() === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
@@ -3154,7 +3228,7 @@ def check_new_ui_tools(browser, site: str) -> str:
         # A part too big for the bed: Problems' Split it.
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.set_input_files(".drop-wrap input[type=file]", files=[{"name": "long_bar.stl", "mimeType": "model/stl", "buffer": _bar_stl(300, 30, 20)}])
         page.wait_for_function(f"() => ({title})() === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
         page.evaluate("""() => { fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s' }, goal: 'fast', optimized: 1, noLoads: true,
@@ -3255,7 +3329,7 @@ def check_new_ui_quality_calibration(browser, site: str) -> str:
         done.append("ironing: 3MF with 5 flows, 12 % saved; support gap: 3MF with 5 gaps, 0.2 mm saved")
         # A Quality part: the looks settings on Done.
         page.get_by_role("button", name="Back to your part").click()
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="Hole block").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
@@ -3294,7 +3368,7 @@ def check_new_ui_later_extras(browser, site: str) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.set_input_files(".drop-wrap input[type=file]", files=[{"name": "slot_plate.stl", "mimeType": "model/stl", "buffer": plate}])
         page.wait_for_function(f"() => ({title})() === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
         page.evaluate("""() => { fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s' }, goal: 'fast', optimized: 1, noLoads: true, change: 'both',
@@ -3390,7 +3464,7 @@ def check_old_project(browser, site: str) -> str:
         for name, body in (("hook_project.json", text), ("hook_report.html", report)):
             page.goto(f"{site}web/")
             page.wait_for_selector("body[data-ready]")
-            page.get_by_role("button", name="Part to optimal print").click()
+            page.get_by_role("button", name="Detailed check").click()
             page.set_input_files(".drop-wrap input[type=file]", files=[{"name": name, "mimeType": "text/plain", "buffer": body.encode()}])
             page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup'", timeout=240_000)
             s = page.evaluate("""() => { const s = fdmUI.store.get(); return { part: s.part.name, goal: s.goal, material: s.profile.material,
@@ -3450,7 +3524,7 @@ def check_journey(browser, site: str, viewport=(1280, 720)) -> str:
     try:
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="L-bracket").click()
         wait_step("Setup")
@@ -3616,7 +3690,7 @@ def check_new_ui_fix(browser, site: str) -> str:
         # 2. One click from Done — carries the part, orientation, settings and findings.
         page.goto(f"{site}web/")
         page.wait_for_selector("body[data-ready]")
-        page.get_by_role("button", name="Part to optimal print").click()
+        page.get_by_role("button", name="Detailed check").click()
         page.get_by_role("button", name="Sample parts").click()
         page.locator(".sample-card", has_text="L-bracket").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=180_000)
@@ -3727,6 +3801,7 @@ def check_new_ui_fix(browser, site: str) -> str:
 
 
 CHECKS = [
+    ("quick print", "check_quick_print"),
     ("sample and STEP land on Setup", "check_new_ui"),
     ("fix failed prints", "check_new_ui_fix"),
     ("old projects and shared reports open", "check_old_project"),
@@ -3765,10 +3840,13 @@ def _run_suite(site: str, args) -> Run:
         ui = SharedUi(browser, site)
         run = Run(ui)
         try:
-            for name, fn in CHECKS:
+            wanted = lambda name: not args.only or re.search(args.only, name)  # noqa: E731
+            for name, fn in filter(lambda c: wanted(c[0]), CHECKS):
                 run.step(name, lambda fn=fn: globals()[fn](ui, site))
             if not args.quick:  # the whole journey, at both desktop sizes the plan designs for (§1.1)
                 for size in ((1280, 720), (1440, 900)):
+                    if not wanted(f"journey {size[0]}x{size[1]}"):
+                        continue
                     run.step(f"journey {size[0]}x{size[1]}", lambda size=size: check_journey(ui, site, size))
         finally:
             ui.close()
@@ -3780,6 +3858,7 @@ def main():
     sys.stdout.reconfigure(errors="replace")  # results quote UI text (×, →); Windows consoles may not have them
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="the checks only, without the two full journeys (CI runs this)")
+    ap.add_argument("--only", metavar="TEXT", help="only the checks whose name matches this text or pattern")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--browser", default="msedge", choices=["msedge", "chrome", "chromium"],
                     help="chromium = Playwright's own build (CI: playwright install chromium)")

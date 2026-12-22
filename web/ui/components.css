@@ -216,7 +216,7 @@ textarea.ui-num__input { width: 100%; height: auto; min-height: 76px; padding: v
 .ui-modal__x { display: grid; place-items: center; width: var(--hit); height: var(--hit); border: 0; border-radius: var(--r); background: none; color: var(--text-2); cursor: pointer; }
 .ui-modal__x:hover { background: var(--surface-sunken); }
 .ui-modal__body { padding: var(--s-5); color: var(--text-2); }
-.ui-modal__foot { display: flex; justify-content: flex-end; gap: var(--s-2); padding: var(--s-3) var(--s-5) var(--s-5); }
+.ui-modal__foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-2); padding: var(--s-3) var(--s-5) var(--s-5); }
 
 /* ---------- StepRail ---------- */
 .ui-rail__list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-1); }

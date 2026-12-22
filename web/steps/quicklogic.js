@@ -1,0 +1,68 @@
+// Quick print's rules without a page (T-773): what stops it, which automatic fixes it names, the one line why, and the
+// setup remembered between visits. No DOM, so it runs under Node (core/tests/test_quick_step.py).
+
+const SETUP_KEY = "fdm-last-setup";
+const NOT_STOPPING = new Set(["support_marks"]); // looks only
+const NO_FILE = new Set(["exceeds_build_volume", "small_bed_contact"]); // a file for these can't be printed at all
+
+/** The findings Quick print can't settle by itself: ``list`` their short titles (each once), ``noFile`` when a file
+ * would make no sense (too big for the printer, nothing touches the bed). */
+export function stoppers(findings) {
+  const hard = (findings ?? []).filter((f) => (f.severity === "problem" && !NOT_STOPPING.has(f.rule)) || f.rule === "print_may_fail");
+  return { list: [...new Set(hard.map((f) => f.short_title ?? f.title ?? f.rule))], noFile: hard.some((f) => f.severity === "problem" && NO_FILE.has(f.rule)) };
+}
+
+const FIXES = [
+  ["quick.fix.supports", (v) => v.enable_support === "1"],
+  ["quick.fix.brim", (v) => v.brim_type != null && v.brim_type !== "no_brim"],
+  ["quick.fix.bridges", (v) => v.bridge_speed != null],
+  ["quick.fix.cooling", (v) => v.slow_down_for_layer_cooling === "1"],
+  ["quick.fix.holes", (v) => v.xy_hole_compensation != null],
+];
+
+/** The safe slicer fixes that went in by themselves, as message keys. ``rows``: done.js settingRows. */
+export function safeFixes(rows) {
+  const v = Object.fromEntries(rows.map((r) => [r.key, String(r.value)]));
+  return FIXES.filter(([, on]) => on(v)).map(([key]) => key);
+}
+
+/** The one line why, as a message key. Never a claim that it holds: no load was checked. */
+export function whyLine(goal, strength) {
+  if (!strength) return goal === "strong" ? "quick.why.noStrength" : `quick.why.${goal}`;
+  if (strength.kept == null) return "quick.why.unknown";
+  return strength.kept >= 0.8 ? "quick.why.strong" : "quick.why.compromise";
+}
+
+const TIMES = [/;\s*total estimated time:\s*([^;\n]+)/, /;\s*model printing time:\s*([^;\n]+)/, /;\s*estimated printing time \(normal mode\)\s*=\s*([^\n]+)/];
+
+/** The slicer's own print time in minutes out of its G-code comments (they're near the start or the end), or null. */
+export function gcodeMinutes(gcode) {
+  const cut = (a, b) => (typeof gcode === "string" ? gcode.slice(a, b) : new TextDecoder().decode(gcode.slice(a, b)));
+  const text = gcode ? `${cut(0, 20_000)}\n${cut(-60_000)}` : "";
+  for (const re of TIMES) {
+    const m = re.exec(text);
+    if (!m) continue;
+    const part = (unit) => Number(new RegExp(`(\\d+)\\s*${unit}\\b`).exec(m[1])?.[1] ?? 0);
+    const total = part("d") * 1440 + part("h") * 60 + part("m") + part("s") / 60;
+    if (total > 0) return total;
+  }
+  return null;
+}
+
+/** The printer, filament and nozzle used last time in this browser, as far as ``catalog`` still has them. */
+export function lastSetup(catalog, storage = globalThis.localStorage) {
+  try {
+    const last = JSON.parse(storage?.getItem(SETUP_KEY) ?? "{}") ?? {};
+    return {
+      printer: last.printer in (catalog?.printers ?? {}) ? last.printer : null,
+      material: last.material in (catalog?.materials ?? {}) ? last.material : null,
+      nozzle: last.nozzle ? String(last.nozzle) : null,
+    };
+  } catch {
+    return { printer: null, material: null, nozzle: null };
+  }
+}
+
+export function rememberSetup(setup, storage = globalThis.localStorage) {
+  try { storage?.setItem(SETUP_KEY, JSON.stringify(setup)); } catch { /* storage blocked: this visit only */ }
+}

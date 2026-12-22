@@ -1931,6 +1931,83 @@ Findings behind this: T-679's note. Order: T-717, T-720, T-718, T-750, T-719, T-
 - [x] **T-756 P1** Owner feedback batch: (1) Tools mode: a "Rotate" button that puts OrcaSlicer-style rotation rings (X / Y / Z) on the part, turned by dragging, no numbers; (2) the sticky tool example in the Tools list: cards scrolling past show above it; (3) Optimize mode: end with 3MF, STL or G-code for your printer, G-code sliced by OrcaSlicer with the printer's stock profiles (its speeds and accelerations) plus only our changes; (4) start menu texts. · files: `web/steps/workshop.js`, `web/steps/workshop.css`, `web/viewport/rotategizmo.js` (new), `web/steps/done.js`, `web/messages/en.js` · owner: Claude (`task/T-756-feedback`)
   - Outcome: (1) "Rotate" in Which way up? opens three rings round the part (`web/viewport/rotategizmo.js`): drag red / green / blue to turn about X / Y / Z, out over the ring's marks for 15° steps, angle label at the pointer, the part drops onto the bed after each drag; Apply turn turns the real part once (Esc / Cancel puts it back). (2) The tool example box sticks to the panel's top edge with a band of panel colour and a soft shadow, so cards slide under it. (3) Done opens on "Your print file": G-code for your printer (browser OrcaSlicer, the printer's stock machine / process / filament profiles, named after slicing, plus exactly the ticked changes that go into the 3MF; before, only the option's settings), 3MF for your slicer, and after design changes "Your changed model": STL, plus STEP when the part came as STEP (moved from the button row; owner: STL only after design changes). The e2e check compares the G-code's untouched speeds and accelerations with the stock profile. (4) Start: "Part to optimal print", "Advanced design tools" (shorter line), Fix line without "with or without the file".
 
+## Audit before the public launch (2026-12-22, tag [AUD])
+
+Two independent audits of `a225992` in the running app (Claude and GPT 6.3 Astra). "Read in code" means nobody saw it happen yet. Order: T-757 to T-759 block a launch.
+
+- [x] **T-757 P1** [AUD] [Bug] Done can download G-code that belongs to another part. L · files: `web/steps/simulate.js` (`optionGcode`), `web/steps/done.js`, `tools/e2e_smoke.py` · owner: Claude (task/T-773-quick-print)
+  - Seen: an unrelated `.gcode` dropped in Simulation came back from Done as `phone_stand.gcode`, "Ready to print" for the A1. It also survived loading another model.
+  - Do: use a user's sliced file for analysis only ("Your sliced file, used for the checks only"); Done always slices fresh; tie every kept slice to part, printer, material, nozzle, orientation and settings.
+  - Done when: an e2e check drops a foreign G-code and the download isn't that file, also after a new part is loaded.
+  - Outcome (2026-12-22): Done slices its own file, kept apart from a dropped G-code and tied to part, printer, material and settings. The e2e check covers the foreign G-code.
+- [x] **T-758 P1** [AUD] [Bug] A new part keeps the old part's results. L · files: `web/steps/part.js`, `web/state.js`, `web/main.js`, `tools/e2e_smoke.py` · owner: Claude (task/T-773-quick-print)
+  - Seen: phone stand finished, then cable clip loaded: Done still says 44 min and 37 g, "Your part is ready", and every step stays green. `part.js` only replaces `part` in the store.
+  - Do: one reset for a new part: holds, loads, option, results, design changes, pending, zones, slices, visited steps. Keep printer, material and My presets.
+  - Done when: an e2e check runs two different parts after each other and nothing of the first is left.
+  - Outcome (2026-12-22): `store.newPart` is the one reset, for a new part and an opened project.
+- [x] **T-759 P1** [AUD] [Bug] A re-run skips the below-target warning. M · files: `web/main.js` (`rerunAll`), `web/steps/options.js`, `web/steps/done.js` · owner: Claude (task/T-773-quick-print)
+  - Seen: goal changed to Strong with 500 N, then "Re-run now": ×1.3 against ×5 went straight to Done, without a warning and with a normal file name. `rerunAll` sets `options[0]` directly. G-code file names lack the warning too.
+  - Do: send automatic and manual choice through the same function and question; put the warning in the G-code name as in the 3MF name.
+  - Done when: both ways show the warning, and Done, 3MF and G-code carry it.
+  - Outcome (2026-12-22): a re-run stops at Options when the best one is below the target; the G-code name carries the warning too.
+- [x] **T-760 P1** [AUD] [Bug] Goal Strong or Balanced can run with strength switched off. S · files: `web/steps/setup.js`, `web/steps/holds.js`, `web/state.js` · owner: Claude (task/T-773-quick-print)
+  - Seen: skip strength once (goal Fast), later pick Strong: `noLoads` stays on, Loads stays hidden, and strength is never checked.
+  - Do: clear `noLoads` when the goal becomes Strong or Balanced and say that loads are needed.
+  - Done when: after that change the rail shows Loads and Next asks for a hold.
+  - Outcome (2026-12-22): choosing Strong or Balanced switches strength back on.
+- [x] **T-761 P1** [AUD] [Bug] Options are called "Stronger" when strength wasn't checked. S · files: `core/fdmcore/optimizer.py` (`_runner_up_badge`), `web/steps/analyse.js`, `web/steps/strengthsim.js` · owner: Claude (task/T-773-quick-print)
+  - Seen: no loads or goal Quality: two of three options say "Stronger" because missing safety counts as 0 and 0 ≥ 0. The progress list also shows "Checking strength", and Simulation sends Quality users to a Loads step that isn't there.
+  - Do: only compare two real safety values; leave out strength stages and hints when strength is off.
+  - Done when: a test without loads gets no "Stronger" badge.
+  - Outcome (2026-12-22): "Stronger" only compares real safety values.
+- [x] **T-773 P1** [AUD] Quick print: a part in, a print file out, with one or two questions. L · files: `core/fdmcore/quick.py`, `core/fdmcore/api/quick.py`, `web/steps/quick.js`, `web/steps/quicklogic.js`, `web/steps/start.js` · owner: Claude (task/T-773-quick-print)
+  - Outcome (2026-12-22): new card on the start screen beside the detailed check. Goals Strong, Quality, Light, Fast. Strong guesses the hold from the shape, tries several pushes and weighs walls against plastic; it asks for the hold only when that changes the answer. Not a check for a specific load, and it says so. Next: compare its choices with real test prints.
+- [ ] **T-762 P1** [AUD] [Bug] Done and the report show the quick strength number after the detailed check. M · files: `web/steps/done.js` (`summaryGrid`, `shareReport`), `web/steps/strengthsim.js`, `web/report.js` · owner: —
+  - Seen: read in code: both use `option.safety`, and Done even drops the range once there's a real slice, so a weaker detailed result stays hidden.
+  - Do: one shared strength summary (newest valid check, labelled Quick or Detailed) for Simulation, Done, the report and the below-target warning.
+  - Done when: with a weaker detailed result, all four show it.
+- [ ] **T-763 P1** [AUD] Done gives one honest verdict. M · files: `web/steps/done.js`, `web/steps/problems.js`, `web/messages/en.js` · owner: —
+  - Seen: "Your part is ready." with two open problems, and also with results from an older goal.
+  - Do: one headline: Ready to slice / {n} problems left to review / Below your strength target / Results are out of date (with Recalculate). Downloads visible at 1280 × 720 without scrolling; when browser slicing isn't available, 3MF comes first and the G-code card doesn't say "Ready to print".
+  - Done when: an e2e check sees each of the four.
+- [ ] **T-764 P1** [AUD] [Bug] Editing an MPa load can make it 1,000 times bigger; forces aren't checked well. M · files: `web/steps/loads.js`, `web/ui/numberfield.js`, `web/ui/popover3d.js` · owner: —
+  - Seen: 0.05 MPa on about 1,000 mm² reopens as 50 N; switching back to MPa keeps the 50 (49,994 N). 0 does nothing on OK, 99,999,999 N is accepted, 1e100 pushes the buttons off the screen.
+  - Do: keep the typed value and unit; convert the number when the unit changes; "Enter a force greater than zero."; a sensible upper limit.
+  - Done when: edit and unit switch leave the newtons unchanged.
+- [x] **T-765 P1** [AUD] [Bug] The "Skip strength?" window cuts off a button. S · files: `web/ui/components.css` (`.ui-modal__foot`), `web/steps/holds.js` · owner: Claude (task/T-773-quick-print)
+  - Seen: "Go back and add loads" lies completely outside the window (x 187–384, the window starts at 400).
+  - Do: let the button row wrap or stack, in every window.
+  - Done when: an e2e check finds every button of this window inside it.
+  - Outcome (2026-12-22): the button row of every window wraps.
+- [ ] **T-766 P1** [AUD] Fix your broken prints: don't guess the printer, and match the advice to the material. M · files: `web/steps/fix.js`, `core/fdmcore/diagnose.py`, `core/fdmcore/data/symptoms.yaml` · owner: —
+  - Seen: without a printer it assumes Bambu P1S and PLA and says "Likely for your setup". For PLA it leads with advice about ABS, ASA, PC and nylon.
+  - Do: ask for printer and material first (remember them), no "for your setup" without them; filter causes and steps by material. Tools starts with the same assumed P1S.
+  - Done when: PLA on an A1 gets no enclosure advice for ABS.
+- [ ] **T-767 P1** [AUD] "Fixed" only after a new check. M · files: `web/steps/fixes.js`, `web/steps/problems.js`, `web/messages/en.js` · owner: —
+  - Seen: adding a slicer setting counts as "1 fixed" while warping is still from before; the problem stays listed with its Add button.
+  - Do: "Setting added" → "Run Simulation again to check" → "Fixed"; no second Add.
+  - Done when: the count only holds checked fixes.
+- [ ] **T-768 P1** [AUD] Strength colour and text that respect the range. S · files: `web/steps/options.js`, `web/messages/en.js` · owner: —
+  - Seen: green "Enough · ×3.3 (×2.0 to ×4.1)" for a target of ×3; the target isn't shown there.
+  - Do: amber when the range goes below the target: "Probably enough: ×3.3, target ×3, could be as low as ×2.0", with a link to the detailed check.
+  - Done when: the target shows in every comparison.
+- [ ] **T-769 P1** [AUD] Detailed simulation: honest progress. M · files: `web/steps/simulate.js`, `web/ui/progress.js` · overlaps T-648 (speed) · owner: —
+  - Seen: the bar says 100 % while strength still runs; not done after 5 and 10 minutes on the L-bracket (computer shared with other tests, so measure again alone).
+  - Do: no 100 % before the end, name the running stage, say beforehand that it can take minutes and that Cancel keeps the quick estimate.
+  - Done when: the time is measured on an idle computer and written here.
+- [ ] **T-770 P2** [AUD] Small input and message bugs. M · files: `web/steps/environment.js`, `web/steps/settings.js`, `web/steps/part.js`, `web/main.js`, `web/index.html`, `web/ui/overlay.js`, `web/messages/en.js` · owner: —
+  - Seen: (1) temperature 300 or −90 °C shows an error but Next goes on with the old value; (2) the fit test saves a sliding hole smaller than the snug one; (3) "Settings changed" asks again on the next step after Not now; (4) an OBJ file says "Not a valid STL file"; (5) prices without a currency on Options and Materials; (6) a script that fails to load leaves an empty page; (7) "Review changes" stays on screen after the change is applied or undone; (8) Warping shows two different numbers both called curl.
+  - Do: fix each; for (4) say which files work, for (6) "FDM Check couldn't load. Check your connection and try again."
+  - Done when: each has a test or an e2e check.
+- [ ] **T-771 P2** [AUD] Clearer words and less to scroll. M · files: `web/messages/en.js`, `web/steps/setup.js`, `web/steps/analyse.js`, `web/steps/options.js`, `web/steps/workshop.js`, `web/shell.js` (Help), `core/fdmcore/optimizer.py` (`pose_label`) · owner: —
+  - Seen: only the picked goal explains itself; "+Y side down" and +X / +Y / +Z mean little and the axes have no labels; Keep all, Pin and Re-optimize compete with Use this option; Analyse's Start is cut off at 1280 × 720; Tools starts with a page of text; Help in Tools explains the print steps.
+  - Do: a line under every goal; name orientations by how the part lies, with a small picture; "Lock these settings" for Keep all; "Add a force that happens at a different time" for Separate load case; Start always visible; Help for the mode you're in.
+  - Done when: screenshots at 1280 × 720 and 1440 × 900 in the pull request.
+- [ ] **T-772 P1** [AUD] Ask "Does this part need to carry weight?" in Setup. M · files: `web/steps/setup.js`, `web/flow.js`, `web/state.js`, `web/steps/holds.js` · owner: —
+  - Seen: Balanced is the default but can't go on without loads, so someone with a downloaded model gets stuck at Holds and has to change the goal.
+  - Do: No skips Holds, Loads and Load details and keeps the goal; Yes goes on as now.
+  - Done when: a sample part gets from Start to Done without a 3D click and without changing the goal.
+
 ## Done
 
   - Outcome: `thermal.simulate(snapshots=True)` keeps every spot's temperature when each layer is done (uint8, at most 150 layers; about 90 KB on the test part), for the run as sliced and the G-code plan's run (`api._replay`). The heat panel opens on **Replay**: 1 · Watch it print (beads coloured set / good to build on / too soft, clock, layer, fan; as sliced or with the plan), 2 · What we found (the worst layers, each with Show), 3 · What we change (the plan in sentences, Replay with the plan). Logic in `heatlogic.js` (Node-tested), e2e checks the story, the jump and that the plan's replay differs.

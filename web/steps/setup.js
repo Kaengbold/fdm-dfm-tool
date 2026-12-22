@@ -153,7 +153,8 @@ function render({ body, stage, store, go, openRoute }) {
       { value: "light", title: t("setup.goal.light"), line: t("setup.goal.light.line") },
       { value: "quality", title: t("setup.goal.quality"), line: t("setup.goal.quality.line") },
     ],
-    onChange: (goal) => store.set({ goal }),
+    // Strong and Balanced need the loads: an earlier "skip strength" would quietly drop the check (T-760).
+    onChange: (goal) => store.set({ goal, ...(goal === "strong" || goal === "balanced" ? { noLoads: false } : {}) }),
   });
   goalCards.classList.add("step-goal-cards");
   goalCards.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `setup-goal-${el.dataset.value}`; });

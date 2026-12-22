@@ -55,7 +55,7 @@ const profileOf = (s) => (s.option ? simProfile(s, s.option) : optimizeArgs(s).p
 const baseName = (s) => (s.part?.name ?? "part").replace(/\.(stl|3mf|step|stp)$/i, "");
 
 /** The check (and design advice) for what goes out: Problems' when it's for this part and option, else run here. */
-async function currentCheck(store, services) {
+export async function currentCheck(store, services) {
   if (store.result("check") && !store.isStale("check")) return store.result("check");
   const sim = store.isStale("simulate") ? null : store.result("simulate");
   const key = JSON.stringify(store.deps("model", "option", "profile"));
@@ -273,13 +273,17 @@ async function gcodeSettings(store, services) {
 
 const gcodeKey = (store) => JSON.stringify([store.deps("model", "option"), store.get().exportOff ?? []]);
 
-async function downloadGcode(store, services, cooled = false) {
+/** Slice the G-code for what Done lists, without saving it yet (Quick print starts it early). */
+export const prepareGcode = async (store, services) => optionGcode(store, services, await gcodeSettings(store, services));
+
+export async function downloadGcode(store, services, cooled = false) {
   const s = store.get();
-  const res = await optionGcode(store, services, await gcodeSettings(store, services));
+  const res = await prepareGcode(store, services);
   if (res?.state !== "ready") throw new Error(t(`sim.slice.fallback.${["too_big", "no_profile", "unavailable"].includes(res?.reason) ? res.reason : "failed"}`));
   gcodeProfiles = res.profiles ? { key: gcodeKey(store), ...res.profiles } : null;
+  const warn = s.option?.warning === "below_target" ? "_below_target" : "";
   if (!cooled) {
-    download(res.gcode, `${baseName(s)}.gcode`, "text/x.gcode");
+    download(res.gcode, `${baseName(s)}${warn}.gcode`, "text/x.gcode");
     return;
   }
   const o = s.option;
@@ -288,10 +292,10 @@ async function downloadGcode(store, services, cooled = false) {
   await services.engine.call("load_gcode", { up: o.up, profile }, data);
   const opt = await services.engine.call("optimize_gcode", { up: o.up, profile, loads: optimizeArgs(s).loads }, data);
   if (!opt?.ok) throw new Error((opt?.problems ?? []).join(" · ") || t("heat.fixRefused"));
-  download(opt.data, `${baseName(s)}_cooled.gcode`, "text/x.gcode");
+  download(opt.data, `${baseName(s)}${warn}_cooled.gcode`, "text/x.gcode");
 }
 
-const minutes = (m) => {
+export const minutes = (m) => {
   if (m == null) return "—";
   const total = Math.round(m);
   return total >= 60 ? t("done.hours", { h: Math.floor(total / 60), m: total % 60 }) : t("done.minutes", { m: total });
