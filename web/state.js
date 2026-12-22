@@ -20,6 +20,8 @@ export const INPUTS = {
   custom: "depth",
   option: "option",
   showFaces: "goal",
+  carry: "quick",
+  quickHold: "quick",
 };
 // What Undo / Redo covers: things the user builds by hand, not navigation or settings (§1.7).
 export const UNDOABLE = ["holds", "loads", "noLoads", "design", "pending", "boxes", "pauses"];
@@ -28,7 +30,7 @@ const UNDO_LIMIT = 100;
 export function initialState() {
   return {
     step: "part",
-    mode: "optimize", // optimize | tools (T-661: design changes by hand, start page's Tools card)
+    mode: "optimize", // optimize | tools (T-661: design changes by hand, start page's Tools card) | quick (T-773)
     visited: ["part"],
     part: null, // {name, size: [x, y, z], triangles, faceIds?, kind: "stl" | "3mf" | "step"}
     design: [], // committed design changes (versions)
@@ -50,9 +52,16 @@ export function initialState() {
     boxes: [], // zones and hidden gaps from More tools (T-564): {id, kind, up, region, box, notes}, exported for their orientation
     copies: 1, // copies on the plate (More tools)
     pauses: [], // pocket tops (mm) to pause at, from Problems' "Pause in the 3MF" fix
+    carry: "unsure", // Quick print: what it will carry, unsure | nothing | light | heavy
+    quickHold: null, // Quick print's answer to "where is it held?": {guess} | {regions} | {any: true}
     versions: [], // versions kept to compare (More tools): numbers only
   };
 }
+
+/** What belongs to one part and goes when another is loaded (T-758): the marks on it, its results' choices, its fixes.
+ * The printer, material, goal and where it's used stay: they are the user's, not the part's. */
+const PART_KEYS = ["design", "holds", "loads", "noLoads", "option", "showFaces", "pending", "exportOff", "accepted", "boxes", "copies",
+  "pauses", "versions", "visited", "quickHold"];
 
 export function createStore(initial = initialState()) {
   let state = structuredClone(initial);
@@ -112,6 +121,16 @@ export function createStore(initial = initialState()) {
     canRedo: () => redoStack.length > 0,
     revisions: () => ({ ...revisions }),
     deps,
+    /** Another part: ``patch`` (its ``part`` and what came with it) on a clean slate. Nothing of the last part stays, not
+     * its results and not in Undo either (its holds sit on faces this part doesn't have). */
+    newPart(patch) {
+      const blank = initialState();
+      state = { ...state, ...Object.fromEntries(PART_KEYS.map((k) => [k, blank[k]])), constraints: {}, optimized: null, ...structuredClone(patch) };
+      undoStack.length = redoStack.length = 0;
+      results.clear();
+      bump(Object.keys(INPUTS));
+      notify([...PART_KEYS, "constraints", "optimized", ...Object.keys(patch)]);
+    },
     /** Keep a result with the input revisions it was made from (deps(...) at the time it started). */
     setResult(name, value, usedDeps) { results.set(name, { value, deps: { ...usedDeps } }); notify([`result:${name}`]); },
     result: (name) => results.get(name)?.value,

@@ -1,0 +1,16 @@
+/* Quick print (T-773). Spacing only through the --s-* tokens (core/tests/test_css_tokens.py). */
+.quick-title { margin: 0; font-size: var(--fs-lg); }
+.quick-actions { display: grid; gap: var(--s-2); }
+.quick-actions .ui-btn { width: 100%; justify-content: center; }
+.quick-verdict { display: grid; gap: var(--s-2); padding: var(--s-3) var(--s-4); border-radius: var(--r); }
+.quick-verdict p, .quick-verdict ul { margin: 0; }
+.quick-verdict ul { padding-left: var(--s-5); }
+.quick-verdict.is-ok { background: var(--good-soft); }
+.quick-verdict.is-warn { background: var(--warn-soft); }
+.quick-holds { display: grid; gap: var(--s-2); }
+.quick-holds .ui-btn { justify-content: flex-start; }
+.quick-marker { font-weight: var(--fw-bold); }
+.quick-confirm { display: grid; gap: var(--s-3); }
+.quick-confirm p { margin: 0; }
+.quick-confirm dl { display: grid; grid-template-columns: auto 1fr; gap: var(--s-1) var(--s-4); margin: 0; }
+.quick-confirm dd { margin: 0; color: var(--text); font-weight: var(--fw-bold); }

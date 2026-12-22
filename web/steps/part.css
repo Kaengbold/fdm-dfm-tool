@@ -2,16 +2,16 @@
    the --s-* tokens (core/tests/test_css_tokens.py). */
 
 /* ---------- Start ---------- */
-.start { width: 100%; max-width: var(--start-max); margin: 0 auto; padding: var(--s-7) var(--s-6); display: grid; gap: var(--s-5); align-content: start; }
+.start { width: 100%; max-width: var(--start-max); margin: 0 auto; padding: var(--s-5) var(--s-6); display: grid; gap: var(--s-5); align-content: start; }
 .start h1:focus { outline: none; }
-.big-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-5); }
+.big-cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--s-5); }
 @media (max-width: 760px) { .big-cards { grid-template-columns: 1fr; } }
-.big-card { position: relative; min-height: 230px; padding: var(--s-6); border-radius: var(--r-lg); background: var(--surface-raised); border: 1px solid var(--line);
-  display: grid; align-content: start; justify-items: start; gap: var(--s-3); text-align: left; font: inherit; color: var(--text); }
+.big-card { position: relative; min-height: 168px; padding: var(--s-5) var(--s-5) var(--s-7); border-radius: var(--r-lg); background: var(--surface-raised); border: 1px solid var(--line);
+  display: grid; grid-template-columns: auto 1fr; align-content: start; justify-items: start; column-gap: var(--s-4); row-gap: var(--s-2); text-align: left; font: inherit; color: var(--text); }
 button.big-card { cursor: pointer; }
 .big-card.is-go { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent), var(--shadow-pop); }
 .big-card.is-go:hover { background: var(--accent-soft); }
-.big-icon { width: 48px; height: 48px; border-radius: var(--r); display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-text); }
+.big-icon { grid-row: span 2; width: 48px; height: 48px; border-radius: var(--r); display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-text); }
 .big-icon .ui-icon { width: 26px; height: 26px; }
 .big-title { font-size: var(--fs-xl); font-weight: var(--fw-bold); }
 .big-line { color: var(--text-2); }

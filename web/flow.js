@@ -1,11 +1,11 @@
 // The flow of the new UI as one declarative list (T-530, plan §1.3, §2): each step names its layout, the inputs its
 // result depends on (for stale marking, §1.7) and when it's skipped. Labels are message keys (step.<id>.label /
 // .purpose in web/messages/en.js). No DOM: pure logic, unit-tested under Node.
-// Two modes (T-661): Optimize (the steps below) and Tools (Part, then the Tools step: design changes placed by hand,
-// no slicer settings). A step's ``modes`` says where it appears; without it, Optimize only.
+// Three modes: Optimize ("Detailed check", the steps below), Tools (T-661: Part, then the Tools step: design changes
+// placed by hand, no slicer settings) and Quick print (T-773: Part, then one step with a goal and a file). A step's ``modes`` says where it appears; without it, Optimize only.
 
 export const STEPS = [
-  { id: "part", layout: "part", modes: ["optimize", "tools"] },
+  { id: "part", layout: "part", modes: ["optimize", "tools", "quick"] },
   { id: "setup", layout: "work", uses: ["model"] },
   { id: "env", layout: "work", uses: ["model", "profile"] },
   { id: "holds", layout: "work", uses: ["model"], skipWhen: (s) => s.goal === "quality" },
@@ -19,6 +19,8 @@ export const STEPS = [
   // The Tools mode's own step (T-661): the part's problems as it lies, the tools, and download. Before the extras, so
   // Back from Tolerances returns here.
   { id: "workshop", layout: "work", uses: ["model", "profile"], modes: ["tools"] },
+  // Quick print's own step (T-773): goal, one question, file.
+  { id: "quick", layout: "work", uses: ["model", "profile", "goal", "quick"], modes: ["quick"], result: "quick" },
   // Extras opened from Done (§15.1): in the rail only while open; Back returns to Done.
   { id: "tolerances", layout: "work", uses: ["model", "option"], skipWhen: (s) => s.step !== "tolerances", modes: ["optimize", "tools"] },
   { id: "tools", layout: "work", uses: ["model", "option"], skipWhen: (s) => s.step !== "tools" },
@@ -32,8 +34,8 @@ export const step = (id) => {
   return byId[id];
 };
 
-/** Is step ``s`` part of the state's mode (Optimize unless the Tools mode is on)? */
-export const inMode = (s, state) => (s.modes ?? ["optimize"]).includes(state?.mode === "tools" ? "tools" : "optimize");
+/** Is step ``s`` part of the state's mode (Optimize unless another is on)? */
+export const inMode = (s, state) => (s.modes ?? ["optimize"]).includes(["tools", "quick"].includes(state?.mode) ? state.mode : "optimize");
 
 /** The steps this state goes through (skipped ones and the other mode's left out). */
 export const visibleSteps = (state) => STEPS.filter((s) => inMode(s, state) && !s.skipWhen?.(state));

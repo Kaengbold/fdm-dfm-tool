@@ -13,7 +13,14 @@ It then opens in its own window and works offline after the first visit.
 
 ## What it does
 
-One guided flow on a desktop browser (1280 × 720 or larger), with the part in 3D the whole way:
+Two ways to use it, on a desktop browser (1280 × 720 or larger), with the part in 3D the whole way.
+
+**Quick print:** drop in a part, pick a goal (Strong, Quality, Light or Fast) and get a print file. For Strong it guesses
+where the part is held from its shape, picks the direction and the number of walls that give the most strength for the
+plastic, and only asks where it's held when the answer would change. It doesn't check a specific load.
+"Fine-tune" opens the detailed check with everything filled in.
+
+**Detailed check:** the guided flow below, for parts that must hold a known load.
 
 | Step | |
 |---|---|

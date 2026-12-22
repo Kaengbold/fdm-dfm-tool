@@ -257,7 +257,7 @@ def _runner_up_badge(c: dict, rec: dict) -> str:
         return "Reinforced"
     if c["minutes"] <= rec["minutes"] * (1 - DISTINCT_TIME):
         return "Faster"
-    if (c.get("safety") or 0.0) >= (rec.get("safety") or 0.0) * 1.1:
+    if c.get("safety") is not None and rec.get("safety") is not None and c["safety"] >= rec["safety"] * 1.1:
         return "Stronger"
     if c["total_g"] <= rec["total_g"] * (1 - DISTINCT_GRAMS):
         return "Less plastic"

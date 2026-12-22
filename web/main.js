@@ -27,6 +27,7 @@ import "./steps/tools.js";
 import "./steps/lighter.js";
 import "./steps/tuned.js";
 import "./steps/workshop.js";
+import "./steps/quick.js";
 import "./steps/problems.js";
 import { openGizmo } from "./viewport/gizmo.js";
 import { initSettings, openSettingsTab, restoreSettingsToEngine } from "./steps/settings.js";
@@ -105,7 +106,9 @@ const services = {
       if (!ok) return;
       if (needsSim) {
         const best = st.result("optimize")?.options?.[0];
-        if (best) st.set({ option: best }, { undoable: false });
+        // Below its target (or nothing found): the user has to see that and choose, as on Options (T-759).
+        if (!best || best.meets_target === false || best.below_target) { go("options"); return; }
+        st.set({ option: best }, { undoable: false });
       }
     }
     if (needsSim && st.get().option && (st.isStale("simulate") || !st.result("simulate"))) {
@@ -133,8 +136,9 @@ attachKeyboard(services.stage, services.picker, { label: pickLabel, placeholder:
 const PICK_STEPS = new Set(["holds", "loads"]);
 // Steps after Options that show the part turned the way it prints.
 const TURNED = new Set(["sim", "problems", "done", "lighter", "tuned"]);
+const turned = (s) => TURNED.has(s.step) || (s.step === "quick" && Boolean(services.quick?.ready()));
 // Quality marks its show faces on Analyse (T-563).
-const picks = (s) => PICK_STEPS.has(s.step) || s.step === "tolerances" || s.step === "tools" || s.step === "workshop" || (s.step === "analyse" && s.goal === "quality");
+const picks = (s) => PICK_STEPS.has(s.step) || s.step === "tolerances" || s.step === "tools" || s.step === "workshop" || (s.step === "quick" && Boolean(services.quick?.asking())) || (s.step === "analyse" && s.goal === "quality");
 let regionsFor = null;
 let regionsWait = null; // the face regions on their way to the picker: the Tools check waits for them (T-730)
 /** Resolves once the face regions asked for now have arrived (or failed): a long check queued first would hold back
@@ -171,13 +175,14 @@ async function preparePicker() {
   }
   services.picker.enable(on);
   // Once an option is chosen the part stands the way it prints (T-585); picking maps points as loaded, so not there.
-  const up = !on && TURNED.has(s.step) ? s.option?.up ?? null : null;
+  const up = !on && turned(s) ? s.option?.up ?? null : null;
   services.stage.printUp = up;
   if (s.step !== "options" && JSON.stringify(services.stage.oriented ?? null) !== JSON.stringify(up)) services.stage.orient(up);
 }
+services.preparePicker = preparePicker;
 /** The note beside the camera bar while the part is turned to print: how it is turned. */
 function turnedNote(s) {
-  if (!TURNED.has(s.step) || !s.option?.up || picks(s)) return null;
+  if (!turned(s) || !s.option?.up || picks(s)) return null;
   const note = document.createElement("span");
   note.className = "stage-turned";
   note.textContent = t("camera.turned", { orientation: s.option.orientation ?? t("sim.custom") });

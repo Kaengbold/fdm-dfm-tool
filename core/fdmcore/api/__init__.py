@@ -31,6 +31,7 @@ from . import (
     load as _load_mod,
     orientation as _orientation_mod,
     presets as _presets_mod,
+    quick as _quick_mod,
     session as _session_mod,
     strength as _strength_mod,
     warping as _warping_mod,
@@ -167,6 +168,7 @@ from .zones import (
     _zone_box,
     _unit_shape,
 )
+from .quick import quick_print
 from .strength import (
     STRENGTH_WEIGHT,
     STRENGTH_RATIO_WEIGHT,
@@ -487,6 +489,7 @@ METHODS = {
     "design": design,
     "compare_nozzles": compare_nozzles,
     "optimize": optimize,
+    "quick_print": quick_print,
     "estimate_runtime": estimate_runtime,
     "search_defaults": search_defaults,
     "topology": topology,

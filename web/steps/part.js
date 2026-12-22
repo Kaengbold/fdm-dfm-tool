@@ -78,7 +78,7 @@ export async function loadPart({ name, bytes, store, go, services, rerender }) {
     stage?.showPart(trianglesOf(info));
     const health = info.mesh_health ?? {};
     const damaged = ["holes", "non_manifold_edges", "flipped_faces"].some((k) => health[k] > 0);
-    store.set({ part: { name, kind, size: info.size_mm, faces: info.faces, volume: info.volume_mm3, organic: info.kind === "organic", damaged } }, { undoable: false });
+    store.newPart({ part: { name, kind, size: info.size_mm, faces: info.faces, volume: info.volume_mm3, organic: info.kind === "organic", damaged } });
     view = { mode: "idle" };
     if (damaged) {
       const counts = {
@@ -123,11 +123,11 @@ async function openProject({ name, bytes, store, go, services, set }) {
     const loads = migrateLoads((p.loads ?? []).filter((l) => l.kind === "force")).map((l, i) => ({ ...l, id: `load-p${i}`,
       edgeKind: l.edge_kind ?? null, point: centre(l) }));
     const was = store.get();
-    store.set({
+    store.newPart({
       part: { name: p.name, kind: "stl", size: info.size_mm, faces: info.faces, volume: info.volume_mm3, organic: info.kind === "organic", damaged: false },
       ...projectToState(p, was),
       holds, loads, noLoads: false,
-    }, { undoable: false });
+    });
     // Only now: while the regions load, a re-render of this step without a part in the store clears the stage.
     stage?.showPart(trianglesOf(info));
     view = { mode: "idle" };

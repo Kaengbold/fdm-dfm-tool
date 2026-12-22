@@ -32,6 +32,7 @@ function openHelp() {
   ];
   const body = h("div", { class: "help-body" },
     h("p", { class: "help-intro" }, t("help.intro")),
+    h("p", { class: "help-intro" }, t("help.modes")),
     h("h3", { class: "help-heading" }, t("help.stepsTitle")),
     h("ol", { class: "help-steps" }, steps.map(([name, text]) =>
       h("li", {}, h("b", {}, name), h("span", {}, text)))),
@@ -62,11 +63,18 @@ const screens = new Map(); // start | settings -> render({root, store, go, openR
 /** A step's content. ``render`` fills the panel body and the stage's overlay layer (``stage``; the 3D view itself
  * is ``services.stage``); it runs again when the state changes. ``next({store, state})`` (optional) returns
  * ``{label, to, confirm?}`` for the Next button, or nothing for the usual one (``confirm(go)`` runs instead of going
- * straight on, so a step can ask first: Problems with changes still pending); ``leave({store, services})`` (optional) runs when
+ * straight on, so a step can ask first: Problems with changes still pending; ``{label, run, disabled?, role?}``: a button
+ * in Next's spot that does something here, Quick print's "Make my print file"); ``leave({store, services})`` (optional) runs when
  * another step or screen takes over. */
 export function registerStep(id, def) {
   step(id);
   steps.set(id, def);
+}
+/** A step's own action in Next's spot. */
+function actionButton({ label, run, disabled, role }) {
+  const el = Button({ label, variant: "primary", disabled, onClick: run });
+  if (role) el.dataset.role = role;
+  return el;
 }
 /** A full-canvas screen (Start, Settings & calibration). */
 export function registerScreen(name, render) {
@@ -178,7 +186,7 @@ export function startShell(root, { store = createStore(), saving = autosave(stor
       // A step may also take Back for itself first (Tools: an open tool closes back to the tool list, T-680).
       ownBack ? Button({ label: t("shell.back"), variant: "ghost", onClick: ownBack })
         : back ? Button({ label: t("shell.back"), variant: "ghost", onClick: () => go(back) }) : h("span"),
-      next ? Button({ label: own?.label ?? t("shell.next"), variant: "primary", disabled: Boolean(blocked), title: blocked ? t(blocked) : null, onClick: () => (own?.confirm ? own.confirm(() => navigate(next)) : navigate(next)) }) : h("span"));
+      own?.run ? actionButton(own) : next ? Button({ label: own?.label ?? t("shell.next"), variant: "primary", disabled: Boolean(blocked), title: blocked ? t(blocked) : null, onClick: () => (own?.confirm ? own.confirm(() => navigate(next)) : navigate(next)) }) : h("span"));
     const head = h("div", { class: "panel-head" }, title, h("p", { class: "hint" }, t(`step.${s.step}.purpose`)));
     (steps.get(s.step)?.render ?? (() => {}))({ body, stage: stageUi, store, go, openRoute, services });
     let panel = null;
@@ -248,10 +256,10 @@ export function startShell(root, { store = createStore(), saving = autosave(stor
         pill.hidden = !s.part;
         if (s.part) pill.replaceChildren(h("b", {}, s.part.name), h("span", { class: "num" }, s.part.size ? ` · ${s.part.size.map((v) => Math.round(v)).join(" × ")} mm` : ""));
         workflow.hidden = where !== "flow";
-        // The Tools mode (T-661) changes the design only: its own name, and no 3MF (that's slicer settings).
-        const tools = s.mode === "tools";
-        workflow.textContent = t(tools ? "shell.workflowTools" : "shell.workflow");
-        exportBtn.hidden = tools;
+        // The Tools mode (T-661) changes the design only: its own name, and no 3MF (that's slicer settings). Quick print
+        // has its file on the page.
+        workflow.textContent = t({ tools: "shell.workflowTools", quick: "shell.workflowQuick" }[s.mode] ?? "shell.workflow");
+        exportBtn.hidden = s.mode === "tools" || s.mode === "quick";
         undo.disabled = !store.canUndo();
         redo.disabled = !store.canRedo();
         exportBtn.disabled = !s.part || STEPS.indexOf(step(s.step)) < STEPS.indexOf(step("setup"));

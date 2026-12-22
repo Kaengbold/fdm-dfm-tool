@@ -24,6 +24,7 @@ const COOLING = /^(heat_|small_layers_cooling$)/;
 const WARP_SCALE_MM = 1; // one colour scale for every material: ABS's bigger curl has to look bigger than PLA's
 const f32 = (b) => new Float32Array(new Uint8Array(b).slice().buffer);
 
+let made = null; // Done's and Quick print's G-code: same shape as ``slice``, always sliced here (never the user's file)
 let slice = null; // {key, state: slicing | ready | fallback, percent, gcode, source: orca | file, reason, promise, abort}
 let run = null; // {stage} while the simulations run
 let lastError = null;
@@ -71,18 +72,25 @@ export function summarize(result) {
   return { cooling: cooling.length, issues: issues.length, verdict, warpBad, problems: cooling.length + issues.length + (warpBad ? 1 : 0) };
 }
 
-/** Slice the chosen option in the browser OrcaSlicer, in the background. The printer's own stock OrcaSlicer profiles
- * (its speeds, accelerations, temperatures) with only our changes on top: ``settings`` when given (Done passes the
- * same ticked changes that go into the 3MF, T-756), else the option's. */
-function startSlice(store, services, settings = null) {
+/** What a slice was made from: the part, the option, the printer and the settings. */
+const sliceKey = (store, settings) => JSON.stringify([store.deps(...DEPENDS, "profile"), settings]);
+
+/** Simulation's slice of the chosen option, in the background (the option's own settings). */
+function startSlice(store, services) {
+  const key = sliceKey(store, null);
+  if (!store.get().option || !store.get().part || slice?.key === key) return;
+  slice?.abort?.abort();
+  slice = sliceOption(store, services, null, key);
+}
+
+/** Slice the chosen option in the browser OrcaSlicer. The printer's own stock OrcaSlicer profiles (its speeds,
+ * accelerations, temperatures) with only our changes on top: ``settings`` when given (Done passes the same ticked
+ * changes that go into the 3MF, T-756), else the option's. Returns the slice, filled in as it goes. */
+function sliceOption(store, services, settings, key) {
   const s = store.get();
   const o = s.option;
-  const key = JSON.stringify([store.deps(...DEPENDS), settings]);
-  if (!o || !s.part || (slice && slice.key === key)) return;
-  slice?.abort?.abort();
   const abort = new AbortController();
   const mine = { key, state: "slicing", percent: 0, abort };
-  slice = mine;
   mine.promise = (async () => {
     try {
       const mod = await import("../slicer-worker.js");
@@ -98,18 +106,25 @@ function startSlice(store, services, settings = null) {
     } catch (e) {
       Object.assign(mine, { state: "fallback", reason: e instanceof Cancelled ? "cancelled" : "failed" });
     } finally {
-      if (slice === mine && !abort.signal.aborted) services.rerender();
+      if ((slice === mine || made === mine) && !abort.signal.aborted) services.rerender();
     }
   })();
+  return mine;
 }
 
-/** The chosen option's G-code (Done's Download G-code): the background slice when it is for this option and these
- * ``settings`` (or the user's own sliced file), else a new one. Resolves to {state: ready | fallback, gcode, source,
- * reason, profiles: {machine, process, filament} names}. */
-export async function optionGcode(store, services, settings = null) {
-  if (!(settings && slice?.source === "file")) startSlice(store, services, settings);
-  await slice?.promise;
-  return slice;
+/** The chosen option's G-code to download, sliced from this part, option, printer and ``settings``. A sliced file the
+ * user opened in Simulation is only read there: it may be another part or an older version, so it never comes back out
+ * as ours (T-757). Kept until something changes; a failed slice is tried again. Resolves to {state: ready | fallback,
+ * gcode, source, reason, profiles: {machine, process, filament} names}. */
+export async function optionGcode(store, services, settings = {}) {
+  const key = sliceKey(store, settings);
+  if (made?.key !== key || made.state === "fallback") {
+    made?.abort?.abort();
+    made = sliceOption(store, services, settings, key);
+  }
+  const mine = made;
+  await mine.promise;
+  return mine;
 }
 
 /** The slicer line, updated in place while slicing (a full re-render per percent would be wasteful). */
@@ -127,7 +142,7 @@ function updateLine() {
 async function useFile(file, store, services) {
   slice?.abort?.abort();
   const gcode = new Uint8Array(await file.arrayBuffer());
-  slice = { key: JSON.stringify([store.deps(...DEPENDS), null]), state: "ready", source: "file", name: file.name, gcode };
+  slice = { key: sliceKey(store, null), state: "ready", source: "file", name: file.name, gcode };
   services.rerender();
 }
 
