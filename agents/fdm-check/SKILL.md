@@ -28,6 +28,8 @@ same (`fdmdfm --help`; JSON on stdout, errors as one line on stderr).
    `{"clean": [id]}` for the one face the user says must look good. If nothing reaches the target,
    `feasible` is false and `ways_out` says what would help; say so plainly, never "impossible".
    Without a goal (just "how should I lay it?"): `find_orientations` → the first `up`.
+   Doesn't the user know the load, or do they just want a file? `quick_print(goal, carry)` guesses the hold from the
+   shape; if it returns `ask`, ask where the part is held and call again. It is no strength check: never say it holds.
 5. `check_print(up)` → findings (each with plain `title`, `detail`, `why` and `fixes` for the design,
    the slicer or the printer and material), print time, filament, recommended slicer settings.
    `mode`: "print" when the model can't be changed, "design" when slicer settings can't.

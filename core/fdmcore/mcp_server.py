@@ -702,6 +702,20 @@ def optimize_print(
 
 
 @server.tool()
+def quick_print(goal: str = "strong", carry: str = "unsure", printer: str = "bambu_p1s", material: str = "pla", nozzle: str = "0.4",
+                hold: dict | None = None, faces: dict | None = None) -> dict:
+    """One good enough way to print the loaded part when the user can't or won't say what loads it (the app's Quick
+    print). ``goal`` strong / quality / light / fast; ``carry`` (what it will carry): nothing / light / heavy / unsure.
+    For strength it guesses holds and pushes from the shape. ``{"ask": True, "guesses": [...]}`` means the answer
+    depends on where the part is held: ask the user, then call again with ``hold`` = {"guess": id}, {"regions": [face
+    ids]} or {"any": True} (they don't know). Else ``option`` (``settings`` for export_3mf) and ``strength`` (None: not
+    looked at; ``kept`` None: couldn't be). It is NOT a strength check: never tell the user it holds a load; for a known
+    load use optimize_print. ``faces`` as in optimize_print. Run check_print on the option before exporting."""
+    r = api.quick_print(goal, carry, {"printer": printer, "material": material, "nozzle": nozzle}, hold, faces)
+    return _clean({k: v for k, v in r.items() if k != "result"})  # result: the same option once more, for the app's Options step
+
+
+@server.tool()
 def custom_analysis_defaults(goal: str = "balanced", depth: str = "complete", printer: str = "bambu_p1s", material: str = "pla",
                              nozzle: str = "0.4", change: str = "both") -> dict:
     """What optimize_print at ``depth`` would use (the app's Custom analysis starts from these): how many
@@ -1760,6 +1774,7 @@ def _save_and_load_edits(part, edits: list[dict], output_path: str) -> dict:
 
 # The tool for every api.METHODS entry (test_mcp fails when a new API method has none).
 API_TOOLS = {
+    "quick_print": "quick_print",
     "presets": "list_presets",
     "custom_presets": "set_custom_presets",
     "calibration_part": "calibration_part",
