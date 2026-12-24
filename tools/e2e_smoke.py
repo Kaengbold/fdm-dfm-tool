@@ -1541,6 +1541,20 @@ def check_quick_print(browser, site: str) -> str:
         said = page.locator(".panel-body").inner_text()
         assert "Not checked for a specific load" in said and "×" not in said, said
         page.wait_for_function("() => !document.querySelector('[data-role=quick-gcode]')?.disabled", timeout=240_000)
+        # The layer preview (T-780): the print as lines, a slider through them, and the plain part again.
+        page.locator("[data-role=layers-switch]").get_by_role("radio", name="Layers").click()
+        page.wait_for_selector("[data-role=layers-slider]", timeout=120_000)
+        assert not page.evaluate("() => fdmUI.services.stage.part.group.visible"), "the part covers its layers"
+        page.screenshot(path=str(OUT / "quick_layers.png"))
+        page.locator("[data-role=layers-slider]").evaluate("(el) => { el.value = 0; el.dispatchEvent(new Event('input')); }")
+        assert page.locator("[data-role=layers-at]").inner_text().startswith("Layer 1 of ")
+        page.locator("[data-role=layers-switch]").get_by_role("radio", name="Model").click()
+        assert page.evaluate("() => fdmUI.services.stage.part.group.visible")
+        # The goals side by side: Fast takes less time than Quality.
+        page.locator("[data-role=quick-compare]").click()
+        page.wait_for_selector("[data-role=quick-compare-table]", timeout=240_000)
+        assert page.locator("[data-role=quick-compare-table] tbody tr").count() == 5
+        page.screenshot(path=str(OUT / "quick_compare.png"))
         with page.expect_download(timeout=120_000) as dl:
             page.locator("[data-role=quick-3mf]").click()
         assert dl.value.suggested_filename == "phone_stand.3mf"

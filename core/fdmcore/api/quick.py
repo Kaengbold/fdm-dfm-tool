@@ -35,7 +35,11 @@ def quick_print(goal: str = "strong", carry: str = "unsure", profile: dict | Non
     d = dict(profile or {})
     d.pop("goal", None)
     p = Profile.from_dict(d)
-    lock = {"material": p.material_id, "nozzle": p.nozzle}
+    # Thinner layers for looks and thicker ones for speed, or Quality and Fast would make the same file.
+    layer = {"quality": 0.4, "fast": 0.7}.get(goal, 0.5) * float(p.nozzle)
+    if goal == "fast" and quick.uses_strength(goal, carry):
+        layer = 0.5 * float(p.nozzle)  # thick layers bond worse
+    lock = {"material": p.material_id, "nozzle": p.nozzle, "layer_height": round(round(layer / 0.02) * 0.02, 2)}
     strength = None
     share = 0.0
     if quick.uses_strength(goal, carry):
@@ -50,7 +54,7 @@ def quick_print(goal: str = "strong", carry: str = "unsure", profile: dict | Non
         guesses = [{**g, "point": infos[g["regions"][0]]["centroid"], "normal": infos[g["regions"][0]]["normal"]} for g in r["guesses"]]
         if r["ask"]:
             return {"ask": True, "guesses": guesses}
-        strength = {"kept": r["kept"], "hold": r["hold"], "weak": r["weak"], "guesses": guesses}
+        strength = {"kept": r["kept"], "gain": r["gain"], "hold": r["hold"], "weak": r["weak"], "guesses": guesses}
         if r["up"] is not None:
             lock.update(up=r["up"], walls=r["walls"], infill=shells.infill, top=shells.top, bottom=shells.bottom)
     with stage(share, 1.0):
@@ -58,6 +62,38 @@ def quick_print(goal: str = "strong", carry: str = "unsure", profile: dict | Non
     if not out["options"]:
         raise ValueError(out.get("explanation") or "Nothing could be checked.")
     return {"ask": False, "option": out["options"][0], "strength": strength, "result": out}
+
+
+AS_IT_CAME = {"up": [0.0, 0.0, 1.0], "layer_height": 0.2, "walls": 2, "infill": 0.15, "top": 5, "bottom": 3}  # a slicer's defaults
+
+
+def _plan_row(option: dict) -> dict:
+    return {k: option[k] for k in ("up", "minutes", "total_g", "support_g", "walls", "infill", "layer_height")}
+
+
+def quick_compare(profile: dict | None = None, carry: str = "unsure", hold: dict | None = None, faces: dict | None = None,
+                  goals: list[str] | None = None) -> dict:
+    """What the goals cost next to each other: ``{"as_it_came": row, "goals": {goal: row}}``, a row being {up, minutes,
+    total_g, support_g, walls, infill, layer_height}. ``as_it_came``: the way it lies in the file with a slicer's usual
+    settings. ``profile``, ``carry``, ``hold`` and ``faces`` as in ``quick_print``; ``goals``: only these (an empty list:
+    just ``as_it_came``, which is quick)."""
+    d = dict(profile or {})
+    d.pop("goal", None)
+    p = Profile.from_dict(d)
+    want = ["strong", "quality", "light", "fast"] if goals is None else list(goals)
+    out = {"as_it_came": None, "goals": {}}
+    with stage(0.0, 0.2 if want else 1.0):
+        r = _strength.optimize(goal="balanced", depth="fast", profile=d,
+                               constraints={"material": p.material_id, "nozzle": p.nozzle, **AS_IT_CAME})
+    if r["options"]:
+        out["as_it_came"] = _plan_row(r["options"][0])
+    for i, goal in enumerate(want):
+        with stage(0.2 + 0.8 * i / len(want), 0.2 + 0.8 * (i + 1) / len(want)):
+            q = quick_print(goal, carry, d, hold, faces)
+            if q["ask"]:  # good for all the likely holds: the user is only comparing
+                q = quick_print(goal, carry, d, {"any": True}, faces)
+        out["goals"][goal] = _plan_row(q["option"])
+    return out
 
 
 def quick_design(up, profile: dict | None = None, findings: list[dict] | None = None, weak: dict | None = None) -> dict:
@@ -78,3 +114,15 @@ def quick_design(up, profile: dict | None = None, findings: list[dict] | None = 
         if e.get("intent"):
             _load._cad_refs(e["intent"])
     return out
+
+
+def print_lines(up, profile: dict | None = None, settings: dict | None = None) -> dict:
+    """The print as lines, layer by layer, for the 3D preview when there is no G-code (layerview.print_lines)."""
+    from ..checks import orient
+    from ..layerview import print_lines as lines
+    from ..placement import print_rotation
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    rotation, _ = print_rotation(s.mesh, up, p.printer["bed"], _orient._moving(p))
+    return lines(orient(s.mesh, rotation), p, dict(settings or {}))

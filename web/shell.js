@@ -180,6 +180,7 @@ export function startShell(root, { store = createStore(), saving = autosave(stor
       onGo: navigate,
     });
     rail.classList.add("rail");
+    screen.dataset.mode = s.mode; // Quick print has two steps: a rail for them would only take room (shell.css)
     const title = h("h1", { tabindex: "-1", id: "step-title" }, t(`step.${s.step}.label`));
     const body = h("div", { class: "panel-body" });
     stageUi.replaceChildren();
