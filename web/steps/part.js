@@ -175,8 +175,8 @@ registerStep("part", {
         h("h2", {}, t("part.drop")),
         Button({ label: view.mode === "error" ? t("part.tryAnother") : t(several ? "part.chooseSeveral" : "part.choose"), variant: "primary", onClick: () => input.click() }),
         h("span", { class: "ui-hint" }, t(store.get().mode === "tools" ? "part.formatsTools" : "part.formats")),
-        several && h("span", { class: "ui-hint" }, t("part.several")),
-        several && plateParts() > 0 && Button({ label: t("part.backToPlate", { count: plateParts() }), variant: "ghost", onClick: () => go("plate") }));
+        ...(several ? [h("span", { class: "ui-hint" }, t("part.several"))] : []),
+        ...(several && plateParts() > 0 ? [Button({ label: t("part.backToPlate", { count: plateParts() }), variant: "ghost", onClick: () => go("plate") })] : []));
     }
     const samples = Button({ label: t("part.samples"), variant: "secondary", onClick: () => openSamples(samples, services, (name, bytes) =>
       loadPart({ name, bytes, store, go, services, rerender: services.rerender }), store.get().mode === "tools") });
