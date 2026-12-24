@@ -247,3 +247,19 @@ def test_retraction_calibration_part():
     assert "towers" in r["how"].lower()
     mesh = load_stl(r["stl"])
     assert mesh.face_count > 40 and mesh.volume() > 1500
+
+
+def test_advice_fits_the_material_and_the_printer():
+    """PLA on an open printer gets no enclosure advice meant for ABS; ABS still does (T-766)."""
+    def texts(symptom, material, printer="bambu_a1"):
+        r = api.diagnose(symptom, profile={"printer": printer, "material": material}, findings=[])
+        fixes = [*r["fixes"], *(f for c in r["ranked_causes"] for f in c["fixes"])]
+        assert not any("for" in f for f in fixes)
+        return " ".join([r["why"], *(f["text"] for f in fixes), *(c["title"] + c["why"] for c in r["ranked_causes"])])
+
+    for symptom in ("warped_corner", "came_loose", "layer_split"):
+        pla, abs_ = texts(symptom, "pla"), texts(symptom, "abs")
+        assert not any(w in pla for w in ("ABS", "ASA", "enclosure", "glue")), pla
+        assert "closed enclosure" in abs_
+        assert "drafts" in pla
+    assert "side fan" in texts("warped_corner", "pla", "bambu_p1s")

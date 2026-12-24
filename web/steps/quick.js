@@ -22,9 +22,12 @@ import { DEPENDS as ANALYSE_DEPENDS } from "./analyse.js";
 import { currentCheck, downloadGcode, export3mf, minutes, prepareGcode, settingRows } from "./done.js";
 import { describe } from "./holds.js";
 import { simProfile } from "./simulate.js";
+import { formatLayerHeight } from "./format.js";
 import { answered, environmentOf, QUESTIONS, suggestMaterial } from "./materialhelp.js";
 import { putEdits, restoreBase } from "./quickedits.js";
-import { changeRows, gcodeMinutes, lastSetup, liesKey, rememberSetup, safeFixes, stoppers, whyLine } from "./quicklogic.js";
+import { hideLayers, layersBar } from "./printlayers.js";
+import { toPrinter } from "./toprinter.js";
+import { changeRows, gcodeMinutes, lastSetup, liesKey, rememberSetup, safeFixes, stoppers, whyBetter, whyLine } from "./quicklogic.js";
 
 export const DEPENDS = ["model", "profile", "goal", "environment", "quick"];
 const GOALS = ["strong", "quality", "light", "fast"];
@@ -47,6 +50,8 @@ let markers = [];
 let help = null; // {answers, have}: the material questions while they are open (T-775)
 let moreOpen = false; // "More choices" stays open across re-renders
 let shownOffer = null; // the offered change that shows on the part now
+let detailsOpen = false; // "Show details" stays open across re-renders
+let compared = null; // {key, rows | null while working, error}: the goals side by side for these choices
 let shared = null; // the page's services, for the button in the panel's foot
 
 const depsKey = (store) => JSON.stringify(store.deps(...DEPENDS));
@@ -117,7 +122,9 @@ async function make(store, services) {
     store.set({ option: r.option, exportOff: [], pauses: [], boxes: [], copies: 1, pending: [], accepted: [] }, { undoable: false });
     const { check } = await currentCheck(store, services);
     if (run !== me) return;
-    let out = { option: r.option, strength: r.strength, result: r.result, check, changes: null, on: [], refused: [] };
+    const { as_it_came: came } = await services.engine.call("quick_compare", { profile: { ...conditions, ...setup }, goals: [] });
+    if (run !== me) return;
+    let out = { option: r.option, strength: r.strength, result: r.result, check, came, changes: null, on: [], refused: [] };
     if (change) {
       at("design");
       show();
@@ -176,7 +183,7 @@ async function slice(store, services) {
   try {
     const res = await prepareGcode(store, services);
     if (gcode !== mine) return;
-    Object.assign(mine, res?.state === "ready" ? { state: "ready", minutes: gcodeMinutes(res.gcode) } : { state: "fallback", reason: res?.reason });
+    Object.assign(mine, res?.state === "ready" ? { state: "ready", minutes: gcodeMinutes(res.gcode), text: res.gcode } : { state: "fallback", reason: res?.reason });
   } catch {
     if (gcode === mine) Object.assign(mine, { state: "fallback", reason: "failed" });
   }
@@ -281,6 +288,7 @@ function choices({ body, store, services, openRoute }) {
     onChange: (g) => patch({ goal: g, quickHold: null }) });
   cards.classList.add("step-goal-cards");
   cards.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `quick-goal-${el.dataset.value}`; });
+  const strong = s.goal === "strong";
   const carry = SegmentedControl({ label: t("quick.carry"), value: s.carry, options: CARRY.map((c) => ({ value: c, label: t(`quick.carry.${c}`) })),
     onChange: (c) => patch({ carry: c, quickHold: null }) });
   carry.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `quick-carry-${el.dataset.value}`; });
@@ -309,19 +317,19 @@ function choices({ body, store, services, openRoute }) {
   change.dataset.role = "quick-may-change";
   change.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `quick-change-${el.dataset.value}`; });
   const more = Disclosure({ label: t("quick.more"), summary: t(`quick.more.${mayChange}`), open: moreOpen, onToggle: (on) => { moreOpen = on; },
-    content: h("div", { class: "step-group" }, h("div", { class: "ui-label" }, t("quick.change.ask")), change, h("p", { class: "ui-hint" }, t(`quick.change.${mayChange}.line`))) });
+    content: h("div", { class: "step-group" }, h("div", { class: "ui-label" }, t("quick.change.ask")), change, h("p", { class: "ui-hint" }, t(`quick.change.${mayChange}.line`)),
+      strong ? null : [h("div", { class: "ui-label" }, t("quick.carry")), carry],
+      h("p", { class: "ui-hint" }, t("quick.unlisted"), " ", h("button", { type: "button", class: "ui-link", onclick: () => openRoute("settings") }, t("quick.toSettings")))) });
   more.dataset.role = "quick-more";
   const field = (label, el) => h("div", { class: "step-field" }, h("div", { class: "step-sub" }, label), el);
 
   body.append(
     h("div", { class: "step-group" }, h("div", { class: "ui-label" }, t("setup.goal")), cards),
-    h("div", { class: "step-group" }, h("div", { class: "ui-label" }, t("quick.carry")), carry),
+    ...(strong ? [h("div", { class: "step-group" }, h("div", { class: "ui-label" }, t("quick.carry")), carry)] : []), // only Strong turns on it
     h("div", { class: "step-group" }, h("div", { class: "ui-label" }, t("quick.with")),
       field(t("setup.printer"), printer),
       h("div", { class: "step-row-two" }, field(t("setup.material"), material), field(t("setup.nozzle"), nozzle)),
-      help ? materialHelp({ store, services }, setup, patch) : null,
-      h("p", { class: "ui-hint" }, t("quick.unlisted"), " ",
-        h("button", { type: "button", class: "ui-link", onclick: () => openRoute("settings") }, t("quick.toSettings")))), more);
+      help ? materialHelp({ store, services }, setup, patch) : null), more);
   if (error) body.append(h("p", { class: "drop-error", role: "alert" }, t("quick.failed", { reason: error })));
 }
 
@@ -383,7 +391,42 @@ function changesView(store, services, r) {
   return out;
 }
 
-function resultView({ body, store, go, services, openRoute }, r) {
+/** The four goals next to each other, worked out when the user asks: time and plastic decide between them. */
+function compareView({ store, services }, r) {
+  const s = store.get();
+  const p = s.profile;
+  const key = JSON.stringify([store.deps("model", "profile", "environment"), s.carry, s.quickHold]);
+  const mine = compared?.key === key ? compared : null;
+  const start = async () => {
+    const me = compared = { key, rows: null, error: null };
+    services.rerender();
+    try {
+      const { constant_load: _c, repeated_load: _r, uses: _u, ...conditions } = optimizeArgs({ ...s, noLoads: true }).profile;
+      me.rows = (await services.engine.call("quick_compare", { profile: { ...conditions, printer: p.printer, material: p.material, nozzle: p.nozzle },
+        carry: s.carry, hold: s.quickHold, faces: facesArg(s), goals: GOALS.filter((g) => g !== s.goal) })).goals;
+    } catch (e) {
+      if (e instanceof Cancelled) { if (compared === me) compared = null; } else me.error = e.message;
+    }
+    services.rerender();
+  };
+  if (!mine) {
+    const el = Button({ label: t("quick.compare.open"), variant: "ghost", size: "small", disabled: Boolean(saving), onClick: start });
+    el.dataset.role = "quick-compare";
+    return el;
+  }
+  if (mine.error) return h("p", { class: "drop-error", role: "alert" }, t("quick.failed", { reason: mine.error }));
+  if (!mine.rows) return h("div", { class: "sim-running", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, t("quick.compare.working")));
+  const rows = { ...mine.rows, [s.goal]: r.option };
+  const cells = (o) => [h("td", { class: "num" }, minutes(o.minutes)), h("td", { class: "num" }, t("quick.grams", { g: Math.max(1, Math.round(o.total_g)) }))];
+  const use = (g) => { store.set({ goal: g, quickHold: null }, { undoable: false }); make(store, services); };
+  return h("table", { class: "quick-table", dataset: { role: "quick-compare-table" } }, h("caption", { class: "ui-label" }, t("quick.compare.title")),
+    h("thead", {}, h("tr", {}, h("th", {}), h("th", { scope: "col" }, t("done.sum.time")), h("th", { scope: "col" }, t("done.sum.plastic")), h("th", {}))),
+    h("tbody", {}, GOALS.map((g) => h("tr", { class: g === s.goal && "is-on" }, h("th", { scope: "row" }, t(`setup.goal.${g}`)), cells(rows[g]),
+      h("td", {}, g === s.goal ? t("quick.compare.yours") : h("button", { type: "button", class: "ui-link", "aria-label": t("quick.compare.useOf", { goal: t(`setup.goal.${g}`) }), onclick: () => use(g) }, t("quick.compare.use"))))),
+      r.came ? h("tr", { class: "is-came" }, h("th", { scope: "row" }, t("quick.compare.came")), cells(r.came), h("td", {})) : null));
+}
+
+function resultView({ body, stage, store, go, services }, r) {
   const s = store.get();
   const o = r.option;
   const material = s.catalog?.materials?.[o.material];
@@ -395,19 +438,26 @@ function resultView({ body, store, go, services, openRoute }, r) {
   body.append(h("div", { class: ["quick-verdict", stop.list.length ? "is-warn" : "is-ok"], role: "status", dataset: { role: "quick-verdict" } },
     h("h2", { class: "quick-title" }, t(stop.list.length ? "quick.look.title" : "quick.ready")),
     stop.list.length ? h("ul", {}, stop.list.map((x) => h("li", {}, x))) : null,
+    whyBetter(o, r.came, r.strength).map((m) => h("p", { class: "quick-better" }, h("b", {}, t(m.key, m.params)))),
     h("p", {}, t(whyLine(s.goal, r.strength)))));
 
   const time = ready?.minutes ?? o.minutes;
-  body.append(h("div", { class: "done-grid" },
+  body.append(h("div", { class: "done-grid quick-grid" },
     cell(t("done.sum.time"), ready?.minutes != null ? minutes(time) : t("quick.about", { time: minutes(time) }), "quick-time"),
     cell(t("done.sum.plastic"), t("quick.grams", { g: Math.max(1, Math.round(o.total_g)) })),
-    cell(t("quick.lies"), t(liesKey(o.up))),
-    cell(t("done.sum.walls"), t("done.sum.wallsValue", { walls: o.walls, infill: Math.round((o.infill ?? 0) * 100) }))));
+    cell(t("quick.lies"), t(liesKey(o.up)))));
   const fixes = safeFixes(settingRows(s, r.check));
   if (fixes.length) body.append(h("p", { dataset: { role: "quick-fixes" } }, t("quick.fixes", { list: fixes.map((k) => t(k)) })));
 
   body.append(...changesView(store, services, r));
 
+  const line = (label, value) => [h("dt", {}, label), h("dd", {}, value)];
+  const details = Disclosure({ label: t("quick.details"), open: detailsOpen, onToggle: (yes) => { detailsOpen = yes; },
+    content: h("div", { class: "step-group" }, h("dl", { class: "quick-details" },
+      line(t("quick.details.layer"), t("quick.details.mm", { mm: formatLayerHeight(o.layer_height) })), line(t("quick.details.walls"), String(o.walls)),
+      line(t("quick.details.infill"), t("quick.details.percent", { value: Math.round((o.infill ?? 0) * 100) })),
+      line(t("setup.material"), `${material?.name ?? o.material} · ${t("setup.nozzleMm", { size: o.nozzle })}`))) });
+  details.dataset.role = "quick-details";
   const again = () => { editing = true; services.preparePicker?.(); services.rerender(); };
   body.append(h("p", { class: "ui-hint" }, t((material?.heat_limit_c ?? 0) >= 80 ? "quick.material.warm" : "quick.material.cool", { material: material?.name ?? o.material, limit: Math.round(material?.heat_limit_c ?? 50) }), " ",
     h("button", { type: "button", class: "ui-link", onclick: again }, t("quick.change"))));
@@ -433,6 +483,10 @@ function resultView({ body, store, go, services, openRoute }, r) {
   if (noGcode && !stop.noFile) body.append(h("p", { class: "ui-hint", dataset: { role: "quick-no-gcode" } }, t(`quick.noGcode.${["too_big", "no_profile"].includes(gcode.reason) ? gcode.reason : "failed"}`)));
   if (saving) body.append(h("div", { class: "sim-running", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, saving)));
   if (error) body.append(h("p", { class: "drop-error", role: "alert" }, error));
+  if (!stop.noFile) body.append(toPrinter({ store, services, gcode: ready?.text ?? null, waiting: slicing }));
+  body.append(details, compareView({ store, services }, r));
+  const settings = Object.fromEntries(settingRows(s, r.check).map((x) => [x.key, x.value]));
+  layersBar({ stage, services }, { key: `${depsKey(store)}|${JSON.stringify(settings)}|${r.on.join()}`, up: o.up, profile: simProfile(s, o), settings, gcode: ready?.text ?? null, waiting: slicing });
   body.append(h("div", { class: "row" }, Button({ label: t("quick.again"), variant: "ghost", onClick: again }),
     Button({ label: t("quick.nextPart"), variant: "ghost", onClick: () => go("part") })));
 }
@@ -472,6 +526,7 @@ registerStep("quick", {
       return;
     }
     const waiting = asking(store);
+    if (run || waiting || editing || !fresh(store)) hideLayers(services);
     if (!waiting) services.picker.setRegionColors(() => null);
     if (run) {
       run.card = ProgressCard({ title: t("quick.running"), stages: run.stages.map((k) => t(`quick.stage.${k}`)), onCancel: () => services.engine.cancel() });
@@ -495,6 +550,7 @@ registerStep("quick", {
   leave({ services }) {
     markers = [];
     shownOffer = null;
+    hideLayers(services);
     services.stage.clearGhosts();
     services.picker.setRegionColors(() => null);
   },

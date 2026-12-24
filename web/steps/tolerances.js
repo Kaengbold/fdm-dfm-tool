@@ -40,6 +40,17 @@ let mode = "round"; // round | gaps | mate
 
 const upOf = (s) => (s.mode === "tools" ? TOOLS_UP : s.option?.up ?? [0, 0, 1]);
 /** Where the batch is confirmed: Problems, or in the Tools mode the Tools step (T-661). */
+/** "Added, review it": goes once the user reviews it, or once nothing is waiting any more (applied, undone). */
+export function addedToast(store, services) {
+  const close = showToast({ message: t(store.get().mode === "tools" ? "tol.addedTools" : "tol.added"),
+    action: { label: t("tol.review"), onClick: () => services.go?.(reviewStep(store.get())) } });
+  const off = store.subscribe((s) => {
+    if (s.step !== reviewStep(s) && s.pending.some((p) => String(p.id).startsWith("tol:"))) return;
+    close();
+    off();
+  });
+}
+
 export const reviewStep = (s) => (s.mode === "tools" ? "workshop" : "problems");
 const profileOf = (s) => (s.mode === "tools" ? toolsProfile(s) : s.option ? simProfile(s, s.option) : optimizeArgs(s).profile);
 const featureOf = (region) => data?.features.find((f) => f.region === region) ?? null;
@@ -146,7 +157,7 @@ async function add(store, services, asSetting) {
       item = { id: `tol:${regions.join(",")}`, kind: "design", findingId: null, title: label, editIds: mine.map((e) => e.id), edits: mine };
     }
     store.set({ pending: [...store.get().pending.filter((p) => p.id !== item.id), item] });
-    showToast({ message: t(store.get().mode === "tools" ? "tol.addedTools" : "tol.added"), action: { label: t("tol.review"), onClick: () => services.go?.(reviewStep(store.get())) } });
+    addedToast(store, services);
   } catch (e) {
     if (!(e instanceof Cancelled)) error = e.message;
   } finally {

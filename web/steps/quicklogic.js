@@ -33,6 +33,23 @@ export function whyLine(goal, strength) {
   return strength.kept >= 0.8 ? "quick.why.strong" : "quick.why.compromise";
 }
 
+/** What this plan brings over printing the file as it came with a slicer's usual settings: at most two messages, the
+ * strongest first, and only differences big enough to notice (``came``: the engine's as_it_came row). */
+export function whyBetter(option, came, strength) {
+  if (!came) return [];
+  const out = [];
+  const x = strength?.gain;
+  if (x >= 1.3) out.push({ key: x >= 10 ? "quick.better.strongMuch" : "quick.better.strong", params: { x: Math.round(x * 10) / 10 } });
+  const support = (came.support_g ?? 0) - (option.support_g ?? 0);
+  if (support >= 1) out.push({ key: "quick.better.support", params: { g: Math.round(support) } });
+  const min = came.minutes - option.minutes;
+  if (min >= 2 && min >= 0.05 * came.minutes) out.push({ key: "quick.better.time", params: { count: Math.round(min) } });
+  const g = came.total_g - option.total_g;
+  if (g >= 1 && g >= 0.05 * came.total_g && support < 1) out.push({ key: "quick.better.plastic", params: { g: Math.round(g) } });
+  if (!out.length && liesKey(option.up) === "quick.lies.loaded") out.push({ key: "quick.better.same", params: {} });
+  return out.slice(0, 2);
+}
+
 const EDIT_TEXT = { short_bridge: "quick.change.teardrop", sharp_bed_corners: "quick.change.corners", elephant_foot: "quick.change.foot" };
 /** Design changes as the rows the user sees: one per kind of small change (eight rounded corners are one row), one per
  * title for the offered ones. [{key, title | text (message key), line, ids}] */

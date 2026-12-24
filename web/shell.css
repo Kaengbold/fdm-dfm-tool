@@ -41,6 +41,10 @@
 .app-screen[data-layout="options"] .compare > .panel-body { grid-area: 2 / 3; border-left: 1px solid var(--line); }
 .app-screen[data-layout="options"] .compare > .panel-foot { grid-area: 3 / 2 / 4 / -1; }
 
+.app-screen[data-mode="quick"] > .rail { display: none; }
+.app-screen[data-mode="quick"][data-layout="part"] { grid-template-columns: minmax(0, 1fr); }
+.app-screen[data-mode="quick"][data-layout="work"] { grid-template-columns: minmax(0, 1fr) var(--panel-w-quick); }
+
 .start .row { display: flex; gap: var(--s-3); }
 .part-pill[hidden] { display: none; }
 .screen-body h1:focus, .screen-body h1:focus-visible { outline: none; box-shadow: none; }  /* focus target, not a control */
@@ -59,3 +63,7 @@
 .help-list { margin: 0; padding-left: var(--s-4); display: grid; gap: var(--s-1); }
 .help-note { padding-top: var(--s-2); border-top: 1px solid var(--line); color: var(--text-2); }
 .help-report { color: var(--text-3); }
+
+/* boot.js: the app's scripts couldn't load. */
+.load-failed:not([hidden]) { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--s-3); background: var(--surface); color: var(--text); }
+.load-failed h2, .load-failed p { margin: 0; }

@@ -41,10 +41,17 @@
     <link rel="stylesheet" href="steps/quick.css" />
     <!-- three.js pinned with integrity: the browser refuses a library file that changed. -->
     <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"},"integrity":{"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js":"sha384-GY5FqjttLCFRt/McQbyaVdCk2O1IQtOeX8Py6NfD89BIAsIyJFRl4UgSXrk2vXAk","https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js":"sha384-aJoe4qqS/DgF2jh9njAuvA6QIveJYoCuYOfYjdFY8P3eawzmc9bEQ40jq2TvOyuP","https://cdn.jsdelivr.net/npm/manifold-3d@3.5.4/manifold.js":"sha384-EOsX2khT48LC7b2eu/O0+bqGUQLkJOEKF4hEN0VViSLPW7vZzAjlfczpBJmVQoSx"}}</script>
+    <script src="boot.js"></script>
     <script type="module" src="main.js"></script>
   </head>
   <body>
     <div class="app" id="app"></div>
+    <!-- Shown by boot.js when the app's scripts can't load; plain text because the message table may be what's missing. -->
+    <div class="load-failed" id="load-failed" role="alert" hidden>
+      <h2>FDM Check couldn't load</h2>
+      <p>Check your connection and try again.</p>
+      <button type="button" class="ui-btn ui-btn--primary">Try again</button>
+    </div>
     <div id="portal-root"></div>
   </body>
 </html>

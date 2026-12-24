@@ -11,6 +11,7 @@ import { openPopover3D } from "../ui/popover3d.js";
 import { registerStep } from "../shell.js";
 import { t } from "../i18n.js";
 import { describeHit, hitNormal } from "./pickinfo.js";
+import { forceEntry, MAX_NEWTONS } from "./force.js";
 
 const G = 9.81;
 
@@ -73,9 +74,13 @@ function openDraft(services, store, hit, existing = null) {
   const gizmo = services.openGizmo(point, normal, { direction: existing?.direction ?? null, onChange: (d) => { direction = d; },
     onDone: () => commit(), onCancel: () => closeDraft() });
   const units = [{ value: "N", label: "N" }, { value: "MPa", label: "MPa", ...(onFace ? {} : { reason: t("loads.mpaFaceOnly") }) }];
-  const field = NumberField({ label: t("loads.force"), value: existing ? Math.round(existing.newtons * 10) / 10 : "", units, autofocus: true, min: 0,
+  const entry = forceEntry(existing?.newtons ?? null, area);
+  const startUnit = existing?.unit === "MPa" && onFace && area > 0 ? "MPa" : "N";
+  const field = NumberField({ label: t("loads.force"), value: entry.show(startUnit), units, unit: startUnit, autofocus: true,
+    check: (text, unit) => ({ zero: t("loads.needForce"), big: t("loads.tooBig", { max: MAX_NEWTONS / 1000 }) }[entry.problem(text, unit)] ?? null),
+    onUnit: (text, from, to) => (to === "MPa" && !(onFace && area > 0) ? text : entry.show(to, text, from)),
     convert: (v, unit) => (unit === "MPa"
-      ? (onFace ? t("loads.mpaHint", { mpa: v, area: Math.round(area), n: Math.round(v * area) }) : t("loads.mpaFaceOnly"))
+      ? (onFace ? t("loads.mpaHint", { mpa: v, area: Math.round(area), n: Math.round(entry.newtons(String(v), unit) ?? 0) }) : t("loads.mpaFaceOnly"))
       : t("loads.kgHint", { kg: Math.round((v / G) * 10) / 10 })),
     onCommit: () => commit() });
   const ok = Button({ label: t("loads.ok"), variant: "primary", size: "small", onClick: () => commit() });
@@ -90,10 +95,9 @@ function openDraft(services, store, hit, existing = null) {
 
   function commit() {
     if (done) return;
-    const v = field.value;
-    if (v == null || !(v > 0)) { field.input.focus(); return; }
+    if (field.value == null || field.error) { field.input.focus(); return; }
     if (field.unit === "MPa" && !onFace) { field.input.focus(); return; }
-    const newtons = field.unit === "MPa" ? v * area : v;
+    const newtons = entry.newtons(field.input.value, field.unit);
     const dir = gizmo.direction();
     const { name } = existing ?? describeHit(hit);
     const load = { id: existing?.id ?? uid("load"), region: existing ? existing.region : hit.region,

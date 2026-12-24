@@ -104,7 +104,7 @@ registerStep("lighter", {
       return;
     }
     if (!loadsOf(s)) {
-      body.append(h("p", { class: "ui-hint" }, t("light.noLoads")), Button({ label: t("light.toHolds"), onClick: () => go("holds") }));
+      body.append(h("p", { class: "ui-hint" }, t("light.noLoads")), Button({ label: t("light.toHolds"), onClick: () => { store.set({ noLoads: false }); go("holds"); } }));
       return;
     }
     const target = o.target ?? 2;

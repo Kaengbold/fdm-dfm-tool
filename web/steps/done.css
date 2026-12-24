@@ -1,4 +1,9 @@
 /* Done step (T-562, plan §15.1). */
+.done-verdict { display: grid; gap: var(--s-1); justify-items: start; padding: var(--s-3) var(--s-4); border-radius: var(--r); background: var(--surface-sunken); }
+.done-verdict > b { font-size: var(--fs-lg); }
+.done-verdict > span { font-size: var(--fs-sm); }
+.done-verdict.is-ready { background: var(--good-soft); }
+.done-verdict.is-problems, .done-verdict.is-weak, .done-verdict.is-stale { background: var(--warn-soft); }
 .done-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2); }
 .done-cell { display: grid; gap: var(--s-1); padding: var(--s-2) var(--s-3); border-radius: var(--r); background: var(--surface-sunken); }
 .done-cell span { font-size: var(--fs-xs); color: var(--text-2); }

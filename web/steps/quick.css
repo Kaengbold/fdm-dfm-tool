@@ -25,3 +25,29 @@
 .quick-offer.is-on { background: var(--good-soft); }
 .quick-offer p { margin: 0; }
 .quick-offer .row { display: flex; gap: var(--s-2); }
+
+/* The layer preview's bar on the stage (printlayers.js). */
+.quick-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.layers-bar { position: absolute; right: var(--s-4); top: calc(var(--s-7) + var(--s-4)); display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); width: 280px;
+  padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-raised); }
+.layers-bar p { margin: 0; }
+.layers-bar__row { display: grid; gap: var(--s-1); width: 100%; }
+.layers-bar__row b { font-size: var(--fs-sm); }
+.layers-bar__row input { width: 100%; accent-color: var(--accent); }
+.layers-key { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-3); margin: 0; padding: 0; list-style: none; font-size: var(--fs-sm); color: var(--text-2); }
+.layers-key li { display: flex; align-items: center; gap: var(--s-1); }
+.layers-key span { width: 10px; height: 10px; border-radius: var(--r-sm); }
+
+.quick-better b { font-weight: var(--fw-bold); }
+.quick-details { display: grid; grid-template-columns: auto 1fr; gap: var(--s-1) var(--s-4); margin: 0; }
+.quick-details dt { color: var(--text-2); }
+.quick-details dd { margin: 0; }
+.quick-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.quick-table caption { text-align: left; padding-bottom: var(--s-1); }
+.quick-table th, .quick-table td { padding: var(--s-1) var(--s-2); text-align: left; border-top: 1px solid var(--line); font-weight: var(--fw-normal, 400); }
+.quick-table thead th { border-top: 0; color: var(--text-3); }
+.quick-table .is-on { background: var(--accent-soft); }
+.quick-table .is-came { color: var(--text-3); }
+.quick-steps { margin: 0; padding-left: var(--s-5); display: grid; gap: var(--s-1); }
+.quick-send { display: flex; gap: var(--s-2); }
+.quick-send input { flex: 1; min-width: 0; }

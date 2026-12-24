@@ -89,8 +89,8 @@ def test_flow_skips_strength_steps_for_quality_and_no_loads():
     """)
     assert out["all"] == ["part", "setup", "env", "holds", "loads", "details", "analyse", "options", "sim", "problems", "done"]
     assert out["quality"] == ["part", "setup", "env", "analyse", "options", "sim", "problems", "done"]
-    assert out["noLoads"] == ["part", "setup", "env", "holds", "analyse", "options", "sim", "problems", "done"]
-    assert out["nextFromEnvQuality"] == "analyse" and out["backFromAnalyseNoLoads"] == "holds"
+    assert out["noLoads"] == ["part", "setup", "env", "analyse", "options", "sim", "problems", "done"]
+    assert out["nextFromEnvQuality"] == "analyse" and out["backFromAnalyseNoLoads"] == "env"
     assert out["blocked"] == "step.part.needPart"
     assert out["rail"][:4] == ["done", "done", "current", "skipped"]
 

@@ -16,8 +16,14 @@ const REDO = ["m15 14 5-5-5-5", "M20 9H10a6 6 0 0 0 0 12h3"];
 const MOON = ["M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"];
 const ISSUES_URL = "https://github.com/Kaengbold/fdm-dfm-tool/issues";
 
-function openHelp() {
-  const steps = [
+/** Help for the mode the user is in: the detailed check's steps mean nothing in Tools or Quick print (T-771). */
+const HELP = {
+  quick: { intro: "help.introQuick", steps: [["step.part.label", "help.step.part"], ["help.quick.goalName", "help.quick.goal"], ["help.quick.resultName", "help.quick.result"]] },
+  tools: { intro: "help.introTools", steps: [["step.part.label", "help.step.part"], ["help.tools.pickName", "help.tools.pick"], ["help.tools.applyName", "help.tools.apply"]] },
+};
+
+function openHelp(mode) {
+  const steps = HELP[mode]?.steps.map(([name, text]) => [t(name), t(text)]) ?? [
     [t("step.part.label"), t("help.step.part")],
     [t("step.setup.label"), t("help.step.setup")],
     [t("step.env.label"), t("help.step.env")],
@@ -31,7 +37,7 @@ function openHelp() {
     [t("step.done.label"), t("help.step.done")],
   ];
   const body = h("div", { class: "help-body" },
-    h("p", { class: "help-intro" }, t("help.intro")),
+    h("p", { class: "help-intro" }, t(HELP[mode]?.intro ?? "help.intro")),
     h("p", { class: "help-intro" }, t("help.modes")),
     h("h3", { class: "help-heading" }, t("help.stepsTitle")),
     h("ol", { class: "help-steps" }, steps.map(([name, text]) =>
@@ -92,6 +98,7 @@ export function startShell(root, { store = createStore(), saving = autosave(stor
   stageEl.append(stageUi);
   root.replaceChildren(header.el, screen);
 
+  let declined = null; // the inputs "Not now" was said for: asked again only once something else changes (T-770)
   let returnTo = null; // downstream step the user jumped back from (T-610)
   const ANALYSE_IDX = STEPS.indexOf(step("analyse"));
 
@@ -116,13 +123,14 @@ export function startShell(root, { store = createStore(), saving = autosave(stor
     const stale = store.isStale("optimize") || store.isStale("simulate");
     const leavingUpstream = fromIdx < ANALYSE_IDX && (toIdx > fromIdx);
     const jumpingDownstream = toIdx >= ANALYSE_IDX;
-    if (leavingUpstream && stale && services.rerunAll && (returnTo || jumpingDownstream)) {
+    const inputs = JSON.stringify(store.deps("model", "profile", "goal", "environment", "loads", "depth", "option"));
+    if (leavingUpstream && stale && inputs !== declined && services.rerunAll && (returnTo || jumpingDownstream)) {
       const dest = jumpingDownstream ? target : returnTo;
       openModal({
         title: t("nav.rerunTitle"),
         body: t("nav.rerunBody", { step: t(`step.${dest}.label`) }),
         actions: [
-          { label: t("nav.rerunLater"), variant: "ghost", onClick: () => go(target) },
+          { label: t("nav.rerunLater"), variant: "ghost", onClick: () => { declined = inputs; go(target); } },
           { label: t("nav.rerunNow"), variant: "primary", onClick: () => {
             returnTo = null;
             services.rerunAll({ store, go, services, returnStep: dest });
@@ -172,6 +180,7 @@ export function startShell(root, { store = createStore(), saving = autosave(stor
       onGo: navigate,
     });
     rail.classList.add("rail");
+    screen.dataset.mode = s.mode; // Quick print has two steps: a rail for them would only take room (shell.css)
     const title = h("h1", { tabindex: "-1", id: "step-title" }, t(`step.${s.step}.label`));
     const body = h("div", { class: "panel-body" });
     stageUi.replaceChildren();
@@ -240,7 +249,7 @@ export function startShell(root, { store = createStore(), saving = autosave(stor
     const settings = Button({ label: t("shell.settings"), variant: "ghost", iconPath: GEAR, onClick: () => openRoute("settings") });
     const theme = Button({ iconPath: MOON, variant: "ghost", title: t("shell.theme"), onClick: () => theme.setAttribute("aria-pressed", String(toggleTheme())) });
     theme.setAttribute("aria-pressed", String(document.documentElement.dataset.theme === "dark"));
-    const help = Button({ label: t("shell.help"), variant: "ghost", onClick: openHelp });
+    const help = Button({ label: t("shell.help"), variant: "ghost", onClick: () => openHelp(route === "flow" ? store.get().mode : null) });
     const el = h("header", { class: "app-header" }, brand, workflow, pill, h("span", { class: "ui-grow" }), undo, redo, exportBtn, settings, theme, help);
     brand.addEventListener("click", () => {
       const s = store.get();

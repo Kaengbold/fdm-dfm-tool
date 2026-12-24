@@ -8,7 +8,7 @@ export const STEPS = [
   { id: "part", layout: "part", modes: ["optimize", "tools", "quick"] },
   { id: "setup", layout: "work", uses: ["model"] },
   { id: "env", layout: "work", uses: ["model", "profile"] },
-  { id: "holds", layout: "work", uses: ["model"], skipWhen: (s) => s.goal === "quality" },
+  { id: "holds", layout: "work", uses: ["model"], skipWhen: (s) => s.goal === "quality" || s.noLoads },
   { id: "loads", layout: "work", uses: ["model", "loads"], skipWhen: (s) => s.goal === "quality" || s.noLoads },
   { id: "details", layout: "work", uses: ["loads"], skipWhen: (s) => s.goal === "quality" || s.noLoads },
   { id: "analyse", layout: "work", uses: ["model", "profile", "goal", "environment", "loads", "depth"], result: "optimize" },
@@ -59,7 +59,7 @@ export function canLeave(id, state) {
   switch (id) {
     case "part": return state.part ? null : "step.part.needPart";
     case "setup": return state.profile.printer ? null : "step.setup.needPrinter";
-    case "holds": return state.holds.length || state.noLoads ? null : "step.holds.needHold";
+    case "holds": return state.holds.length ? null : "step.holds.needHold";
     case "loads": return state.loads.length ? null : "step.loads.needLoad";
     case "analyse": return state.optimized ? null : "step.analyse.needRun";
     case "options": return state.option ? null : "step.options.needOption";

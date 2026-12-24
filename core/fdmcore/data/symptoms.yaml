@@ -47,10 +47,14 @@ symptoms:
           answers: {where_lifted: [sharp_corners], enclosure_state: [open_or_draft]}
           gcode: [fan_on_first_layers, fan_high_for_material, bed_temp_low]
           spot: [base_corner, warp_corner, on_bed]
-        why: ABS, ASA, PC and nylon shrink hard as they cool; in open room air the upper layers pull the corners right off the plate.
+        why: Plastic shrinks as it cools; in open room air or a draft the upper layers pull the corners right off the plate.
         fixes:
           - domain: process
-            text: Print ABS, ASA, PC or nylon in a closed enclosure (45–60 °C inside) and keep drafts away from open printers.
+            for: {warp_risk: [medium, high]}
+            text: This material shrinks a lot. Print it in a closed enclosure (45–60 °C inside) and keep drafts away.
+          - domain: process
+            for: {warp_risk: [low]}
+            text: Keep drafts away from the printer (open windows, fans, air conditioning).
           - domain: slicer
             text: Add an outer brim or mouse ears, use gyroid infill (fewer walls and less infill), and keep the part fan off for the first 3–4 layers.
             settings: {brim_type: outer_only, brim_width: "8", sparse_infill_pattern: gyroid, close_fan_the_first_x_layers: "3"}
@@ -72,7 +76,11 @@ symptoms:
             text: Turn off the part fan for the first 3–4 layers, and lower or turn off the side auxiliary fan for large flat parts.
             settings: {close_fan_the_first_x_layers: "4"}
           - domain: process
-            text: On printers with a side aux fan (like Bambu P1S/X1C), turn the aux fan down to 0–30% for PLA/PETG flat bases and 0% for ABS/ASA.
+            for: {aux_fan: true, warp_risk: [low]}
+            text: Turn the printer's side fan (aux fan) down to 0–30% for parts with a big flat base.
+          - domain: process
+            for: {aux_fan: true, warp_risk: [medium, high]}
+            text: Turn the printer's side fan (aux fan) off for this material.
         calibration: [warping]
       - id: bed_grip_or_plate
         title: Build plate grip was too weak (finger oils, cool bed, or small base)
@@ -85,7 +93,10 @@ symptoms:
         why: Skin oils on PEI plates or a bed set too cool stop the first layer from gripping before shrinkage even builds up.
         fixes:
           - domain: process
-            text: Wash the plate with warm water and plain dish soap, rinse well, and don't touch the print area; use glue stick for ABS/ASA/PC/nylon.
+            text: Wash the plate with warm water and plain dish soap, rinse well, and don't touch the print area.
+          - domain: process
+            for: {warp_risk: [medium, high]}
+            text: Put glue stick on the plate; this material needs the extra grip.
           - domain: slicer
             text: Add an 8 mm outer brim and slow the first layer down to 25 mm/s.
             settings: {brim_type: outer_only, brim_width: "8", initial_layer_speed: "25"}
@@ -95,8 +106,11 @@ symptoms:
       text: Add a brim or mouse ears, use fewer walls and less infill (or gyroid infill), and keep the fan off for
         the first 3-4 layers.
     - domain: process
-      text: Clean the plate with dish soap and warm water, use glue for ABS / ASA / PC / nylon, and print those in
-        an enclosure (45-60 °C inside).
+      for: {warp_risk: [medium, high]}
+      text: Clean the plate with dish soap and warm water, use glue, and print in an enclosure (45-60 °C inside).
+    - domain: process
+      for: {warp_risk: [low]}
+      text: Clean the plate with dish soap and warm water, and keep drafts away from the printer.
     - domain: geometry
       text: Round the base corners (3 mm or more), or add relief slots every 40-60 mm along long thick bases.
     rules: [warping, small_bed_contact, enclosure_recommended, setup_plate_too_sticky, bed_adhesion]
@@ -170,7 +184,11 @@ symptoms:
             text: Turn off the part fan for the first 3 layers and add an 8 mm outer brim.
             settings: {close_fan_the_first_x_layers: "3", brim_type: outer_only, brim_width: "8"}
           - domain: process
-            text: Keep drafts off the bed, use an enclosure for ABS/ASA/PC/nylon, and turn down the side aux fan.
+            for: {warp_risk: [medium, high]}
+            text: Print this material in a closed enclosure, keep drafts off the bed, and turn the side fan (aux fan) off if there is one.
+          - domain: process
+            for: {warp_risk: [low]}
+            text: Keep drafts off the bed, and turn down the side fan (aux fan) if there is one.
         calibration: [warping]
       - id: grid_infill_collision
         title: Nozzle clipped crossing infill lines and knocked the part over
@@ -347,8 +365,8 @@ symptoms:
     group: walls
     looks_like: Horizontal cracks along layer lines, or the part snaps cleanly along a layer
     svg: layer_split.svg
-    why: Layers bond only where the hot line melts into the one below. Tall thin walls cool fast in open air (most of
-      all ABS, ASA, PC, nylon), shrink, and pull the layers apart; thick layers and wet filament bond worse too.
+    why: Layers bond only where the hot line melts into the one below. Tall thin walls cool fast in open air,
+      shrink, and pull the layers apart; thick layers and wet filament bond worse too.
     questions:
       - id: how_split
         prompt: Did it crack on the printer, or break when you used it?
@@ -371,10 +389,14 @@ symptoms:
           answers: {how_split: [on_printer]}
           gcode: [fan_high_for_material, aux_fan_high]
           spot: [heat_cold, area_jump]
-        why: High-shrink plastics (ABS, ASA, PC, nylon) contract strongly as they cool; without warm enclosed air, shrinkage stress pulls horizontal cracks right open.
+        why: Plastic shrinks as it cools. When a wall cools quickly, that pull can open cracks between the layers.
         fixes:
           - domain: process
-            text: Print ABS, ASA, PC and nylon in a closed enclosure (preheated to 45–60 °C) and keep drafts away.
+            for: {warp_risk: [medium, high]}
+            text: Print this material in a closed enclosure (preheated to 45–60 °C) and keep drafts away.
+          - domain: process
+            for: {warp_risk: [low]}
+            text: Keep drafts away from the printer (open windows, fans, air conditioning).
           - domain: slicer
             text: Lower part cooling fan speed, raise nozzle temperature by 5–10 °C, and add more wall loops.
             settings: {wall_loops: "4"}
@@ -420,7 +442,11 @@ symptoms:
       text: Print 5-10 °C hotter, use wider lines (0.6 mm on a 0.4 nozzle), less part cooling, and layers no
         thicker than 0.75 × the nozzle.
     - domain: process
-      text: Print ABS / ASA / PC / nylon in an enclosure and out of drafts; dry the filament.
+      for: {warp_risk: [medium, high]}
+      text: Print in an enclosure and out of drafts; dry the filament.
+    - domain: process
+      for: {warp_risk: [low]}
+      text: Keep drafts away from the printer; dry the filament.
     - domain: geometry
       text: Thicken tall thin walls or add ribs; turn the part so the load runs along the layers, not across them.
     rules: [enclosure_recommended, setup_layer_too_thick, dry_filament, weak_upright_pin, thin_neck, tall_thin_feature]

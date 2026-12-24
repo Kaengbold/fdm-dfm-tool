@@ -139,6 +139,11 @@ export function createStore(initial = initialState()) {
       const r = results.get(name);
       return Boolean(r) && Object.entries(r.deps).some(([k, n]) => revisions[k] !== n);
     },
+    /** Which inputs changed since the result was made (their revision keys), [] when it's fresh or missing. */
+    staleInputs(name) {
+      const r = results.get(name);
+      return r ? Object.entries(r.deps).filter(([k, n]) => revisions[k] !== n).map(([k]) => k) : [];
+    },
     /** What autosave writes: inputs only (results are recomputed). */
     toJSON: () => structuredClone(state),
     load(saved) {

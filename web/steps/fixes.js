@@ -138,19 +138,29 @@ export function applySettings(option, pending) {
   return { ...option, ...numbers, settings, fixed: [...fixed] };
 }
 
-/** A finding's status in the list: accepted, new (a change brought it in), fixed (its slicer fix is in the
- * option), pending (a fix waits in the batch) or open. */
-export function statusOf(finding, { option, accepted = [], newIds = [], pending = [] }) {
+/** Findings Simulation's warping run can confirm: it counts the settings in (brim, bed heat…), the shape check can't. */
+const WARP_RULES = new Set(["warping", "bed_adhesion"]);
+
+/** A finding's status in the list: accepted, new (a change brought it in), added (its slicer fix is in the option, but
+ * nothing has checked yet that it helps, T-767), fixed (the simulations ran with that setting and the problem is gone),
+ * pending (a fix waits in the batch) or open. ``warpBad``: what a fresh Simulation says about warping (null: not run). */
+export function statusOf(finding, { option, accepted = [], newIds = [], pending = [], warpBad = null }) {
   const id = finding.finding_id;
   if (accepted.includes(id)) return "accepted";
-  if ((option?.fixed ?? []).includes(id)) return "fixed";
+  if ((option?.fixed ?? []).includes(id)) {
+    if (warpBad == null || !WARP_RULES.has(finding.rule)) return "added";
+    return warpBad ? "open" : "fixed";
+  }
   if (newIds.includes(id)) return "new";
   if (pending.some((p) => p.findingId === id)) return "pending";
   return "open";
 }
 
-/** Problems still to look at: not info, not fixed or accepted. */
-export const openProblems = (findings, ctx) => findings.filter((f) => f.severity !== "info" && !["fixed", "accepted"].includes(statusOf(f, ctx)));
+/** Are all of a slicer fix's settings in the option already? Then it has no second Add. */
+export const settingIn = (fix, option) => Boolean(fix.settings) && Object.entries(fix.settings).every(([k, v]) => String(option?.settings?.[k]) === String(v));
+
+/** Problems still to look at: not info, no fix in place, not accepted. */
+export const openProblems = (findings, ctx) => findings.filter((f) => f.severity !== "info" && !["added", "fixed", "accepted"].includes(statusOf(f, ctx)));
 
 /**
  * Which findings after a change are new: per rule, findings beyond the count before, taking those whose id wasn't
@@ -171,16 +181,19 @@ export function newProblems(before, after) {
   return out;
 }
 
-/** How many problems a batch fixed: the ones gone after the change (rules' counts that went down, info left out),
- * plus the ones still found that a confirmed slicer setting now takes care of (the check can't see settings). */
-export function fixedCount(before, after, pending = []) {
+/** How many problems a batch fixed: only the ones gone after the change (rules' counts that went down, info left out). */
+export function fixedCount(before, after) {
   const count = (list) => list.reduce((m, f) => (f.severity === "info" ? m : m.set(f.rule, (m.get(f.rule) ?? 0) + 1)), new Map());
   const n0 = count(before), n1 = count(after);
   let fixed = 0;
   for (const [rule, n] of n0) fixed += Math.max(0, n - (n1.get(rule) ?? 0));
+  return fixed;
+}
+
+/** How many problems still found got a slicer setting in the batch: added, not proven (T-767). */
+export function settingsAdded(after, pending = []) {
   const still = new Set(after.map((f) => f.finding_id));
-  const bySetting = new Set(pending.filter((p) => p.kind === "setting" && still.has(p.findingId)).map((p) => p.findingId));
-  return fixed + bySetting.size;
+  return new Set(pending.filter((p) => p.kind === "setting" && still.has(p.findingId)).map((p) => p.findingId)).size;
 }
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

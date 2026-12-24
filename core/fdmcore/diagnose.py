@@ -58,6 +58,22 @@ def list_symptoms(
     return {"symptoms": items, "groups": groups}
 
 
+def _fixes_for(fixes: list[dict[str, Any]] | None, profile: Profile) -> list[dict[str, Any]]:
+    """The fixes that apply to this printer and material: advice for ABS only confuses someone printing PLA.
+
+    ``for`` on a fix names what it needs: ``warp_risk`` (a list, from the material) and ``aux_fan`` (the printer).
+    """
+    out = []
+    for fix in fixes or []:
+        need = fix.get("for") or {}
+        if "warp_risk" in need and profile.material.get("warp_risk", "low") not in need["warp_risk"]:
+            continue
+        if "aux_fan" in need and bool(profile.printer.get("aux_fan")) is not need["aux_fan"]:
+            continue
+        out.append({k: v for k, v in fix.items() if k != "for"})
+    return out
+
+
 def _combo_hit(combo: str, profile: Profile) -> tuple[float, dict[str, Any] | None]:
     """Evaluate printer + material interaction signals (open+warping, PLA in closed box, abrasive+brass)."""
     printer = profile.printer
@@ -298,7 +314,7 @@ def rank_causes(
             "confidence_message": conf_msg,
             "reasons": [format_message(m) for m in reason_msgs],
             "reason_messages": reason_msgs,
-            "fixes": list(cause.get("fixes") or []),
+            "fixes": _fixes_for(cause.get("fixes"), profile),
             "calibration": list(cause.get("calibration") or []),
             "matched_rules": matched_rules,
             "matched_gcode": matched_gcode,
@@ -425,7 +441,7 @@ def diagnose_print(
         "symptom": symptom,
         "label": entry["label"],
         "why": entry["why"],
-        "fixes": entry["fixes"],
+        "fixes": _fixes_for(entry["fixes"], profile),
         "sources": entry["sources"],
         "on_your_part": on_your_part,
         # Expanded diagnosis fields (T-693+)

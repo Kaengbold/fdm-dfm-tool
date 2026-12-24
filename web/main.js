@@ -178,7 +178,10 @@ async function preparePicker() {
   // Once an option is chosen the part stands the way it prints (T-585); picking maps points as loaded, so not there.
   const up = !on && turned(s) ? s.option?.up ?? null : null;
   services.stage.printUp = up;
-  if (s.step !== "options" && JSON.stringify(services.stage.oriented ?? null) !== JSON.stringify(up)) services.stage.orient(up);
+  if (s.step !== "options" && JSON.stringify(services.stage.oriented ?? null) !== JSON.stringify(up)) {
+    services.stage.orient(up);
+    services.stage.view("fit"); // the turned part reaches elsewhere than the loaded one: keep all of it in view
+  }
 }
 services.preparePicker = preparePicker;
 /** The note beside the camera bar while the part is turned to print: how it is turned. */
@@ -186,7 +189,8 @@ function turnedNote(s) {
   if (!turned(s) || !s.option?.up || picks(s)) return null;
   const note = document.createElement("span");
   note.className = "stage-turned";
-  note.textContent = t("camera.turned", { orientation: s.step === "quick" ? t(liesKey(s.option.up)) : s.option.orientation ?? t("sim.custom") });
+  if (liesKey(s.option.up) === "quick.lies.loaded") note.textContent = t("camera.asLoaded");
+  else note.textContent = t("camera.turned", { orientation: s.step === "quick" ? t(liesKey(s.option.up)) : s.option.orientation ?? t("sim.custom") });
   return note;
 }
 const app = startShell(document.getElementById("app"), { store, saving, services });

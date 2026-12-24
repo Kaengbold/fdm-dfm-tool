@@ -168,7 +168,7 @@ from .zones import (
     _zone_box,
     _unit_shape,
 )
-from .quick import quick_design, quick_print
+from .quick import print_lines, quick_compare, quick_design, quick_print
 from .strength import (
     STRENGTH_WEIGHT,
     STRENGTH_RATIO_WEIGHT,
@@ -489,6 +489,8 @@ METHODS = {
     "design": design,
     "compare_nozzles": compare_nozzles,
     "optimize": optimize,
+    "print_lines": print_lines,
+    "quick_compare": quick_compare,
     "quick_design": quick_design,
     "quick_print": quick_print,
     "estimate_runtime": estimate_runtime,

@@ -153,8 +153,7 @@ function render({ body, stage, store, go, openRoute }) {
       { value: "light", title: t("setup.goal.light"), line: t("setup.goal.light.line") },
       { value: "quality", title: t("setup.goal.quality"), line: t("setup.goal.quality.line") },
     ],
-    // Strong and Balanced need the loads: an earlier "skip strength" would quietly drop the check (T-760).
-    onChange: (goal) => store.set({ goal, ...(goal === "strong" || goal === "balanced" ? { noLoads: false } : {}) }),
+    onChange: (goal) => store.set({ goal }),
   });
   goalCards.classList.add("step-goal-cards");
   goalCards.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `setup-goal-${el.dataset.value}`; });
@@ -162,6 +161,20 @@ function render({ body, stage, store, go, openRoute }) {
   const goalGroup = h("div", { class: "step-group" },
     h("div", { class: "ui-label" }, t("setup.goal")),
     goalCards);
+
+  // Someone who only wants to print a downloaded model has no force to name: No skips Holds and Loads and keeps the
+  // goal (T-772). Quality never asks for loads.
+  const carrySeg = SegmentedControl({
+    label: t("setup.carry"),
+    value: s.noLoads ? "no" : "yes",
+    options: [{ value: "yes", label: t("setup.carry.yes") }, { value: "no", label: t("setup.carry.no") }],
+    onChange: (v) => store.set({ noLoads: v === "no" }),
+  });
+  carrySeg.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `setup-carry-${el.dataset.value}`; });
+  const carryGroup = s.goal !== "quality" && h("div", { class: "step-group", dataset: { role: "setup-carry" } },
+    h("div", { class: "ui-label" }, t("setup.carry")),
+    carrySeg,
+    h("p", { class: "ui-hint" }, t(!s.noLoads ? "setup.carry.yesLine" : s.goal === "strong" ? "setup.carry.noStrong" : "setup.carry.noLine")));
 
   // 3. What can you change? + STEP warning for STL/3MF
   const changeSeg = SegmentedControl({
@@ -186,7 +199,7 @@ function render({ body, stage, store, go, openRoute }) {
       h("div", { class: "step-notice__actions" },
         Button({ label: t("setup.loadStep"), variant: "secondary", size: "small", onClick: () => go("part") }))));
 
-  body.replaceChildren(printerGroup, goalGroup, changeGroup);
+  body.replaceChildren(...[printerGroup, goalGroup, carryGroup, changeGroup].filter(Boolean));
 }
 
 registerStep("setup", { render });

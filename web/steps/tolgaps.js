@@ -10,6 +10,7 @@ import { SegmentedControl } from "../ui/choice.js";
 import { NumberField } from "../ui/numberfield.js";
 import { ToggleChip } from "../ui/chip.js";
 import { openModal, showToast } from "../ui/overlay.js";
+import { addedToast } from "./tolerances.js";
 import { Cancelled } from "../engine.js";
 import { t } from "../i18n.js";
 import { clearFeeler, clearTight, showFeeler, showTight } from "../viewport/tolerances3d.js";
@@ -114,7 +115,7 @@ async function addGap(ctx) {
     if (!mine.length) throw new Error(t("tol.noEdit"));
     const item = { id: `tol:gap-${a}-${b}`, kind: "design", findingId: null, title: mine[0].title, editIds: mine.map((e) => e.id), edits: mine };
     store.set({ pending: [...store.get().pending.filter((p) => p.id !== item.id), item] });
-    showToast({ message: t(store.get().mode === "tools" ? "tol.addedTools" : "tol.added"), action: { label: t("tol.review"), onClick: () => services.go?.(store.get().mode === "tools" ? "workshop" : "problems") } });
+    addedToast(store, services);
   } catch (e) {
     if (!(e instanceof Cancelled)) gap.error = e.message;
   } finally {

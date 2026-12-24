@@ -31,6 +31,25 @@ def support_stats(mesh: Mesh, profile: Profile, max_layers: int = 40, layers=Non
     layers = slice_mesh(mesh, profile.layer_height, max_layers) if layers is None else layers
     if not layers:
         return {"bed_area": 0.0, "support_volume": 0.0, "support_area": 0.0, "scar_area": 0.0, "small_spots": 0, "thin_share": 0.0}
+    need = _unsupported(layers, profile)
+    support_area = sum(g.area for g in need)
+    volume = scar = 0.0
+    for i, column, touched in _columns(layers, need):
+        volume += column.area * layers[i].dz
+        scar += touched
+    return {
+        "bed_area": float(layers[0].geom.area),
+        "base_width": _min_width(layers[0].geom.convex_hull) if not layers[0].geom.is_empty else 0.0,
+        "support_volume": float(volume),
+        "support_area": float(support_area),
+        "scar_area": float(scar),
+        **first_layer_stats(layers[0].geom, profile),
+    }
+
+
+def _unsupported(layers, profile: Profile) -> list:
+    """Per layer, the part of it that hangs in the air: what reaches further out than the overhang limit allows and
+    isn't a bridge short enough to print."""
     tan_lim = np.tan(np.radians(profile.material["max_overhang_deg"]))
     lw = profile.line_width
     max_bridge = profile.material["max_bridge_mm"]
@@ -50,30 +69,30 @@ def support_stats(mesh: Mesh, profile: Profile, max_layers: int = 40, layers=Non
             anchor_zone = below.geom.buffer(reach + lw, quad_segs=QUAD)
             keep = [piece for piece in getattr(free, "geoms", [free]) if not _bridgeable(piece, anchor_zone, max_bridge)]
             need.append(shapely.union_all(keep) if keep else Polygon())
-    support_area = sum(g.area for g in need)
-    # Carry support columns down from the top; a column stops where it meets the part. Robust
-    # overlays throughout: neighbouring layers' outlines nearly overlap, the case that can throw an
-    # uncatchable GEOS error in the browser (see checks._safe_diff).
+    return need
+
+
+def _columns(layers, need: list):
+    """Carry support columns down from the top; a column stops where it meets the part: (i, the support's outline between
+    layers i - 1 and i, mm² of part it stands on). Robust overlays throughout: neighbouring layers' outlines nearly
+    overlap, the case that can throw an uncatchable GEOS error in the browser (see checks._safe_diff)."""
     column = Polygon()
-    volume = scar = 0.0
     for i in range(len(layers) - 1, 0, -1):
         if not need[i].is_empty:
             column = _clean(_safe_overlay(shapely.union, column, need[i]) if not column.is_empty else need[i])
         if column.is_empty:
             continue
+        touched = 0.0
         solid = layers[i - 1].geom
         if not solid.is_empty:
-            scar += _safe_overlay(shapely.intersection, column, solid).area
+            touched = _safe_overlay(shapely.intersection, column, solid).area
             column = _clean(_safe_diff(column, solid))
-        volume += column.area * layers[i].dz
-    return {
-        "bed_area": float(layers[0].geom.area),
-        "base_width": _min_width(layers[0].geom.convex_hull) if not layers[0].geom.is_empty else 0.0,
-        "support_volume": float(volume),
-        "support_area": float(support_area),
-        "scar_area": float(scar),
-        **first_layer_stats(layers[0].geom, profile),
-    }
+        yield i, column, touched
+
+
+def support_outlines(layers, profile: Profile) -> dict[int, object]:
+    """Where support stands, per layer index (for the layer preview)."""
+    return {i - 1: column for i, column, _ in _columns(layers, _unsupported(layers, profile)) if not column.is_empty}
 
 
 def first_layer_stats(geom, profile: Profile) -> dict:

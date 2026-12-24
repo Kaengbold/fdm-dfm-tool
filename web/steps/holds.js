@@ -223,16 +223,15 @@ registerStep("holds", {
       body.append(h("div", { class: "ui-label" }, t("holds.count", { count: s.holds.length })), list, h("p", { class: "ui-hint" }, t("holds.more")));
     }
 
-    // Decision 3: "No loads, skip strength". Fast / Light / Quality just skip; Strong and Balanced ask first.
+    // The same answer as "No" to Setup's "Does it need to carry weight?" (T-772): the goal stays. Strong and
+    // Balanced ask first, because the strength check goes.
     const skip = () => {
       const goal = store.get().goal;
-      const jump = (patch) => { store.set({ noLoads: true, ...patch }); go("analyse"); };
-      if (goal !== "strong" && goal !== "balanced") return jump({});
-      openModal({ title: t("holds.noLoadsTitle"), body: t("holds.noLoadsBody", { goal: t(`holds.goal.${goal}`) }), actions: [
+      const jump = () => { store.set({ noLoads: true }); go("analyse"); };
+      if (goal !== "strong" && goal !== "balanced") return jump();
+      openModal({ title: t("holds.noLoadsTitle"), body: t("holds.noLoadsBody"), actions: [
         { label: t("holds.addLoads"), variant: "ghost" },
-        { label: t("holds.switchQuality"), onClick: () => jump({ goal: "quality" }) },
-        { label: t("holds.switchLight"), onClick: () => jump({ goal: "light" }) },
-        { label: t("holds.switchFast"), variant: "primary", onClick: () => jump({ goal: "fast" }) }] });
+        { label: t("holds.skip"), variant: "primary", onClick: jump }] });
     };
     body.append(h("div", { class: "hold-skip" }, Button({ label: t("holds.noLoads"), variant: "ghost", onClick: skip })));
   },

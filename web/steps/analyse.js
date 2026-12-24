@@ -117,6 +117,7 @@ function stop(services, store, go) {
   go("options");
 }
 
+let shared = null; // the page's services, for Start in the panel's foot
 let watching = false;
 /** A changed input makes the result stale: then Next waits for a new run (flow.canLeave reads ``optimized``). */
 function watchStale(store) {
@@ -169,12 +170,16 @@ registerStep("analyse", {
       run.card = card;
       card.set(cardState(run));
       stage.append(h("div", { class: "analyse-progress" }, card));
-      body.append(Button({ label: t("analyse.runningShort"), variant: "primary", disabled: true }));
     } else {
-      body.append(Button({ label: result && !store.isStale("optimize") ? t("analyse.again") : t("analyse.start"), variant: "primary",
-        disabled: !s.part, onClick: () => start(services, store, go, args) }));
-      if (result && !store.isStale("optimize")) body.append(Button({ label: t("analyse.toOptions"), variant: "ghost", onClick: () => go("options") }));
+      if (result && !store.isStale("optimize")) body.append(Button({ label: t("analyse.again"), variant: "secondary", disabled: !s.part, onClick: () => start(services, store, go, args) }));
+      shared = { services, go };
     }
+  },
+  /** Start takes Next's place until there is a result, so it's always in sight (T-771). */
+  next({ store }) {
+    if (run) return { label: t("analyse.runningShort"), run() {}, disabled: true };
+    if (store.get().optimized && !store.isStale("optimize")) return { label: t("analyse.toOptions") };
+    return { label: t("analyse.start"), disabled: !store.get().part, run: () => start(shared.services, store, shared.go, optimizeArgs(store.get())) };
   },
   leave({ services }) { clearShowFaces(services); },
 });

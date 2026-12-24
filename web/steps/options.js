@@ -19,6 +19,7 @@ import { registerStep } from "../shell.js";
 import { t } from "../i18n.js";
 import { activeNozzles, optimizeArgs, orderedMaterials } from "./args.js";
 import { STAGES, STAGE_OF, start as startAnalysis } from "./analyse.js";
+import { strengthTone } from "./strengthsummary.js";
 import { formatLayerHeight, formatSafety, formatSafetyRange } from "./format.js";
 import { withOptionPending } from "./fixes.js";
 import { MorePanel, NO_FILTERS } from "./moreoptions.js";
@@ -41,10 +42,11 @@ const grams = (g) => (g == null ? t("options.unknown") : `${Math.round(g)} g`);
 export function optionRows(o, constraints = {}) {
   const pinned = (key, value) => key != null && JSON.stringify(constraints[key]) === JSON.stringify(value);
   const cell = (key, value, pinKey, pinValue, tone) => ({ key, value, pinnable: pinKey != null, pinKey, pinValue, pinned: pinned(pinKey, pinValue), tone });
-  const nominal = o.safety == null ? t("options.noStrength")
-    : t(o.meets_target ? "options.safetyOk" : "options.safetyLow", { sf: formatSafety(o.safety), target: o.target });
   const range = formatSafetyRange(o.safety_range);
-  const safety = range ? t("ranges.safety", { nominal, ...range }) : nominal;
+  const tone = strengthTone({ safety: o.safety, range: o.safety_range, target: o.target, below: o.meets_target === false });
+  const nominal = tone == null ? t("options.noStrength")
+    : t({ ok: "options.safetyOk", maybe: "options.safetyMaybe", low: "options.safetyLow" }[tone], { sf: formatSafety(o.safety), target: o.target ?? "—", low: range?.low });
+  const safety = range && tone !== "maybe" ? t("ranges.safety", { nominal, ...range }) : nominal;
   return [
     cell("orientation", o.orientation, "up", o.up),
     cell("material", o.owned ? t("options.materialOwned", { material: o.material_name ?? o.material }) : o.material_name ?? o.material, "material", o.material),
@@ -58,7 +60,7 @@ export function optionRows(o, constraints = {}) {
     cell("total", grams(o.total_g), null),
     cell("cost", o.cost == null ? t("options.unknown") : t("options.costValue", { cost: o.cost.toFixed(2), price: o.price_per_kg }), null),
     cell("time", minutes(o.minutes), null),
-    cell("safety", safety, null, null, o.safety == null ? null : o.meets_target ? "good" : "warn"),
+    cell("safety", safety, null, null, tone == null ? null : tone === "ok" ? "good" : "warn"),
   ];
 }
 
@@ -306,7 +308,8 @@ registerStep("options", {
         h("div", { class: "row" }, Button({ label: t("options.continue"), variant: "secondary", size: "small", onClick: goOn }))));
     }
     if (stale) body.append(h("p", { class: "analyse-stale" }, t("options.stale")));
-    if (s.goal !== "quality" && options.some((o) => formatSafetyRange(o.safety_range))) body.append(h("p", { class: "ui-hint" }, t("ranges.strengthHint")));
+    if (s.goal !== "quality" && options.some((o) => formatSafetyRange(o.safety_range))) body.append(h("p", { class: "ui-hint" }, t("ranges.strengthHint"), " ",
+      h("button", { type: "button", class: "ui-link", dataset: { role: "options-detailed" }, onclick: () => use(store, go, options[focused]) }, t("options.toDetailed"))));
 
     const shown = ROWS.filter(([key]) => (key !== "safety" || s.goal !== "quality")
       && (key !== "changes" || options.some((o) => o.reinforcements?.length)));
@@ -317,6 +320,7 @@ registerStep("options", {
       const option = editedOption(original, mine, s.catalog);
       const rows = Object.fromEntries(optionRows(option, constraints).map((row) => [row.key, {
         ...row, editable: row.key in EDITABLE && !busy, edited: EDITABLE[row.key] in mine,
+        image: row.key === "orientation" ? services.stage?.poseThumb?.(option.up) : null,
       }]));
       return { option, rows, needsRecheck: stale || Object.keys(mine).length > 0 };
     });

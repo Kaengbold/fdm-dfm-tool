@@ -13,6 +13,7 @@ import { openModal, showToast } from "../ui/overlay.js";
 import { registerScreen } from "../shell.js";
 import { t } from "../i18n.js";
 import { trianglesOf } from "./part.js";
+import { lastSetup, rememberSetup } from "./quicklogic.js";
 import { addFailureNote, historyForSetup, loadFailureLog, saveLearnedMaterialValue } from "../mypresets.js";
 
 const LEARNED_FIELDS = ["nozzle_temp_c", "bed_temp_c", "fit_snug", "support_gap_mm", "warp_length"];
@@ -20,8 +21,8 @@ const LEARNED_FIELDS = ["nozzle_temp_c", "bed_temp_c", "fit_snug", "support_gap_
 const fixState = {
   screen: "pick", // pick | questions | results
   from: "start", // start | done
-  printer: "bambu_p1s",
-  material: "pla",
+  printer: null, // asked, never guessed: the causes depend on it
+  material: null,
   nozzle: "0.4",
   group: "all",
   symptom: null,
@@ -49,21 +50,23 @@ let unsubPick = null;
 let stageHostEl = null;
 let regionsLoadedFor = null;
 
+/** The setup to check for; empty until both the printer and the material are known (the engine has defaults, we don't use them). */
 function currentProfile() {
-  return {
-    printer: fixState.printer || "bambu_p1s",
-    material: fixState.material || "pla",
-    nozzle: String(fixState.nozzle || "0.4"),
-  };
+  return hasSetup() ? { printer: fixState.printer, material: fixState.material, nozzle: String(fixState.nozzle || "0.4") } : {};
+}
+
+function hasSetup() {
+  return Boolean(fixState.printer && fixState.material);
 }
 
 function defaultFromStore(store) {
   const s = store.get();
   const cat = s.catalog;
-  const firstOwned = cat?.owned?.printers?.[0];
-  const printer = s.option?.printer || s.profile?.printer || firstOwned || "bambu_p1s";
-  const material = s.option?.material || s.profile?.material || "pla";
-  const nozzle = String(s.option?.nozzle || s.profile?.nozzle || "0.4");
+  const last = lastSetup(cat);
+  const owned = cat?.owned?.printers ?? [];
+  const printer = s.option?.printer || s.profile?.printer || last.printer || (owned.length === 1 ? owned[0] : null);
+  const material = s.option?.material || s.profile?.material || last.material;
+  const nozzle = String(s.option?.nozzle || s.profile?.nozzle || last.nozzle || "0.4");
   return { printer, material, nozzle };
 }
 
@@ -118,12 +121,9 @@ async function ensureLoaded(store, services) {
         ? storeCat
         : await services.engine.call("presets", {});
     }
-    if (fixState.presets?.printers && !fixState.presets.printers[fixState.printer]) {
-      fixState.printer = Object.keys(fixState.presets.printers)[0] || "bambu_p1s";
-    }
-    if (fixState.presets?.materials && !fixState.presets.materials[fixState.material]) {
-      fixState.material = Object.keys(fixState.presets.materials)[0] || "pla";
-    }
+    const last = lastSetup(fixState.presets);
+    if (!fixState.presets?.printers?.[fixState.printer]) fixState.printer = last.printer;
+    if (!fixState.presets?.materials?.[fixState.material]) fixState.material = last.material;
     if (fixState.presets?.nozzles && !fixState.presets.nozzles[fixState.nozzle]) {
       fixState.nozzle = "0.4";
     }
@@ -232,7 +232,7 @@ async function loadOptionalFile(file, services) {
 }
 
 async function runDiagnosis(services) {
-  if (!fixState.symptom) return;
+  if (!fixState.symptom || !hasSetup()) return;
   fixState.busy = t("fix.checking");
   fixState.error = null;
   services.rerender();
@@ -432,6 +432,7 @@ function setupBar(services) {
     .map((value) => ({ value, label: `${value} mm` }));
 
   const onProfileChange = () => {
+    if (hasSetup()) rememberSetup({ printer: fixState.printer, material: fixState.material, nozzle: fixState.nozzle });
     if (fixState.gcodeAudit?.bytes) {
       auditGcodeFile(fixState.gcodeAudit.name, fixState.gcodeAudit.bytes, services);
     }
@@ -531,6 +532,7 @@ function setupBar(services) {
         Select({
           label: t("fix.printer"),
           options: printerOpts,
+          placeholder: t("fix.choosePrinter"),
           value: fixState.printer,
           onChange: (v) => { fixState.printer = v; onProfileChange(); },
         })),
@@ -539,6 +541,7 @@ function setupBar(services) {
         Select({
           label: t("fix.material"),
           options: matOpts,
+          placeholder: t("fix.chooseMaterial"),
           value: fixState.material,
           onChange: (v) => { fixState.material = v; onProfileChange(); },
         })),
@@ -578,6 +581,7 @@ function renderPick(services) {
     return h("button", {
       type: "button",
       class: ["fix-symptom-card", matched && "is-match"],
+      disabled: !hasSetup(),
       dataset: { symptom: sym.id },
       onclick: () => {
         if (fixState.symptom !== sym.id) {
@@ -602,6 +606,7 @@ function renderPick(services) {
       h("p", {}, t("fix.pickHint"))),
     setupBar(services),
     historyBanner(),
+    !hasSetup() && h("p", { class: "ui-hint", role: "status", dataset: { role: "fix-need-setup" } }, t("fix.needSetup")),
     groupBar,
     grid,
   ];

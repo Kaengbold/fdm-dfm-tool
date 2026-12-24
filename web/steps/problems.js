@@ -15,7 +15,7 @@ import { registerStep } from "../shell.js";
 import { Cancelled } from "../engine.js";
 import { t } from "../i18n.js";
 import { designedSupportsOf, holdToEngine, loadToEngine, markedFaces, printShells } from "./args.js";
-import { setupLine, simProfile } from "./simulate.js";
+import { belowNote, setupLine, simProfile, summarize } from "./simulate.js";
 import { trianglesOf } from "./part.js";
 import * as F from "./fixes.js";
 import { problemPreview } from "./problemanim.js";
@@ -90,6 +90,9 @@ function ask(title, body, actions) {
   });
 }
 
+/** What a fresh Simulation says about warping with the option's settings, or null when it hasn't run. */
+export const simWarpBad = (store) => (store.isStale("simulate") || !store.result("simulate")?.warp ? null : summarize(store.result("simulate")).warpBad);
+
 const upAngle = (a, b) => {
   const la = Math.hypot(...a) || 1, lb = Math.hypot(...b) || 1;
   return (Math.acos(Math.min(1, Math.max(-1, (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la * lb)))) * 180) / Math.PI;
@@ -133,7 +136,7 @@ async function confirmBatch(store, services, recheck) {
   const res = store.result("check");
   const undo = { soup: stage.partTriangles(), source: services.getPart?.(), part: s.part, holds: s.holds, loads: s.loads, option: o,
     design: s.design, pending: s.pending, check: res, skipped };
-  const summary = { recheck, fixed: 0, newIds: [], refused: [], lost: 0, safety: null, before: o.safety ?? null, target: o.target ?? null, better: null };
+  const summary = { recheck, fixed: 0, added: 0, newIds: [], refused: [], lost: 0, safety: null, before: o.safety ?? null, target: o.target ?? null, better: null };
   error = null;
   const designItems = s.pending.filter((p) => p.kind === "design");
   const edits = designItems.flatMap((p) => editsOf(p, res));
@@ -203,7 +206,8 @@ async function confirmBatch(store, services, recheck) {
       }
       const before = res?.check?.findings ?? [];
       summary.newIds = F.newProblems(before, out.check.findings);
-      summary.fixed = F.fixedCount(before, out.check.findings, s.pending);
+      summary.fixed = F.fixedCount(before, out.check.findings);
+      summary.added = F.settingsAdded(out.check.findings, s.pending);
       const drop = summary.safety != null && summary.target != null && summary.safety < summary.target && (summary.before ?? Infinity) >= summary.target;
       if (drop) {
         work = null;
@@ -222,6 +226,7 @@ async function confirmBatch(store, services, recheck) {
       store.setResult("check", { ...out, detailed: false }, store.deps(...DEPENDS));
       skipped = null;
       dlg?.done([t("problems.rechecked", { fixed: summary.fixed, count: summary.newIds.length }),
+        ...(summary.added ? [t("problems.settingsAdded", { count: summary.added })] : []),
         ...(summary.safety != null ? [summary.before != null
           ? t("problems.safetyWas", { sf: formatSafety(summary.safety), was: formatSafety(summary.before), target: summary.target })
           : t("problems.safety", { sf: formatSafety(summary.safety), target: summary.target })] : [])],
@@ -354,6 +359,8 @@ function batchCard(store, services) {
   const card = h("div", { class: "prob-batch", role: "status" });
   if (sum.recheck) {
     card.append(h("b", {}, t("problems.rechecked", { fixed: sum.fixed, count: sum.newIds.length })));
+    if (sum.added) card.append(h("span", {}, t("problems.settingsAdded", { count: sum.added }), " ",
+      h("button", { type: "button", class: "ui-link", dataset: { role: "prob-sim-again" }, onclick: () => goTo?.("sim") }, t("problems.simAgain"))));
     if (sum.safety != null) {
       const nominal = sum.before != null
         ? t("problems.safetyWas", { sf: formatSafety(sum.safety), was: formatSafety(sum.before), target: sum.target })
@@ -396,7 +403,8 @@ registerStep("problems", {
 
     body.append(h("div", { class: "sim-setup" }, h("span", {}, setupLine(o, s.catalog)),
       h("button", { type: "button", class: "ui-link", onclick: () => go("options") }, t("sim.change"))));
-    if (o.warning === "below_target") body.append(h("p", { class: "analyse-stale" }, t("sim.belowTarget", { sf: formatSafety(o.safety), target: o.target })));
+    const below = belowNote(store);
+    if (below) body.append(below);
     if (work) {
       body.append(h("div", { class: "sim-running", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", {}, work.text),
         Button({ label: t("ui.cancel"), variant: "ghost", onClick: () => services.engine.cancel() })));
@@ -409,13 +417,13 @@ registerStep("problems", {
     if (batch && !work) body.append(batchCard(store, services));
     if (!res) return;
 
-    const ctx = { option: o, accepted: s.accepted ?? [], newIds: batch?.summary.newIds ?? [], pending: s.pending };
+    const ctx = { option: o, accepted: s.accepted ?? [], newIds: batch?.summary.newIds ?? [], pending: s.pending, warpBad: simWarpBad(store) };
     const findings = res.check.findings;
     const left = F.openProblems(findings, ctx);
     if (ctx.newIds.length) body.append(h("p", { class: "prob-new", role: "alert" }, t("problems.caused", { count: ctx.newIds.length })));
     const modelLocked = s.change === "slicer";
     const displayFix = (fix) => ({
-      ...fix, added: F.inBatch(fix, s.pending),
+      ...fix, added: F.inBatch(fix, s.pending) || F.settingIn(fix, o),
       text: fix.changesModel ? t("problems.changesModel", { text: fix.text }) : fix.text,
     });
     const row = (f) => {

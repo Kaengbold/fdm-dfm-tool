@@ -178,7 +178,7 @@ def plan(mesh: Mesh, region: np.ndarray, infos: list[dict], profile: Profile, se
     OrientationSettings, ``shells``: the goal's usual recipe, ``grams(model, up, shells)``: plastic in the part.
 
     Returns {ask: True, guesses} when the user has to say where it's held; else {ask: False, up, walls, kept (share of
-    the strongest direction's strength this one keeps), hold, weak ({point, voxel_mm}: where the worst push stresses it
+    the strongest direction's strength this one keeps), gain (how many times what it holds lying as it came), hold, weak ({point, voxel_mm}: where the worst push stresses it
     most, part coordinates; None for a part that is sturdy anyway), guesses}; ``up`` None when strength can't be compared
     (nothing flat to hold it by, or too thin for the grid)."""
     from .corners import corner_concentration
@@ -189,7 +189,7 @@ def plan(mesh: Mesh, region: np.ndarray, infos: list[dict], profile: Profile, se
     progress.report(0.0, "Finding likely loads")
     guesses = hold_guesses(mesh, region, infos)
     picked = _picked(guesses, hold)
-    out = {"ask": False, "up": None, "walls": None, "kept": None, "hold": None, "weak": None, "guesses": guesses}
+    out = {"ask": False, "up": None, "walls": None, "kept": None, "gain": None, "hold": None, "weak": None, "guesses": guesses}
     if not picked:
         return out
     model = build_model(voxelize(mesh, GRID_VOXELS, partial=True))
@@ -197,7 +197,8 @@ def plan(mesh: Mesh, region: np.ndarray, infos: list[dict], profile: Profile, se
 
     poses = find_orientations(mesh, settings, top=8)
     n_easy = len(poses)
-    ups = np.vstack([[r.up for r in poses], candidate_directions(mesh, settings)])
+    # The last one is the part as it came, so the app can say what turning it brings.
+    ups = np.vstack([[r.up for r in poses], candidate_directions(mesh, settings), [[0.0, 0.0, 1.0]]])
     kept, tried, held = [], [], []
     for i, g in enumerate(picked):
         progress.report(0.1 + 0.6 * i / len(picked), "Trying likely loads")
@@ -210,6 +211,7 @@ def plan(mesh: Mesh, region: np.ndarray, infos: list[dict], profile: Profile, se
     if not kept:
         return out
     share = np.array(kept)  # (guesses, directions)
+    loaded = share[:, -1]
 
     # The strongest directions join the easy ones, scored for printing the same way.
     rows = list(range(n_easy))
@@ -240,7 +242,9 @@ def plan(mesh: Mesh, region: np.ndarray, infos: list[dict], profile: Profile, se
     progress.report(1.0, "Trying walls")
     if strength[:, rows[k]].min() > WEAK_KG:
         weak = None
+    as_loaded = loaded.min() if all_of_them else loaded[0]
     return {**out, "up": up.tolist(), "walls": walls, "kept": float(min(level[k] / max(level.max(), 1e-9), 1.0)),
+            "gain": float(level[k] / max(as_loaded, 1e-9)),
             "hold": None if all_of_them else held[0], "weak": weak, "guesses": held}
 
 

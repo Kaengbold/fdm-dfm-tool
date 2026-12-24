@@ -30,6 +30,8 @@ function reasonMsg(reason) {
   return msg("env.reason.poor", { touch: (TOUCH_WORD_MSG[reason.touch] ?? TOUCH_WORD_MSG.water)() });
 }
 
+let customField = null; // the "Another temperature" field while it shows
+
 function render({ body, store }) {
   const s = store.get();
   const catalog = s.catalog;
@@ -63,7 +65,7 @@ function render({ body, store }) {
   tempCards.classList.add("step-temp-cards");
   tempCards.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `env-temp-${el.dataset.value}`; });
 
-  let customField = null;
+  customField = null;
   if (env.temp === "custom") {
     customField = NumberField({
       label: t("env.customTemp"),
@@ -187,4 +189,8 @@ function render({ body, store }) {
   body.replaceChildren(tempGroup, touchGroup, suitableBlock, matGroup);
 }
 
-registerStep("env", { render });
+registerStep("env", {
+  render,
+  // Next doesn't leave with a temperature that doesn't count: the last good one would be used without a word (T-770).
+  next: () => ({ confirm: (proceed) => (customField?.isConnected && (customField.error || customField.value == null) ? customField.input.focus() : proceed()) }),
+});
