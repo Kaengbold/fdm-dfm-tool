@@ -33,6 +33,21 @@ export function whyLine(goal, strength) {
   return strength.kept >= 0.8 ? "quick.why.strong" : "quick.why.compromise";
 }
 
+const EDIT_TEXT = { short_bridge: "quick.change.teardrop", sharp_bed_corners: "quick.change.corners", elephant_foot: "quick.change.foot" };
+/** Design changes as the rows the user sees: one per kind of small change (eight rounded corners are one row), one per
+ * title for the offered ones. [{key, title | text (message key), line, ids}] */
+export function changeRows(edits) {
+  const rows = new Map();
+  for (const e of edits ?? []) {
+    const text = EDIT_TEXT[e.rule] ?? null;
+    const key = text ? e.rule : e.title;
+    const row = rows.get(key) ?? { key, text, title: e.title, line: e.description, ids: [] };
+    row.ids.push(e.id);
+    rows.set(key, row);
+  }
+  return [...rows.values()];
+}
+
 /** How the part lies, in words anyone can picture, for the build direction ``up`` (part coordinates): a message key. */
 export function liesKey(up) {
   const z = up[2] / Math.hypot(...up);

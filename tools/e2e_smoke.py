@@ -1573,6 +1573,70 @@ def check_quick_print(browser, site: str) -> str:
         page.close()
 
 
+def check_quick_changes(browser, site: str) -> str:
+    """Quick print's material help (T-775) and design changes (T-776) on the L-bracket: three answers pick PETG for a
+    part that stands outside; with small changes allowed its sideways holes get a pointed roof by themselves and can be
+    undone; the fill in the weak corner is only offered, shows on the part, goes in with Add it; another goal starts
+    from the user's own part again, and with settings only it stays that way."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    volume = lambda: page.evaluate("() => fdmUI.store.get().part.volume")
+    row = "[data-role=quick-small] [data-role=quick-small-toggle]"
+
+    def settled(selector: str) -> None:
+        page.locator(selector).first.wait_for(timeout=240_000)
+        page.wait_for_function("() => !document.querySelector('.panel-body .spinner')", timeout=240_000)
+
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.locator("[data-role=start-quick]").click()
+        page.get_by_role("button", name="Sample parts").click()
+        page.locator(".sample-card", has_text="bracket").click()
+        page.wait_for_selector("[data-role=quick-make]", timeout=240_000)
+        own = volume()
+        page.locator("[data-role=quick-printer] button").first.click()
+        page.keyboard.type("A1 mini")
+        page.keyboard.press("Enter")
+        page.locator("[role=radio][data-value=strong]").click()
+        page.locator("[data-role=quick-material] button").first.click()
+        page.get_by_role("option", name="I don't know").click()
+        assert page.locator("[data-role=quick-make]").is_disabled(), "the questions are still open"
+        for answer in ("Outside", "Room", "No, stiff"):
+            page.locator("[data-role=quick-help]").get_by_role("radio", name=answer, exact=True).click()
+        assert "Take PETG" in page.locator("[data-role=quick-help-answer]").inner_text()
+        page.get_by_role("button", name="More choices").click()
+        page.locator("[data-role=quick-may-change] [data-value=both]").click()
+        page.locator("[data-role=quick-make]").click()
+        settled("[data-role=quick-small]")
+        roofed = volume()
+        assert roofed < own, "the roofs take a little plastic away"
+        assert "Pointed roof" in page.locator("[data-role=quick-small]").inner_text()
+        page.locator("[data-role=quick-offer-show]").first.click()
+        assert page.evaluate("() => fdmUI.services.stage.ghosts.length") > 0 and volume() == roofed, "only shown"
+        page.screenshot(path=str(OUT / "00_quick_changes.png"))
+        page.locator("[data-role=quick-offer-add]").first.click()
+        settled("[data-role=quick-offer-remove]")
+        assert volume() > roofed, "the fill adds plastic"
+        page.locator(row).first.click()
+        settled(".quick-row.is-off")
+        assert volume() > own, "the roofs are gone, the fill stays"
+        page.wait_for_function("() => !document.querySelector('[data-role=quick-gcode]')?.disabled", timeout=240_000)
+        with page.expect_download(timeout=120_000) as dl:
+            page.locator("[data-role=quick-3mf]").click()
+        assert dl.value.suggested_filename.endswith("_changed.3mf"), dl.value.suggested_filename
+        page.get_by_role("button", name="Change the choices").click()
+        page.locator("[data-role=quick-may-change] [data-value=slicer]").click()
+        page.locator("[data-role=quick-make]").click()
+        settled("[data-role=quick-verdict]")
+        assert abs(volume() - own) < 0.01 * own and not page.locator("[data-role=quick-small], [data-role=quick-offer]").count(), "the user's own part again"
+        assert not errors, errors
+        return "PETG for outside, roofs by themselves and undone, corner fill shown, added, own part back"
+    finally:
+        page.close()
+
+
 def check_new_ui_tolerances(browser, site: str) -> str:
     """Tolerances & fits (T-570), from Done's card: the electronics box's round holes and pegs are listed; heat-set
     inserts in all four screw holes (a ghost goes in, the hole is resized) go into Problems' batch through the
@@ -3802,6 +3866,7 @@ def check_new_ui_fix(browser, site: str) -> str:
 
 CHECKS = [
     ("quick print", "check_quick_print"),
+    ("quick print, material and design changes", "check_quick_changes"),
     ("sample and STEP land on Setup", "check_new_ui"),
     ("fix failed prints", "check_new_ui_fix"),
     ("old projects and shared reports open", "check_old_project"),

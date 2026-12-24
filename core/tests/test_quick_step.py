@@ -87,6 +87,17 @@ def test_fixes_why_and_times():
     assert out["bambu"] == 89.5 and out["prusa"] == 1563 and out["none"] is None and out["empty"] is None
 
 
+def test_design_changes_read_as_a_few_plain_rows():
+    out = run_js("""
+      const e = (id, rule, title) => ({ id, rule, title, description: "why" });
+      return { rows: Q.changeRows([e("c1", "sharp_bed_corners", "Round 1"), e("c2", "sharp_bed_corners", "Round 2"), e("r", "quick_rib", "Add a rib")]),
+        none: Q.changeRows(null), lies: [[0, 0, 1], [0, 0, -1], [0, -1, 0], [1, 1, 0]].map(Q.liesKey) };
+    """)
+    assert [(r["text"], r["title"], r["ids"]) for r in out["rows"]] == [
+        ("quick.change.corners", "Round 1", ["c1", "c2"]), (None, "Add a rib", ["r"])]
+    assert out["none"] == [] and out["lies"] == ["quick.lies.loaded", "quick.lies.flipped", "quick.lies.side", "quick.lies.tilted"]
+
+
 def test_last_setup_only_brings_back_what_still_exists():
     out = run_js("""
       const mem = new Map(); const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
@@ -109,7 +120,8 @@ def test_texts_exist_and_promise_no_strength():
     assert used <= keys, used - keys
     for goal in ("strong", "quality", "light", "fast"):
         assert {f"quick.goal.{goal}.line", f"setup.goal.{goal}"} <= keys
-    for part in ("carry.unsure", "carry.nothing", "carry.light", "carry.heavy", "stage.loads", "stage.walls", "stage.settings", "stage.check",
+    for part in ("carry.unsure", "carry.nothing", "carry.light", "carry.heavy", "stage.loads", "stage.walls", "stage.settings", "stage.check", "stage.design",
+                 "change.slicer", "change.both", "change.slicer.line", "change.both.line", "more.slicer", "more.both",
                  "why.balanced", "why.fast", "why.light", "why.quality", "noGcode.too_big", "noGcode.no_profile", "noGcode.failed"):
         assert f"quick.{part}" in keys
     mine = re.findall(r'^\s*"quick\.[\w.]+": (.*)$', text, re.M)

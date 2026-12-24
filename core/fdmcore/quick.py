@@ -33,6 +33,9 @@ RARE_PUSH = 6.0  # a push the part takes this many times better than its worst o
 RATIO_WEIGHT = {"strong": 1.5, "balanced": 1.0, "quality": 0.4, "fast": 0.4, "light": 0.4}  # as api STRENGTH_RATIO_WEIGHT
 # One more wall must bring at least this much strength per plastic (both as shares), by what the part carries.
 WALL_GAIN = {"light": 1.0, "unsure": 0.7, "heavy": 0.45}
+# A part whose worst push breaks it above this doesn't need a rib. Tried on nine parts: below it a rib gained 13 to 74 %
+# in that push, above it (tray, drawer handle, pegboard hook) next to nothing.
+WEAK_KG = 30.0
 MAX_WALLS = {"light": 4, "unsure": 6, "heavy": 8}
 
 
@@ -175,7 +178,8 @@ def plan(mesh: Mesh, region: np.ndarray, infos: list[dict], profile: Profile, se
     OrientationSettings, ``shells``: the goal's usual recipe, ``grams(model, up, shells)``: plastic in the part.
 
     Returns {ask: True, guesses} when the user has to say where it's held; else {ask: False, up, walls, kept (share of
-    the strongest direction's strength this one keeps), hold, guesses}; ``up`` None when strength can't be compared
+    the strongest direction's strength this one keeps), hold, weak ({point, voxel_mm}: where the worst push stresses it
+    most, part coordinates; None for a part that is sturdy anyway), guesses}; ``up`` None when strength can't be compared
     (nothing flat to hold it by, or too thin for the grid)."""
     from .corners import corner_concentration
     from .fea import build_model
@@ -185,7 +189,7 @@ def plan(mesh: Mesh, region: np.ndarray, infos: list[dict], profile: Profile, se
     progress.report(0.0, "Finding likely loads")
     guesses = hold_guesses(mesh, region, infos)
     picked = _picked(guesses, hold)
-    out = {"ask": False, "up": None, "walls": None, "kept": None, "hold": None, "guesses": guesses}
+    out = {"ask": False, "up": None, "walls": None, "kept": None, "hold": None, "weak": None, "guesses": guesses}
     if not picked:
         return out
     model = build_model(voxelize(mesh, GRID_VOXELS, partial=True))
@@ -231,11 +235,13 @@ def plan(mesh: Mesh, region: np.ndarray, infos: list[dict], profile: Profile, se
 
     progress.report(0.75, "Trying walls")
     cases, strength = tried[0]
-    walls = wall_count(cases, strength[:, rows[k]], up, profile, shells, carry if carry in WALL_GAIN else "unsure",
-                       lambda sh: grams(model, up, sh))
+    walls, weak = wall_count(cases, strength[:, rows[k]], up, profile, shells, carry if carry in WALL_GAIN else "unsure",
+                             lambda sh: grams(model, up, sh))
     progress.report(1.0, "Trying walls")
+    if strength[:, rows[k]].min() > WEAK_KG:
+        weak = None
     return {**out, "up": up.tolist(), "walls": walls, "kept": float(min(level[k] / max(level.max(), 1e-9), 1.0)),
-            "hold": None if all_of_them else held[0], "guesses": held}
+            "hold": None if all_of_them else held[0], "weak": weak, "guesses": held}
 
 
 def _picked(guesses: list[dict], hold: dict | None) -> list[dict]:
@@ -247,19 +253,21 @@ def _picked(guesses: list[dict], hold: dict | None) -> list[dict]:
     return guesses
 
 
-def wall_count(cases: list, strength: np.ndarray, up, profile: Profile, shells, carry: str, grams) -> int:
+def wall_count(cases: list, strength: np.ndarray, up, profile: Profile, shells, carry: str, grams) -> tuple[int, dict]:
     """Walls from the goal's usual number up, until one more brings less strength than WALL_GAIN asks per plastic.
-    Tried on the push the part takes worst this way up."""
+    Tried on the push the part takes worst this way up. Also returns where that push stresses it most."""
     from .strength import evaluate
 
     worst = int(np.argmin(strength))
     case, sign = cases[worst // 2], 1.0 if worst % 2 == 0 else -1.0
     case = replace(case, forces=sign * case.forces)
     cache: dict = {}
+    weak = {"point": None, "voxel_mm": float(case.model.grid.h)}
 
     def measure(walls: int, x0=None):
         sh = replace(shells, walls=walls)
         r = evaluate(case, up, profile, sh, x0=x0, rtol=1e-3, precond_cache=cache, geometry_checks=False)
+        weak["point"] = r["critical_point"]
         return r["safety_factor"], grams(sh), r["u"]
 
     walls = 2 if carry == "light" else shells.walls
@@ -270,4 +278,4 @@ def wall_count(cases: list, strength: np.ndarray, up, profile: Profile, shells, 
         if more < 0.005 or (sf2 / sf - 1) / more < WALL_GAIN[carry]:  # full already, or not worth its plastic
             break
         walls, sf, g = walls + 1, sf2, g2
-    return walls
+    return walls, weak
