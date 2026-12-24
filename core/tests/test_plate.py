@@ -10,7 +10,7 @@ import shapely
 from shapely.affinity import rotate, translate
 
 from fdmcore import api
-from fdmcore.placement import BED_CORNER_MM, PART_GAP_MM, arrange_plates
+from fdmcore.placement import BED_CORNER_MM, BRIM_GAP_MM, PART_GAP_MM, arrange_plates
 
 SAMPLES = Path(__file__).resolve().parents[2] / "web" / "samples"
 PROFILE = {"printer": "bambu_p1s", "material": "pla", "nozzle": "0.4"}
@@ -34,20 +34,23 @@ def _check(parts, plates, bed):
     """Nothing overlaps (brims included), all on the bed and off its front corners."""
     by_key = {p["key"]: p for p in parts}
     for plate in plates:
-        shapes = []
+        shapes, brims = [], []
         for q in plate:
             g = shapely.Polygon(by_key[q["key"]]["outline"])
-            g = translate(rotate(g, 90, origin=(0, 0)) if q["turned"] else g, q["x"], q["y"]).buffer(by_key[q["key"]]["reach"])
+            g = translate(rotate(g, 90, origin=(0, 0)) if q["turned"] else g, q["x"], q["y"])
             shapes.append(g)
+            g = g.buffer(by_key[q["key"]]["reach"])
+            brims.append(g)
             x0, y0, x1, y1 = g.bounds
             assert max(-x0, x1) <= bed[0] / 2 + 1e-6 and max(-y0, y1) <= bed[1] / 2 + 1e-6, (q, g.bounds)
             for side in (-1, 1):
                 corner = shapely.box(min(side * bed[0] / 2, side * (bed[0] / 2 - BED_CORNER_MM[0])), -bed[1] / 2,
                                      max(side * bed[0] / 2, side * (bed[0] / 2 - BED_CORNER_MM[0])), -bed[1] / 2 + BED_CORNER_MM[1])
                 assert not g.intersects(corner.buffer(-1.5)), q
-        for i, a in enumerate(shapes):
-            for b in shapes[i + 1:]:
-                assert a.distance(b) >= PART_GAP_MM - 1e-6, (a.bounds, b.bounds)
+        for group, gap in ((shapes, PART_GAP_MM), (brims, BRIM_GAP_MM)):
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    assert a.distance(b) >= gap - 1e-6, (a.bounds, b.bounds)
 
 
 def test_random_parts_never_overlap():
@@ -69,6 +72,10 @@ def test_as_few_plates_as_needed_and_close_together():
     plates, _ = arrange_plates(halves, (256, 256, 256))
     assert [len(p) for p in plates] == [2, 2]
     _check(halves, plates, (256, 256, 256))
+    boxes = [_box(k, 80, 60, reach=8) for k in range(3)]  # wide brims on a small bed: still one plate
+    plates, _ = arrange_plates(boxes, (180, 180, 180))
+    assert len(plates) == 1
+    _check(boxes, plates, (180, 180, 180))
 
 
 def test_big_parts():

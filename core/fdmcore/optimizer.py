@@ -699,6 +699,7 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
         g_part, minutes = model_gm(sh, p)
         sup = support_g(i, p)
         from .api import _grams_minutes
+        from .checks import whole_print_minutes
 
         total = g_part + (sup or 0.0)
         minutes += _grams_minutes(sup, p) if sup else 0.0
@@ -708,7 +709,8 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
             "material": p.material_id, "material_name": p.material.get("name", p.material_id), "nozzle": p.nozzle,
             "layer_height": round(p.layer_height, 2), "walls": sh.walls, "top": sh.top, "bottom": sh.bottom, "infill": round(sh.infill, 2),
             "part_g": round(g_part, 1), "support_g": None if sup is None else round(sup, 1), "total_g": round(total, 1),
-            "minutes": round(minutes, 1), "safety": None if sf is None else round(float(sf), 2), "target": need,
+            # The search weighs the plastic's own time; the user is shown the whole print's (result() swaps them).
+            "minutes": round(minutes, 1), "_print_min": round(whole_print_minutes(minutes, _oriented(i)[1], p), 1), "safety": None if sf is None else round(float(sf), 2), "target": need,
             "meets_target": need is None or (sf is not None and sf >= need), "ease": poses[i].ease,
             "owned": p.material_id in owned, "warp_risk": p.material.get("warp_risk"),
             "price_per_kg": p.material.get("price_per_kg"),
@@ -891,6 +893,10 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
             out["target"] = picks[0]["target"]
         more = more_options(cands, picks, goal, weights) if picks else []
         for o in picks + more:
+            o["minutes"] = o.pop("_print_min", o["minutes"])
+        for o in picks + more:
+            if o.get("badge") == "Faster" and o["minutes"] >= picks[0]["minutes"]:  # its layers eat up what its lines save
+                o["badge"] = _runner_up_badge(o, picks[0])
             o.pop("_strength_trial", None)
             o.pop("reinforcement_kind", None)
             pros_cons(o, picks[0], mat_cons)

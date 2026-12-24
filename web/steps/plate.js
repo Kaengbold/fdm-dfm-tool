@@ -22,6 +22,7 @@ import { toPrinter } from "./toprinter.js";
 import { gcodeMinutes, liesKey, rememberSetup, stoppers } from "./quicklogic.js";
 
 export const MAX_PARTS = 24;
+const START_MIN = 3; // heating and homing, in every part's estimate (checks.START_MIN) but only once per plate
 const TYPES = /\.(stl|3mf|step|stp)$/i;
 
 let parts = []; // {id, name, bytes, faceIds, size, hint, goal: own goal or null, thumb, shape: triangles as they print, plan}
@@ -341,7 +342,7 @@ function result({ body, stage, store, services }) {
   const sum = (k) => here.reduce((n, p) => n + (p.plan.option[k] ?? 0), 0);
   const cell = (label, value, role) => h("div", { class: "done-cell", dataset: { role } }, h("span", {}, label), h("b", {}, value));
   body.append(h("div", { class: "done-grid quick-grid" },
-    cell(t("done.sum.time"), ready?.minutes != null ? minutes(ready.minutes) : t("quick.about", { time: minutes(sum("minutes")) }), "plate-time"),
+    cell(t("done.sum.time"), ready?.minutes != null ? minutes(ready.minutes) : t("quick.about", { time: minutes(sum("minutes") - START_MIN * (here.length - 1)) }), "plate-time"),
     cell(t("done.sum.plastic"), t("quick.grams", { g: Math.max(1, Math.round(sum("total_g"))) }), "plate-plastic"),
     cell(t("plate.count"), String(here.length), "plate-count")));
 
@@ -370,7 +371,7 @@ function result({ body, stage, store, services }) {
     toPrinter({ store, services, gcode: ready?.gcode ?? null, waiting, name }),
     h("ul", { class: "plate-parts", dataset: { role: "plate-list" } }, here.map((p) => h("li", {}, picture(p),
       h("div", { class: "plate-part__name" }, h("b", { title: p.name }, p.name),
-        h("span", {}, t("plate.line", { goal: t(`setup.goal.${p.plan.goal}`), lies: t(liesKey(p.plan.option.up)), time: minutes(p.plan.option.minutes) })))))),
+        h("span", {}, t("plate.line", { goal: t(`setup.goal.${p.plan.goal}`), lies: t(liesKey(p.plan.option.up)), g: Math.max(1, Math.round(p.plan.option.total_g)) })))))),
     h("div", { class: "row" }, Button({ label: t("plate.change"), variant: "ghost", onClick: () => { editing = true; services.rerender(); } })));
   layersBar({ stage, services }, { key: `plate|${plateKey(plate)}`, gcode: ready?.gcode ?? null, waiting,
     lines: () => services.engine.call("plate_lines", { items: plate, profile: engineProfile(s) }) });

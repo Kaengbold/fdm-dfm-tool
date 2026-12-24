@@ -92,7 +92,8 @@ def print_rotation(mesh: Mesh, up, bed, moving_bed: bool = False) -> tuple[np.nd
     return r0, fit
 
 
-PART_GAP_MM = 5.0  # between two different parts' outlines, brims and supports included
+PART_GAP_MM = 5.0  # between two different parts
+BRIM_GAP_MM = 1.0  # between their brims or supports, and from those to the bed's edge
 PLATE_CELL_MM = 2.0  # how finely arrange_plates looks for a free spot
 # Some printers can't print in a front corner of their bed (bed_exclude_area in OrcaSlicer's profiles: Bambu Lab P1 and
 # X1 on the left, Elegoo Centauri on the right). Kept free on every printer: a few mm nobody misses.
@@ -144,11 +145,11 @@ def _pack(parts: list[dict], bed, compact: bool) -> tuple[list[list[dict]], list
         best = None
         for turned in (False,) if part.get("keep") else (False, True):
             size = np.ptp(part["outline"], axis=0)[::-1 if turned else 1]
-            room = np.array([bx, by]) / 2 - PLATE_EDGE_MM - size / 2 - part["reach"]
+            room = np.array([bx, by]) / 2 - size / 2 - max(PLATE_EDGE_MM, part["reach"] + BRIM_GAP_MM)
             if (room < 0).any():
                 continue
             half = int(np.ceil((size.max() / 2 + part["reach"] + PART_GAP_MM) / PLATE_CELL_MM)) + 1
-            mask = _covered(part["outline"], part["reach"] + PART_GAP_MM / 2, turned, half)
+            mask = _covered(part["outline"], max(PART_GAP_MM, 2 * part["reach"] + BRIM_GAP_MM) / 2, turned, half)
             shape = [n + 2 * half for n in gx.shape]
             # How many taken nodes the part would cover, for its centre on every node: a correlation.
             hit = np.fft.irfft2(np.fft.rfft2(plate["taken"], shape) * np.fft.rfft2(mask[::-1, ::-1], shape), shape)
