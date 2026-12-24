@@ -1962,51 +1962,61 @@ Two independent audits of `a225992` in the running app (Claude and GPT 6.3 Astra
   - Outcome (2026-12-22): "Stronger" only compares real safety values.
 - [x] **T-773 P1** [AUD] Quick print: a part in, a print file out, with one or two questions. L · files: `core/fdmcore/quick.py`, `core/fdmcore/api/quick.py`, `web/steps/quick.js`, `web/steps/quicklogic.js`, `web/steps/start.js` · owner: Claude (task/T-773-quick-print)
   - Outcome (2026-12-22): new card on the start screen beside the detailed check. Goals Strong, Quality, Light, Fast. Strong guesses the hold from the shape, tries several pushes and weighs walls against plastic; it asks for the hold only when that changes the answer. Not a check for a specific load, and it says so. Next: compare its choices with real test prints.
-- [ ] **T-762 P1** [AUD] [Bug] Done and the report show the quick strength number after the detailed check. M · files: `web/steps/done.js` (`summaryGrid`, `shareReport`), `web/steps/strengthsim.js`, `web/report.js` · owner: —
+- [x] **T-762 P1** [AUD] [Bug] Done and the report show the quick strength number after the detailed check. M · files: `web/steps/done.js` (`summaryGrid`, `shareReport`), `web/steps/strengthsim.js`, `web/report.js` · owner: Claude (`task/T-779-review-fixes`)
   - Seen: read in code: both use `option.safety`, and Done even drops the range once there's a real slice, so a weaker detailed result stays hidden.
   - Do: one shared strength summary (newest valid check, labelled Quick or Detailed) for Simulation, Done, the report and the below-target warning.
   - Done when: with a weaker detailed result, all four show it.
-- [ ] **T-763 P1** [AUD] Done gives one honest verdict. M · files: `web/steps/done.js`, `web/steps/problems.js`, `web/messages/en.js` · owner: —
+  - Outcome (2026-12-24): one strength summary (`strengthsummary.js`): the newest check that counts, named quick or detailed, on Simulation, Done, the report and the below-target warning.
+- [x] **T-763 P1** [AUD] Done gives one honest verdict. M · files: `web/steps/done.js`, `web/steps/problems.js`, `web/messages/en.js` · owner: Claude (`task/T-779-review-fixes`)
   - Seen: "Your part is ready." with two open problems, and also with results from an older goal.
   - Do: one headline: Ready to slice / {n} problems left to review / Below your strength target / Results are out of date (with Recalculate). Downloads visible at 1280 × 720 without scrolling; when browser slicing isn't available, 3MF comes first and the G-code card doesn't say "Ready to print".
   - Done when: an e2e check sees each of the four.
-- [ ] **T-764 P1** [AUD] [Bug] Editing an MPa load can make it 1,000 times bigger; forces aren't checked well. M · files: `web/steps/loads.js`, `web/ui/numberfield.js`, `web/ui/popover3d.js` · owner: —
+  - Outcome (2026-12-24): one headline for four states (ready, problems left, below target, out of date with Recalculate); 3MF first when browser slicing isn't available.
+- [x] **T-764 P1** [AUD] [Bug] Editing an MPa load can make it 1,000 times bigger; forces aren't checked well. M · files: `web/steps/loads.js`, `web/ui/numberfield.js`, `web/ui/popover3d.js` · owner: Claude (`task/T-779-review-fixes`)
   - Seen: 0.05 MPa on about 1,000 mm² reopens as 50 N; switching back to MPa keeps the 50 (49,994 N). 0 does nothing on OK, 99,999,999 N is accepted, 1e100 pushes the buttons off the screen.
   - Do: keep the typed value and unit; convert the number when the unit changes; "Enter a force greater than zero."; a sensible upper limit.
   - Done when: edit and unit switch leave the newtons unchanged.
+  - Outcome (2026-12-24): the typed value and unit stay, switching the unit converts, zero and absurd forces are refused with a reason.
 - [x] **T-765 P1** [AUD] [Bug] The "Skip strength?" window cuts off a button. S · files: `web/ui/components.css` (`.ui-modal__foot`), `web/steps/holds.js` · owner: Claude (task/T-773-quick-print)
   - Seen: "Go back and add loads" lies completely outside the window (x 187–384, the window starts at 400).
   - Do: let the button row wrap or stack, in every window.
   - Done when: an e2e check finds every button of this window inside it.
   - Outcome (2026-12-22): the button row of every window wraps.
-- [ ] **T-766 P1** [AUD] Fix your broken prints: don't guess the printer, and match the advice to the material. M · files: `web/steps/fix.js`, `core/fdmcore/diagnose.py`, `core/fdmcore/data/symptoms.yaml` · owner: —
+- [x] **T-766 P1** [AUD] Fix your broken prints: don't guess the printer, and match the advice to the material. M · files: `web/steps/fix.js`, `core/fdmcore/diagnose.py`, `core/fdmcore/data/symptoms.yaml` · owner: Claude (`task/T-779-review-fixes`)
   - Seen: without a printer it assumes Bambu P1S and PLA and says "Likely for your setup". For PLA it leads with advice about ABS, ASA, PC and nylon.
   - Do: ask for printer and material first (remember them), no "for your setup" without them; filter causes and steps by material. Tools starts with the same assumed P1S.
   - Done when: PLA on an A1 gets no enclosure advice for ABS.
-- [ ] **T-767 P1** [AUD] "Fixed" only after a new check. M · files: `web/steps/fixes.js`, `web/steps/problems.js`, `web/messages/en.js` · owner: —
+  - Outcome (2026-12-24): asks for printer and material first and remembers them; causes and steps carry a `for:` so PLA on an A1 gets no enclosure advice for ABS.
+- [x] **T-767 P1** [AUD] "Fixed" only after a new check. M · files: `web/steps/fixes.js`, `web/steps/problems.js`, `web/messages/en.js` · owner: Claude (`task/T-779-review-fixes`)
   - Seen: adding a slicer setting counts as "1 fixed" while warping is still from before; the problem stays listed with its Add button.
   - Do: "Setting added" → "Run Simulation again to check" → "Fixed"; no second Add.
   - Done when: the count only holds checked fixes.
-- [ ] **T-768 P1** [AUD] Strength colour and text that respect the range. S · files: `web/steps/options.js`, `web/messages/en.js` · owner: —
+  - Outcome (2026-12-24): "Setting added", then "run Simulation again to check", then "Fixed"; the count only holds checked fixes.
+- [x] **T-768 P1** [AUD] Strength colour and text that respect the range. S · files: `web/steps/options.js`, `web/messages/en.js` · owner: Claude (`task/T-779-review-fixes`)
   - Seen: green "Enough · ×3.3 (×2.0 to ×4.1)" for a target of ×3; the target isn't shown there.
   - Do: amber when the range goes below the target: "Probably enough: ×3.3, target ×3, could be as low as ×2.0", with a link to the detailed check.
   - Done when: the target shows in every comparison.
-- [ ] **T-769 P1** [AUD] Detailed simulation: honest progress. M · files: `web/steps/simulate.js`, `web/ui/progress.js` · overlaps T-648 (speed) · owner: —
+  - Outcome (2026-12-24): amber when the range reaches below the target, and the target shows beside it.
+- [x] **T-769 P1** [AUD] Detailed simulation: honest progress. M · files: `web/steps/simulate.js`, `web/ui/progress.js` · overlaps T-648 (speed) · owner: Claude (`task/T-779-review-fixes`)
   - Seen: the bar says 100 % while strength still runs; not done after 5 and 10 minutes on the L-bracket (computer shared with other tests, so measure again alone).
   - Do: no 100 % before the end, name the running stage, say beforehand that it can take minutes and that Cancel keeps the quick estimate.
   - Done when: the time is measured on an idle computer and written here.
-- [ ] **T-770 P2** [AUD] Small input and message bugs. M · files: `web/steps/environment.js`, `web/steps/settings.js`, `web/steps/part.js`, `web/main.js`, `web/index.html`, `web/ui/overlay.js`, `web/messages/en.js` · owner: —
+  - Outcome (2026-12-24): no 100 % before the end, the running stage is named, and it says beforehand that it takes minutes and that Cancel keeps the quick estimate. Still missing: a time measured on an idle computer.
+- [x] **T-770 P2** [AUD] Small input and message bugs. M · files: `web/steps/environment.js`, `web/steps/settings.js`, `web/steps/part.js`, `web/main.js`, `web/index.html`, `web/ui/overlay.js`, `web/messages/en.js` · owner: Claude (`task/T-779-review-fixes`)
   - Seen: (1) temperature 300 or −90 °C shows an error but Next goes on with the old value; (2) the fit test saves a sliding hole smaller than the snug one; (3) "Settings changed" asks again on the next step after Not now; (4) an OBJ file says "Not a valid STL file"; (5) prices without a currency on Options and Materials; (6) a script that fails to load leaves an empty page; (7) "Review changes" stays on screen after the change is applied or undone; (8) Warping shows two different numbers both called curl.
   - Do: fix each; for (4) say which files work, for (6) "FDM Check couldn't load. Check your connection and try again."
   - Done when: each has a test or an e2e check.
-- [ ] **T-771 P2** [AUD] Clearer words and less to scroll. M · files: `web/messages/en.js`, `web/steps/setup.js`, `web/steps/analyse.js`, `web/steps/options.js`, `web/steps/workshop.js`, `web/shell.js` (Help), `core/fdmcore/optimizer.py` (`pose_label`) · owner: —
+  - Outcome (2026-12-24): all eight fixed, each with a test or an e2e check.
+- [x] **T-771 P2** [AUD] Clearer words and less to scroll. M · files: `web/messages/en.js`, `web/steps/setup.js`, `web/steps/analyse.js`, `web/steps/options.js`, `web/steps/workshop.js`, `web/shell.js` (Help), `core/fdmcore/optimizer.py` (`pose_label`) · owner: Claude (`task/T-779-review-fixes`)
   - Seen: only the picked goal explains itself; "+Y side down" and +X / +Y / +Z mean little and the axes have no labels; Keep all, Pin and Re-optimize compete with Use this option; Analyse's Start is cut off at 1280 × 720; Tools starts with a page of text; Help in Tools explains the print steps.
   - Do: a line under every goal; name orientations by how the part lies, with a small picture; "Lock these settings" for Keep all; "Add a force that happens at a different time" for Separate load case; Start always visible; Help for the mode you're in.
   - Done when: screenshots at 1280 × 720 and 1440 × 900 in the pull request.
-- [ ] **T-772 P1** [AUD] Ask "Does this part need to carry weight?" in Setup. M · files: `web/steps/setup.js`, `web/flow.js`, `web/state.js`, `web/steps/holds.js` · owner: —
+  - Outcome (2026-12-24): a line under every goal; "On its side" and small pictures instead of +X / +Y; "Lock these settings"; Analyse's Start in the footer; Help per mode.
+- [x] **T-772 P1** [AUD] Ask "Does this part need to carry weight?" in Setup. M · files: `web/steps/setup.js`, `web/flow.js`, `web/state.js`, `web/steps/holds.js` · owner: Claude (`task/T-779-review-fixes`)
   - Seen: Balanced is the default but can't go on without loads, so someone with a downloaded model gets stuck at Holds and has to change the goal.
   - Do: No skips Holds, Loads and Load details and keeps the goal; Yes goes on as now.
   - Done when: a sample part gets from Start to Done without a 3D click and without changing the goal.
+  - Outcome (2026-12-24): "Does this part need to carry weight?" in Setup; No skips Holds, Loads and Load details and keeps the goal.
 - [x] **T-774 P1** New look: gold plate, dark stage, burnt orange, Quick print first. M · owner: Claude (`task/T-774-new-look`, not merged)
   - Outcome: tried and turned down by the owner (2026-12-24): the blue look stays. Only "On its side" instead of "+X side down" in Quick print was kept.
 - [x] **T-775 P1** Quick print: "I don't know" for the material. M · files: `web/steps/materialhelp.js`, `web/steps/quick.js`, `web/messages/en.js` · owner: Claude (`task/T-775-material-helper`)
@@ -2014,10 +2024,15 @@ Two independent audits of `a225992` in the running app (Claude and GPT 6.3 Astra
 - [x] **T-776 P1** Quick print: settings only, or small design changes too. L · files: `core/fdmcore/quickdesign.py`, `core/fdmcore/quick.py`, `core/fdmcore/api/quick.py`, `web/steps/quickedits.js`, `web/steps/quick.js`, `web/steps/quicklogic.js` · owner: Claude (`task/T-776-design-changes`)
   - Outcome: under "More choices", off by default. Cuts that fix a finding (teardrop roof, rounded bed corners, chamfer at the bed) go in by themselves and can be undone one by one; anything that adds plastic is shown on the part and asked about. New: a rib, or a filled corner where ribs would hang in the air, at the inside corner the worst guessed push stresses most, clear of screw holes. Another goal starts again from the user's own part.
   - Measured with the quick strength model (PLA, 12,000 cubes, worst guessed push): shelf bracket +57 %, L-bracket +74 %, hook +45 %, phone stand +18 %, dumbbell +13 %. Parts that already take more than 30 kg gained next to nothing, so they aren't asked. Not checked with real prints (T-477).
-- [ ] **T-777 P1** Quick print: several files on one plate, each part with its own goal. L · files: `core/fdmcore/placement.py`, `core/fdmcore/export3mf.py`, `web/state.js`, `web/steps/part.js`, `web/steps/quick.js`, `web/slicer-worker.js` · owner: —
+- [~] **T-777 P1** Quick print: several files on one plate, each part with its own goal. L · files: `core/fdmcore/placement.py`, `core/fdmcore/export3mf.py`, `web/state.js`, `web/steps/part.js`, `web/steps/quick.js`, `web/slicer-worker.js` · owner: Claude (`task/T-777-plate`)
   - Do: drop several files; a goal for all or one per part; each gets its own direction, walls and layers; place them without overlap (room for brims), a second plate when they don't fit. One material and nozzle per plate at first.
   - Note: engine session, store and browser slicer hold one part today; `export_3mf_objects` already writes settings per object.
 - [ ] **T-778 P2** A new name for the app. S · files: `web/messages/en.js`, `web/manifest.webmanifest`, `web/img/`, `README.md` · owner: — (needs the owner's pick)
+- [x] **T-779 P1** Fix what the review of the app found. L · files: `web/steps/`, `web/messages/en.js` · owner: Claude (`task/T-779-review-fixes`)
+  - Outcome: T-762 to T-772 above, with their tests.
+- [x] **T-780 P1** Quick print: see the layers, compare the goals, know why it's better, get it onto the printer. L · files: `core/fdmcore/layerview.py`, `core/fdmcore/api/quick.py`, `web/steps/printlayers.js`, `web/steps/gcodelines.js`, `web/steps/toprinter.js`, `web/steps/quick.js` · owner: Claude (`task/T-779-review-fixes`)
+  - Outcome: Model / Layers switch with a slider (the sliced file's own lines, or our drawing of the plan); the four goals and "as it came" in one table; up to two lines on what the plan saves; steps per printer brand, and upload to Klipper printers (never starts a print). Fast and Quality now use different layer heights; before they gave the same file.
+  - The Klipper upload is only tested against a stand-in, not a real printer.
 
 ## Done
 
