@@ -50,6 +50,7 @@
  "progress.py",
  "project.py",
  "quick.py",
+ "quickdesign.py",
  "recommend.py",
  "refine.py",
  "regions.py",

@@ -3,12 +3,14 @@
 // depends on where the part is held it asks that one thing. Then our checks run: their safe slicer fixes (supports,
 // brim, slower bridges) go in by themselves, and what they can't fix stops the flow with "needs a closer look".
 // Nothing here is a strength check, so no safety number is shown. "Fine-tune" goes on in the detailed check with
-// everything filled in.
+// everything filled in. With "Small changes are OK" (T-776) small cuts the check asks for go into the model by themselves,
+// and bigger ones (a rib in the weak corner) are shown and asked about (api.quick_design, quickedits.js).
 import * as THREE from "three";
 import { h, uid } from "../ui/dom.js";
 import { Button } from "../ui/button.js";
 import { ChoiceCards, SegmentedControl } from "../ui/choice.js";
 import { ToggleChip } from "../ui/chip.js";
+import { Disclosure } from "../ui/disclosure.js";
 import { ProgressCard } from "../ui/progress.js";
 import { Select } from "../ui/select.js";
 import { openModal } from "../ui/overlay.js";
@@ -19,15 +21,17 @@ import { defaultNozzles, facesArg, optimizeArgs, orderedMaterials, printerNozzle
 import { DEPENDS as ANALYSE_DEPENDS } from "./analyse.js";
 import { currentCheck, downloadGcode, export3mf, minutes, prepareGcode, settingRows } from "./done.js";
 import { describe } from "./holds.js";
+import { simProfile } from "./simulate.js";
 import { answered, environmentOf, QUESTIONS, suggestMaterial } from "./materialhelp.js";
-import { gcodeMinutes, lastSetup, liesKey, rememberSetup, safeFixes, stoppers, whyLine } from "./quicklogic.js";
+import { putEdits, restoreBase } from "./quickedits.js";
+import { changeRows, gcodeMinutes, lastSetup, liesKey, rememberSetup, safeFixes, stoppers, whyLine } from "./quicklogic.js";
 
 export const DEPENDS = ["model", "profile", "goal", "environment", "quick"];
 const GOALS = ["strong", "quality", "light", "fast"];
 const UNKNOWN = "?"; // the material list's "I don't know"
 const CARRY = ["unsure", "nothing", "light", "heavy"];
 // The engine's progress texts → the card's stages.
-const STAGES = ["loads", "walls", "settings", "check"];
+const STAGES = ["loads", "walls", "settings", "check", "design"];
 const STAGE_OF = [["Finding likely loads", "loads"], ["Trying likely loads", "loads"], ["Trying walls", "walls"], ["Finding orientations", "settings"],
   ["Measuring support", "settings"], ["Picking options", "settings"]];
 
@@ -41,6 +45,8 @@ let confirmed = null; // the printer, nozzle and filament the user said yes to
 let wired = false;
 let markers = [];
 let help = null; // {answers, have}: the material questions while they are open (T-775)
+let moreOpen = false; // "More choices" stays open across re-renders
+let shownOffer = null; // the offered change that shows on the part now
 let shared = null; // the page's services, for the button in the panel's foot
 
 const depsKey = (store) => JSON.stringify(store.deps(...DEPENDS));
@@ -71,14 +77,15 @@ async function make(store, services) {
   store.set({ profile: { ...s0.profile, ...setup, nozzles: s0.profile?.nozzles ?? [] } }, { undoable: false });
   rememberSetup(setup);
   const s = store.get();
-  const deps = store.deps(...DEPENDS);
+  const change = s.change !== "slicer";
   const strength = (s.goal === "strong" && s.carry !== "nothing") || s.carry === "heavy";
-  const me = { started: performance.now(), done: 0, share: 0, stages: strength ? STAGES : STAGES.slice(2), card: null };
+  const me = { started: performance.now(), done: 0, share: 0, stages: STAGES.filter((k) => (strength || !["loads", "walls"].includes(k)) && (change || k !== "design")), card: null };
   run = me;
   ask = null;
   error = null;
   editing = false;
   gcode = null;
+  shownOffer = null;
   const show = () => me.card?.set({ done: me.done, share: me.share, elapsed: (performance.now() - me.started) / 1000 });
   me.show = show;
   me.timer = setInterval(show, 500);
@@ -93,12 +100,14 @@ async function make(store, services) {
   services.preparePicker?.();
   services.rerender();
   try {
+    await restoreBase(store, services); // changes made for the last choices go first
+    if (run !== me) return;
     const { constant_load: _c, repeated_load: _r, uses: _u, ...conditions } = optimizeArgs({ ...s, noLoads: true }).profile;
     const r = await services.engine.call("quick_print", { goal: s.goal, carry: s.carry, hold: s.quickHold, faces: facesArg(s),
       profile: { ...conditions, ...setup } });
     if (run !== me) return;
     if (r.ask) {
-      ask = { key: JSON.stringify(deps), guesses: r.guesses };
+      ask = { key: depsKey(store), guesses: r.guesses };
       return;
     }
     at("check");
@@ -108,7 +117,20 @@ async function make(store, services) {
     store.set({ option: r.option, exportOff: [], pauses: [], boxes: [], copies: 1, pending: [], accepted: [] }, { undoable: false });
     const { check } = await currentCheck(store, services);
     if (run !== me) return;
-    store.setResult("quick", { option: r.option, strength: r.strength, result: r.result, check }, deps);
+    let out = { option: r.option, strength: r.strength, result: r.result, check, changes: null, on: [], refused: [] };
+    if (change) {
+      at("design");
+      show();
+      const d = await services.engine.call("quick_design", { up: r.option.up, profile: simProfile(store.get(), r.option), findings: check.findings, weak: r.strength?.weak ?? null });
+      if (run !== me) return;
+      const slim = (list) => list.map((e) => ({ ...e, mesh: new Float32Array(new Uint8Array(e.mesh).slice().buffer) }));
+      out = { ...out, changes: { small: slim(d.small), offers: slim(d.offers), hold: r.strength?.hold?.regions ?? [] } };
+      out = await withChanges(store, services, out, d.small.map((e) => e.id));
+      // A change nobody asked for must never leave the part worse off: then the part stays as it was.
+      if (stoppers(out.check.findings).list.length > stoppers(check.findings).list.length) out = await withChanges(store, services, out, []);
+      if (run !== me) return;
+    }
+    store.setResult("quick", out, store.deps(...DEPENDS));
   } catch (e) {
     if (run === me && !(e instanceof Cancelled)) error = e.message;
   } finally {
@@ -121,6 +143,29 @@ async function make(store, services) {
     }
   }
   if (fresh(store)) slice(store, services);
+}
+
+/** ``r`` with exactly the design changes ``ids`` on the part, checked again. */
+async function withChanges(store, services, r, ids) {
+  const all = [...r.changes.small, ...r.changes.offers];
+  const put = await putEdits(store, services, all.filter((e) => ids.includes(e.id)), r.changes.hold);
+  if (put.regions) regionInfo = put.regions;
+  const { check } = await currentCheck(store, services);
+  const strength = r.strength?.hold ? { ...r.strength, hold: { ...r.strength.hold, regions: put.hold } } : r.strength;
+  return { ...r, strength, check, on: put.made, refused: ids.filter((id) => !put.made.includes(id)) };
+}
+
+/** The user adds or takes back a design change on the finished plan. */
+function setChanges(store, services, ids) {
+  const r = fresh(store);
+  if (!r || saving) return;
+  shownOffer = null;
+  services.stage.clearGhosts();
+  gcode = null;
+  save(t("quick.changes.working"), async () => {
+    const out = await withChanges(store, services, r, ids);
+    store.setResult("quick", out, store.deps(...DEPENDS));
+  }, services).then(() => { if (fresh(store)) slice(store, services); });
 }
 
 /** The G-code early, in the background: its real print time shows, and the download is instant. */
@@ -258,6 +303,14 @@ function choices({ body, store, services, openRoute }) {
     el.dataset.role = `quick-${key}`;
     el.querySelector(".ui-select__button")?.setAttribute("data-focus-key", `quick-${key}`);
   }
+  const mayChange = s.change === "slicer" ? "slicer" : "both";
+  const change = SegmentedControl({ label: t("quick.change.ask"), value: mayChange, options: ["slicer", "both"].map((c) => ({ value: c, label: t(`quick.change.${c}`) })),
+    onChange: (c) => patch({ change: c }) });
+  change.dataset.role = "quick-may-change";
+  change.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `quick-change-${el.dataset.value}`; });
+  const more = Disclosure({ label: t("quick.more"), summary: t(`quick.more.${mayChange}`), open: moreOpen, onToggle: (on) => { moreOpen = on; },
+    content: h("div", { class: "step-group" }, h("div", { class: "ui-label" }, t("quick.change.ask")), change, h("p", { class: "ui-hint" }, t(`quick.change.${mayChange}.line`))) });
+  more.dataset.role = "quick-more";
   const field = (label, el) => h("div", { class: "step-field" }, h("div", { class: "step-sub" }, label), el);
 
   body.append(
@@ -268,7 +321,7 @@ function choices({ body, store, services, openRoute }) {
       h("div", { class: "step-row-two" }, field(t("setup.material"), material), field(t("setup.nozzle"), nozzle)),
       help ? materialHelp({ store, services }, setup, patch) : null,
       h("p", { class: "ui-hint" }, t("quick.unlisted"), " ",
-        h("button", { type: "button", class: "ui-link", onclick: () => openRoute("settings") }, t("quick.toSettings")))));
+        h("button", { type: "button", class: "ui-link", onclick: () => openRoute("settings") }, t("quick.toSettings")))), more);
   if (error) body.append(h("p", { class: "drop-error", role: "alert" }, t("quick.failed", { reason: error })));
 }
 
@@ -299,6 +352,37 @@ function holdQuestion({ body, stage, store, services }) {
     h("p", { class: "ui-hint" }, h("button", { type: "button", class: "ui-link", onclick: () => { ask = null; services.preparePicker?.(); services.rerender(); } }, t("quick.back"))));
 }
 
+/** What was changed on the model, each with Undo, and the bigger changes to say yes or no to. */
+function changesView(store, services, r) {
+  if (!r.changes) return [];
+  const busy = Boolean(saving);
+  const isOn = (row) => row.ids.some((id) => r.on.includes(id));
+  const toggle = (row, on) => setChanges(store, services, on ? [...r.on, ...row.ids] : r.on.filter((id) => !row.ids.includes(id)));
+  const small = changeRows(r.changes.small).filter((row) => !row.ids.every((id) => r.refused.includes(id)));
+  const offers = changeRows(r.changes.offers);
+  const button = (label, onClick, role) => { const el = Button({ label, variant: "secondary", size: "small", disabled: busy, onClick }); el.dataset.role = role; return el; };
+  const show = (row) => {
+    shownOffer = shownOffer === row.key ? null : row.key;
+    services.stage.clearGhosts();
+    if (shownOffer) services.stage.showGhosts(r.changes.offers.filter((e) => row.ids.includes(e.id)));
+    services.rerender();
+  };
+  const out = [];
+  if (small.length) out.push(h("section", { class: "quick-changes", dataset: { role: "quick-small" } }, h("h2", { class: "quick-title" }, t("quick.changes.title")),
+    small.map((row) => h("div", { class: ["quick-row", !isOn(row) && "is-off"] }, h("span", {}, t(row.text)),
+      button(t(isOn(row) ? "quick.changes.undo" : "quick.changes.redo"), () => toggle(row, !isOn(row)), "quick-small-toggle")))));
+  for (const row of offers) {
+    const on = isOn(row);
+    const failed = row.ids.every((id) => r.refused.includes(id));
+    out.push(h("section", { class: ["quick-offer", on && "is-on"], dataset: { role: "quick-offer" } }, h("h2", { class: "quick-title" }, row.title),
+      h("p", {}, failed ? t("quick.offer.failed") : on ? t("quick.offer.added") : row.line),
+      failed ? null : h("div", { class: "row" },
+        on ? button(t("quick.offer.remove"), () => toggle(row, false), "quick-offer-remove")
+          : [button(t(shownOffer === row.key ? "quick.offer.hide" : "quick.offer.show"), () => show(row), "quick-offer-show"), button(t("quick.offer.add"), () => toggle(row, true), "quick-offer-add")])));
+  }
+  return out;
+}
+
 function resultView({ body, store, go, services, openRoute }, r) {
   const s = store.get();
   const o = r.option;
@@ -321,6 +405,8 @@ function resultView({ body, store, go, services, openRoute }, r) {
     cell(t("done.sum.walls"), t("done.sum.wallsValue", { walls: o.walls, infill: Math.round((o.infill ?? 0) * 100) }))));
   const fixes = safeFixes(settingRows(s, r.check));
   if (fixes.length) body.append(h("p", { dataset: { role: "quick-fixes" } }, t("quick.fixes", { list: fixes.map((k) => t(k)) })));
+
+  body.append(...changesView(store, services, r));
 
   const again = () => { editing = true; services.preparePicker?.(); services.rerender(); };
   body.append(h("p", { class: "ui-hint" }, t((material?.heat_limit_c ?? 0) >= 80 ? "quick.material.warm" : "quick.material.cool", { material: material?.name ?? o.material, limit: Math.round(material?.heat_limit_c ?? 50) }), " ",
@@ -408,6 +494,8 @@ registerStep("quick", {
   },
   leave({ services }) {
     markers = [];
+    shownOffer = null;
+    services.stage.clearGhosts();
     services.picker.setRegionColors(() => null);
   },
 });

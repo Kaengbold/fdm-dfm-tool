@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from ..profile import Profile
 from ..progress import stage
+from . import check as _check
+from . import design as _design
 from . import load as _load
 from . import orientation as _orient
 from . import session as _S
@@ -48,7 +50,7 @@ def quick_print(goal: str = "strong", carry: str = "unsure", profile: dict | Non
         guesses = [{**g, "point": infos[g["regions"][0]]["centroid"], "normal": infos[g["regions"][0]]["normal"]} for g in r["guesses"]]
         if r["ask"]:
             return {"ask": True, "guesses": guesses}
-        strength = {"kept": r["kept"], "hold": r["hold"], "guesses": guesses}
+        strength = {"kept": r["kept"], "hold": r["hold"], "weak": r["weak"], "guesses": guesses}
         if r["up"] is not None:
             lock.update(up=r["up"], walls=r["walls"], infill=shells.infill, top=shells.top, bottom=shells.bottom)
     with stage(share, 1.0):
@@ -56,3 +58,23 @@ def quick_print(goal: str = "strong", carry: str = "unsure", profile: dict | Non
     if not out["options"]:
         raise ValueError(out.get("explanation") or "Nothing could be checked.")
     return {"ask": False, "option": out["options"][0], "strength": strength, "result": out}
+
+
+def quick_design(up, profile: dict | None = None, findings: list[dict] | None = None, weak: dict | None = None) -> dict:
+    """Design changes for Quick print (T-776, quickdesign.py): ``{"small": [edits], "offers": [edits]}`` as ``design``
+    gives them. ``small`` only take a little plastic away where the check found something (a teardrop roof in a sideways
+    hole, rounded bed corners, a chamfer at the bed), so they can go in by themselves. ``offers`` add plastic or change a
+    fit (ribs in a weak corner, thicker walls, a filled ledge): show each one and ask first. ``findings``: check's for
+    this ``up``; ``weak``: ``quick_print``'s ``strength["weak"]``, where a rib helps most."""
+    from .. import quickdesign
+
+    s = _S._require()
+    p = Profile.from_dict(profile)
+    if findings is None:
+        findings = _check.check(up, profile)["findings"]
+    d = _design.design(up, profile, findings=findings)
+    out = quickdesign.pick(s.mesh, d["edits"], d["features"], findings, up, p, weak, s.kind != "organic")
+    for e in out["offers"]:
+        if e.get("intent"):
+            _load._cad_refs(e["intent"])
+    return out
