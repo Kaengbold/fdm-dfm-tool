@@ -18,3 +18,10 @@
 .quick-help > .step-field { width: 100%; }
 .quick-help .ui-seg { background: var(--surface-raised); }
 .quick-help .quick-verdict { width: 100%; justify-items: start; }
+.quick-changes { display: grid; gap: var(--s-2); }
+.quick-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.quick-row.is-off > span { color: var(--text-3); text-decoration: line-through; }
+.quick-offer { display: grid; gap: var(--s-2); padding: var(--s-3) var(--s-4); border-radius: var(--r); background: var(--warn-soft); }
+.quick-offer.is-on { background: var(--good-soft); }
+.quick-offer p { margin: 0; }
+.quick-offer .row { display: flex; gap: var(--s-2); }
