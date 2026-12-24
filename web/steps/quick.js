@@ -8,6 +8,7 @@ import * as THREE from "three";
 import { h, uid } from "../ui/dom.js";
 import { Button } from "../ui/button.js";
 import { ChoiceCards, SegmentedControl } from "../ui/choice.js";
+import { ToggleChip } from "../ui/chip.js";
 import { ProgressCard } from "../ui/progress.js";
 import { Select } from "../ui/select.js";
 import { openModal } from "../ui/overlay.js";
@@ -18,10 +19,12 @@ import { defaultNozzles, facesArg, optimizeArgs, orderedMaterials, printerNozzle
 import { DEPENDS as ANALYSE_DEPENDS } from "./analyse.js";
 import { currentCheck, downloadGcode, export3mf, minutes, prepareGcode, settingRows } from "./done.js";
 import { describe } from "./holds.js";
+import { answered, environmentOf, QUESTIONS, suggestMaterial } from "./materialhelp.js";
 import { gcodeMinutes, lastSetup, liesKey, rememberSetup, safeFixes, stoppers, whyLine } from "./quicklogic.js";
 
 export const DEPENDS = ["model", "profile", "goal", "environment", "quick"];
 const GOALS = ["strong", "quality", "light", "fast"];
+const UNKNOWN = "?"; // the material list's "I don't know"
 const CARRY = ["unsure", "nothing", "light", "heavy"];
 // The engine's progress texts → the card's stages.
 const STAGES = ["loads", "walls", "settings", "check"];
@@ -37,6 +40,7 @@ let saving = null; // the text while a file is being made
 let confirmed = null; // the printer, nozzle and filament the user said yes to
 let wired = false;
 let markers = [];
+let help = null; // {answers, have}: the material questions while they are open (T-775)
 let shared = null; // the page's services, for the button in the panel's foot
 
 const depsKey = (store) => JSON.stringify(store.deps(...DEPENDS));
@@ -188,6 +192,39 @@ let regionInfo = null; // the picker's face list, kept from the moment the user 
 
 // ---------- the three faces of the panel ----------
 
+/** The material questions, and the answer as soon as they are all answered: it goes into the choice right away. */
+function materialHelp({ store, services }, setup, patch) {
+  const s = store.get();
+  const suggest = () => (answered(help.answers) ? suggestMaterial(s.catalog, setup.printer, help.answers, help.have) : null);
+  const use = (id) => patch({ profile: { ...s.profile, printer: setup.printer, material: id }, environment: environmentOf(help.answers) });
+  const changed = () => { const r = suggest(); if (r) use(r.best.id); else services.rerender(); };
+  const question = (q) => {
+    const el = SegmentedControl({ label: t(`quick.help.${q}`), value: help.answers[q], options: QUESTIONS[q].map((a) => ({ value: a, label: t(`quick.help.${q}.${a}`) })),
+      onChange: (a) => { help.answers[q] = a; changed(); } });
+    el.querySelectorAll("[role=radio]").forEach((x) => { x.dataset.focusKey = `quick-help-${q}-${x.dataset.value}`; });
+    return h("div", { class: "step-field" }, h("div", { class: "step-sub" }, t(`quick.help.${q}`)), el, q === "heat" ? h("p", { class: "ui-hint" }, t("quick.help.heat.hint")) : null);
+  };
+  const chips = h("div", { class: "step-chips" }, orderedMaterials(s.catalog).map((m) => {
+    const el = ToggleChip({ label: m.name ?? m.id, pressed: help.have.includes(m.id),
+      onChange: (on) => { help.have = on ? [...help.have, m.id] : help.have.filter((id) => id !== m.id); changed(); } });
+    el.dataset.focusKey = `quick-help-have-${m.id}`;
+    return el;
+  }));
+  const r = suggest();
+  const picked = r && [r.best, r.second].find((m) => m?.id === setup.material);
+  const other = picked && [r.best, r.second].find((m) => m && m !== picked);
+  const answer = picked ? h("div", { class: "quick-verdict is-ok", role: "status", dataset: { role: "quick-help-answer" } },
+    h("b", {}, t("quick.help.pick", { material: picked.name })),
+    h("p", {}, [...picked.reasons.map((k) => t(`quick.help.why.${k}`)), picked.warps && t("quick.help.warps"),
+      r.mustBuy && t("quick.help.mustBuy")].filter(Boolean).join(" ")),
+    other ? h("button", { type: "button", class: "ui-link", onclick: () => use(other.id) }, t("quick.help.second", { material: other.name })) : null)
+    : answered(help.answers) && !r ? h("div", { class: "quick-verdict is-warn", role: "status" }, h("p", {}, t("quick.help.none"))) : null;
+  return h("div", { class: "quick-help", dataset: { role: "quick-help" } }, h("b", {}, t("quick.help.title")), Object.keys(QUESTIONS).map(question),
+    h("div", { class: "step-field" }, h("div", { class: "step-sub" }, t("quick.help.have")), chips), answer,
+    h("button", { type: "button", class: "ui-link", onclick: () => { help = null; services.rerender(); } }, t("quick.help.close")));
+}
+const helpOpen = (s) => Boolean(help && !(answered(help.answers) && suggestMaterial(s.catalog, setupOf(s).printer, help.answers, help.have)));
+
 function choices({ body, store, services, openRoute }) {
   const s = store.get();
   const catalog = s.catalog;
@@ -207,8 +244,13 @@ function choices({ body, store, services, openRoute }) {
     options: Object.entries(catalog.printers).map(([id, p]) => ({ value: id, label: p.name ?? id })),
     onChange: (id) => patch({ profile: { ...s.profile, printer: id, nozzle: "", nozzles: defaultNozzles(catalog, id) } }) });
   const material = Select({ label: t("setup.material"), value: setup.material, decideLater: false, clearable: false, searchable: true,
-    options: orderedMaterials(catalog).map((m) => ({ value: m.id, label: m.name ?? m.id, badge: m.owned ? t("setup.owned") : null })),
-    onChange: (id) => patch({ profile: { ...s.profile, printer: setup.printer, material: id } }) });
+    options: [{ value: UNKNOWN, label: t("quick.help.open") }, ...orderedMaterials(catalog).map((m) => ({ value: m.id, label: m.name ?? m.id, badge: m.owned ? t("setup.owned") : null }))],
+    onChange: (id) => {
+      if (id !== UNKNOWN) { help = null; patch({ profile: { ...s.profile, printer: setup.printer, material: id } }); return; }
+      help = { answers: {}, have: [...(catalog.owned ?? [])] };
+      services.rerender();
+    } });
+  if (helpOpen(s)) material.value = UNKNOWN;
   const nozzle = Select({ label: t("setup.nozzle"), value: setup.nozzle, decideLater: false, clearable: false, searchable: false,
     options: printerNozzles(catalog, setup.printer).map((size) => ({ value: size, label: t("setup.nozzleMm", { size }) })),
     onChange: (size) => patch({ profile: { ...s.profile, printer: setup.printer, nozzle: size } }) });
@@ -224,6 +266,7 @@ function choices({ body, store, services, openRoute }) {
     h("div", { class: "step-group" }, h("div", { class: "ui-label" }, t("quick.with")),
       field(t("setup.printer"), printer),
       h("div", { class: "step-row-two" }, field(t("setup.material"), material), field(t("setup.nozzle"), nozzle)),
+      help ? materialHelp({ store, services }, setup, patch) : null,
       h("p", { class: "ui-hint" }, t("quick.unlisted"), " ",
         h("button", { type: "button", class: "ui-link", onclick: () => openRoute("settings") }, t("quick.toSettings")))));
   if (error) body.append(h("p", { class: "drop-error", role: "alert" }, t("quick.failed", { reason: error })));
@@ -360,7 +403,7 @@ registerStep("quick", {
   next({ store }) {
     const s = store.get();
     if (run || asking(store) || (fresh(store) && !editing) || !s.catalog?.printers) return null;
-    const needs = !setupOf(s).printer ? "step.setup.needPrinter" : !GOALS.includes(s.goal) ? "quick.needGoal" : null;
+    const needs = !setupOf(s).printer ? "step.setup.needPrinter" : !GOALS.includes(s.goal) ? "quick.needGoal" : helpOpen(s) ? "quick.help.needAnswers" : null;
     return { label: t(needs ?? "quick.make"), disabled: Boolean(needs), role: "quick-make", run: () => make(store, shared) };
   },
   leave({ services }) {
