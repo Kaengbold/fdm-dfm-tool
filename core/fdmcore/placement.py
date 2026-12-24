@@ -90,3 +90,117 @@ def print_rotation(mesh: Mesh, up, bed, moving_bed: bool = False) -> tuple[np.nd
         return r0, fit
     fit.update(fits=False, reason=f"footprint {a:.0f} × {b:.0f} mm, the bed is {bx:.0f} × {by:.0f} mm")
     return r0, fit
+
+
+PART_GAP_MM = 5.0  # between two different parts
+BRIM_GAP_MM = 1.0  # between their brims or supports, and from those to the bed's edge
+PLATE_CELL_MM = 2.0  # how finely arrange_plates looks for a free spot
+# Some printers can't print in a front corner of their bed (bed_exclude_area in OrcaSlicer's profiles: Bambu Lab P1 and
+# X1 on the left, Elegoo Centauri on the right). Kept free on every printer: a few mm nobody misses.
+BED_CORNER_MM = (18.0, 28.0)
+
+
+def _covered(outline: np.ndarray, reach: float, turned: bool, half: int) -> np.ndarray:
+    """Grid nodes (2·half + 1 each way, the part's centre in the middle) within ``reach`` of a convex ``outline``
+    (counter-clockwise). Never too few: corners count as square, and a node covers half its cell's diagonal more."""
+    pts = np.column_stack([-outline[:, 1], outline[:, 0]]) if turned else outline
+    axis = np.arange(-half, half + 1) * PLATE_CELL_MM
+    gx, gy = np.meshgrid(axis, axis, indexing="ij")
+    edge = np.roll(pts, -1, axis=0) - pts
+    length = np.linalg.norm(edge, axis=1)
+    pts, edge = pts[length > 1e-9], edge[length > 1e-9] / length[length > 1e-9, None]
+    out = np.full(gx.shape, -np.inf)
+    for (px, py), (ex, ey) in zip(pts, edge):
+        out = np.maximum(out, (gx - px) * ey - (gy - py) * ex)
+    return out <= reach + PLATE_CELL_MM * np.sqrt(0.5)
+
+
+def arrange_plates(parts: list[dict], bed) -> tuple[list[list[dict]], list]:
+    """Different parts on as few plates as they need, without overlap: ``(plates, refused)``. ``parts``: {"key",
+    "outline": convex footprint centred on 0 (n × 2, mm, counter-clockwise), "reach": brim and supports around it (mm),
+    "keep": don't turn it}. A plate is a list of {"key", "x", "y" (mm from the bed's centre), "turned": a quarter turn
+    counter-clockwise}; ``refused`` are the keys too big for the bed.
+
+    Biggest first, each on the first plate with room, where it keeps the group smallest: short ways between the parts
+    save print time, and the middle of the bed is the warmest and flattest part of it. A big part in the middle can
+    leave no room beside it, so when that takes several plates, filling them row by row from the back is tried too."""
+    plates, refused = _pack(parts, bed, compact=True)
+    if len(plates) > 1:
+        rows = _pack(parts, bed, compact=False)
+        if len(rows[0]) < len(plates):
+            return rows
+    return plates, refused
+
+
+def _pack(parts: list[dict], bed, compact: bool) -> tuple[list[list[dict]], list]:
+    bx, by = float(bed[0]), float(bed[1])
+    nx, ny = int(bx / 2 // PLATE_CELL_MM), int(by / 2 // PLATE_CELL_MM)
+    xs, ys = np.arange(-nx, nx + 1) * PLATE_CELL_MM, np.arange(-ny, ny + 1) * PLATE_CELL_MM
+    gx, gy = np.meshgrid(xs, ys, indexing="ij")
+    corner = (np.abs(gx) >= bx / 2 - BED_CORNER_MM[0]) & (gy <= -by / 2 + BED_CORNER_MM[1])
+    plates: list[dict] = []
+    refused = []
+
+    def spot(plate: dict, part: dict):
+        best = None
+        for turned in (False,) if part.get("keep") else (False, True):
+            size = np.ptp(part["outline"], axis=0)[::-1 if turned else 1]
+            room = np.array([bx, by]) / 2 - size / 2 - max(PLATE_EDGE_MM, part["reach"] + BRIM_GAP_MM)
+            if (room < 0).any():
+                continue
+            half = int(np.ceil((size.max() / 2 + part["reach"] + PART_GAP_MM) / PLATE_CELL_MM)) + 1
+            mask = _covered(part["outline"], max(PART_GAP_MM, 2 * part["reach"] + BRIM_GAP_MM) / 2, turned, half)
+            shape = [n + 2 * half for n in gx.shape]
+            # How many taken nodes the part would cover, for its centre on every node: a correlation.
+            hit = np.fft.irfft2(np.fft.rfft2(plate["taken"], shape) * np.fft.rfft2(mask[::-1, ::-1], shape), shape)
+            hit = hit[half:half + gx.shape[0], half:half + gx.shape[1]]
+            free = (hit < 0.5) & (np.abs(gx) <= room[0]) & (np.abs(gy) <= room[1])
+            if not free.any():
+                continue
+            lo = np.minimum(plate["lo"][:, None, None], np.stack([gx - size[0] / 2, gy - size[1] / 2]))
+            hi = np.maximum(plate["hi"][:, None, None], np.stack([gx + size[0] / 2, gy + size[1] / 2]))
+            w, d = hi - lo
+            cost = np.maximum(w, d) ** 2 + w * d + 1e-3 * (gx ** 2 + gy ** 2) if compact else gx + size[0] / 2 - 1e3 * (gy - size[1] / 2)
+            cost = np.where(free, cost, np.inf)
+            i, j = np.unravel_index(np.argmin(cost), cost.shape)
+            if best is None or cost[i, j] < best[0]:
+                best = (cost[i, j], i, j, turned, mask, half, lo[:, i, j], hi[:, i, j])
+        return best
+
+    def fresh() -> dict:
+        return {"parts": [], "taken": corner.astype(float), "lo": np.full(2, np.inf), "hi": np.full(2, -np.inf)}
+
+    for part in sorted(parts, key=lambda p: -float(np.prod(np.ptp(p["outline"], axis=0) + 2 * p["reach"]))):
+        where = None
+        for plate in [p for p in plates if not p.get("alone")] + [fresh()]:
+            where = spot(plate, part)
+            if where:
+                break
+        if where is None:
+            size = np.ptp(part["outline"], axis=0)
+            if size[0] <= bx and size[1] <= by:  # only without the free edge: a plate of its own
+                plates.append({"parts": [{"key": part["key"], "x": 0.0, "y": 0.0, "turned": False}], "alone": True})
+            else:
+                refused.append(part["key"])
+            continue
+        _, i, j, turned, mask, half, lo, hi = where
+        if not plate["parts"]:
+            plates.append(plate)
+        a, b = max(0, i - half), max(0, j - half)
+        block = mask[a - i + half:, b - j + half:][:gx.shape[0] - a, :gx.shape[1] - b]
+        plate["taken"][a:a + block.shape[0], b:b + block.shape[1]] += block
+        plate.update(lo=lo, hi=hi)
+        plate["parts"].append({"key": part["key"], "x": float(xs[i]), "y": float(ys[j]), "turned": turned})
+
+    by_key = {p["key"]: p for p in parts}
+    for plate in plates:
+        if plate.get("alone"):
+            continue
+        shift = -(plate["lo"] + plate["hi"]) / 2  # the group in the middle, unless that puts something in a corner
+        reach = max(by_key[q["key"]]["reach"] for q in plate["parts"])
+        w, d = (plate["hi"] - plate["lo"]) / 2 + reach
+        if w <= bx / 2 - BED_CORNER_MM[0] or d <= by / 2 - BED_CORNER_MM[1]:
+            for q in plate["parts"]:
+                q["x"] += float(shift[0])
+                q["y"] += float(shift[1])
+    return [p["parts"] for p in plates], refused

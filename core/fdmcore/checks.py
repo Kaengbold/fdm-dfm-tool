@@ -2289,6 +2289,16 @@ def shell_infill_minutes(shell_mm3: float, infill_mm3: float, profile: Profile) 
     return float(shell_mm3 / (lw * lh * v_wall) + infill_mm3 / (lw * lh * v_inf)) / 60
 
 
+def whole_print_minutes(plastic_min: float, height_mm: float, profile: Profile) -> float:
+    """The time a user waits for a print ``height_mm`` tall whose lines alone take ``plastic_min`` minutes
+    (``shell_infill_minutes`` and supports): with the start, every layer change and small layers slowed down to cool, as
+    in ``_estimate`` but with the plastic spread evenly over the layers. Without them a small part shows under half its
+    real time, and thin layers look free."""
+    layers = max(1, int(np.ceil(height_mm / max(profile.layer_height, 1e-6) - 1e-6)))
+    each = max(plastic_min * 60 / layers + LAYER_OVERHEAD_S, profile.material["min_layer_time_s"])
+    return START_MIN + layers * each / 60
+
+
 def _estimate(layers: list[Layer], profile: Profile, plan: dict | None = None) -> dict:
     """Rough print time and filament use, with the shape-adjusted plan (or just the user's goal).
     Counts solid top/bottom skins and the slicer slowing down small layers to the material's

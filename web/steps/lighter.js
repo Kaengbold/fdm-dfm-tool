@@ -78,6 +78,9 @@ function safetyConfirmLine(was, now, target) {
   return t("light.confirmSafety", { was: formatSafety(was ?? 0), now: formatSafety(now), target });
 }
 
+/** The whole print's time with ``x``: the engine compares only the plastic's, layer changes and the start stay the same. */
+const printTime = (o, x) => o.minutes + (x.minutes ?? 0) - (result?.plan?.baseline?.minutes ?? x.minutes ?? 0);
+
 function use(store, way) {
   const s = store.get();
   const o = s.option;
@@ -90,7 +93,7 @@ function use(store, way) {
     { label: t("light.use"), variant: "primary", onClick: () => {
       store.set({ option: { ...o, walls: way.walls, top: way.top, bottom: way.bottom, infill: way.infill,
         settings: { ...(o.settings ?? {}), ...way.settings }, zones: way.zones ?? [], safety: Math.round(way.safety_factor * 10) / 10, safety_range: undefined,
-        part_g: way.grams, total_g: way.grams + (o.support_g ?? 0), minutes: way.minutes, meets_target: true, lighter: way.id } });
+        part_g: way.grams, total_g: way.grams + (o.support_g ?? 0), minutes: way.minutes == null ? o.minutes : printTime(o, way), meets_target: true, lighter: way.id } });
       result = null;
     } }] });
 }
@@ -123,7 +126,7 @@ registerStep("lighter", {
         const col = (title, x, action) => h("div", { class: ["light-col", action && "is-way"] }, h("b", {}, title),
           h("span", {}, t("light.row.walls", { walls: x.walls, top: x.top, bottom: x.bottom })),
           h("span", {}, t("light.row.infill", { infill: Math.round(x.infill * 100) })),
-          h("span", { class: "num" }, `${(x.grams ?? 0).toFixed(1)} g · ${minutes(x.minutes ?? 0)}`),
+          h("span", { class: "num" }, `${(x.grams ?? 0).toFixed(1)} g · ${minutes(printTime(o, x))}`),
           h("span", { class: "num" }, x.safety_factor != null && x.safety_factor > HIGH_SAFETY
             ? t("light.row.safetyHigh", { target })
             : t("light.row.safety", { sf: formatSafety(x.safety_factor) ?? "0.0", target })),

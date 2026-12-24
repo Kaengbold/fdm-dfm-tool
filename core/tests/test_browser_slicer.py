@@ -203,6 +203,7 @@ const cube = new Float32Array([
 ]);
 
 let sliceCalls = 0;
+let lastSlice = null;
 let mode = "ok";
 class MockWorker extends EventEmitter {
   postMessage(msg) {
@@ -218,6 +219,7 @@ class MockWorker extends EventEmitter {
         this.emit("message", { v: 2, id: msg.id, kind: "result", result: { presetKeys: { filament: ["slow_down_for_layer_cooling"] }, options: {} } });
       } else if (msg.op === "slice") {
         sliceCalls++;
+        lastSlice = msg.params;
         if (mode === "hang") return; // waits for cancel
         if (mode === "oom") {
           this.emit("message", { v: 2, id: msg.id, kind: "error", error: { code: 2, message: "Out of memory" } });
@@ -265,6 +267,22 @@ const r2 = await slicer.slice(
 if (!r1.ok || r1.cached || !r2.ok || !r2.cached || sliceCalls !== 1 || !seenProgress.includes(50)) {
   throw new Error("cache/progress failed: " + JSON.stringify({ r1, r2, sliceCalls, seenProgress }));
 }
+
+// Several parts (T-777): each its own object with its own settings, where it stands; the filament's settings are shared.
+const plate = { printer: "Bambu Lab P1S", nozzle: "0.4", material: "pla", settings: {}, objects: [
+  { name: "a", mesh: cube, settings: { wall_loops: 5, slow_down_for_layer_cooling: "0" } },
+  { name: "b", mesh: cube.map((v, i) => (i % 3 === 0 ? v + 40 : v)), settings: { wall_loops: 2, slow_down_for_layer_cooling: "1" } }] };
+const rp = await slicer.slice(plate);
+if (!rp.ok || rp.cached) throw new Error("plate failed: " + JSON.stringify(rp));
+const sent = lastSlice;
+if (sent.objects.length !== 2 || sent.objects[0].config.wall_loops !== "5" || sent.objects[1].config.wall_loops !== "2"
+    || "slow_down_for_layer_cooling" in sent.objects[0].config || sent.configs.filaments[0].slow_down_for_layer_cooling[0] !== "1") {
+  throw new Error("plate settings: " + JSON.stringify(sent.objects.map((o) => o.config)));
+}
+if (Math.abs(sent.objects[1].mesh.positions[0] - sent.objects[0].mesh.positions[0] - 40) > 1e-4) throw new Error("plate placement");
+if (!(await slicer.slice(plate)).cached) throw new Error("plate not cached");
+plate.objects[1].settings.wall_loops = 3;
+if ((await slicer.slice(plate)).cached) throw new Error("another setting for one part must slice again");
 
 // Too many triangles rejected before calling worker
 const big = await slicer.slice({ mesh: cube, printer: "Bambu Lab P1S", nozzle: "0.4", material: "pla", maxTriangles: 2 });

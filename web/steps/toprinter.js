@@ -45,7 +45,7 @@ export async function sendToKlipper(origin, name, gcode, fetcher = globalThis.fe
 
 const saved = () => { try { return localStorage.getItem(ADDRESS_KEY) ?? ""; } catch { return ""; } };
 
-export function toPrinter({ store, services, gcode, waiting }) {
+export function toPrinter({ store, services, gcode, waiting, name = null }) {
   const s = store.get();
   const way = wayFor(s.profile.printer ?? "");
   const steps = h("ol", { class: "quick-steps" }, [1, 2, 3].map((n) => h("li", {}, t(`toPrinter.${gcode || waiting ? way : "slicer"}.${n}`))));
@@ -60,7 +60,7 @@ export function toPrinter({ store, services, gcode, waiting }) {
       state = { sending: true };
       services.rerender();
       try {
-        await sendToKlipper(origin, `${(s.part?.name ?? "part").replace(/\.[^.]+$/, "")}.gcode`, gcode);
+        await sendToKlipper(origin, `${(name ?? s.part?.name ?? "part").replace(/\.[^.]+$/, "")}.gcode`, gcode);
         try { localStorage.setItem(ADDRESS_KEY, address); } catch { /* storage blocked: this visit only */ }
         state = null;
         showToast({ message: t("toPrinter.sent"), tone: "good" });

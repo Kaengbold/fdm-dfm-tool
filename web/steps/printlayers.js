@@ -26,7 +26,7 @@ export function hideLayers(services) {
   services.stage.render();
 }
 
-async function load(key, { services, up, profile, settings, gcode }) {
+async function load(key, { services, up, profile, settings, gcode, lines }) {
   data = { key, lines: null };
   const mine = data;
   try {
@@ -35,7 +35,7 @@ async function load(key, { services, up, profile, settings, gcode }) {
       Object.assign(mine, { lines: gcodeLines(gcode), source: "gcode" });
     }
     if (!mine.lines?.kind.length) {
-      const r = await services.engine.call("print_lines", { up, profile, settings });
+      const r = await (lines ? lines() : services.engine.call("print_lines", { up, profile, settings }));
       const as = (Type, b) => new Type(new Uint8Array(b).slice().buffer);
       Object.assign(mine, { source: "ours", lines: { ...r, segments: as(Float32Array, r.segments), kind: as(Uint8Array, r.kind), layer: as(Int32Array, r.layer),
         width: as(Float32Array, r.width), height: as(Float32Array, r.height) } });
@@ -61,7 +61,7 @@ function draw(services, key, lines) {
 /**
  * Put the "Model | Layers" switch on the stage, and with Layers on the slider and what the colours mean. ``plan``:
  * {key: changes with the plan, up, profile, settings: slicer settings, gcode: text, bytes or null, waiting: the G-code is
- * still being made}.
+ * still being made, lines: another way to get the engine's drawing (a plate of several parts)}.
  */
 export function layersBar({ stage, services }, plan) {
   const sw = SegmentedControl({ label: t("layers.view"), size: "small", value: on ? "layers" : "model",

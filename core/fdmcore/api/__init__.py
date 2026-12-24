@@ -30,6 +30,7 @@ from . import (
     heat as _heat_mod,
     load as _load_mod,
     orientation as _orientation_mod,
+    plate as _plate_mod,
     presets as _presets_mod,
     quick as _quick_mod,
     session as _session_mod,
@@ -168,6 +169,7 @@ from .zones import (
     _zone_box,
     _unit_shape,
 )
+from .plate import plate_arrange, plate_export, plate_lines, plate_put
 from .quick import print_lines, quick_compare, quick_design, quick_print
 from .strength import (
     STRENGTH_WEIGHT,
@@ -468,6 +470,10 @@ METHODS = {
     "check": check,
     "export": export,
     "plate": plate,
+    "plate_arrange": plate_arrange,
+    "plate_export": plate_export,
+    "plate_lines": plate_lines,
+    "plate_put": plate_put,
     "report": report,
     "regions": regions,
     "optimise_strength": optimise_strength,

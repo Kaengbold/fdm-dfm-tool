@@ -1876,6 +1876,7 @@ APP_ONLY = {"session_state", "restore_state", "holes_state", "restore_holes",  #
             "print_mesh",  # the browser slicer's input; agents slice with export + optimize_print_cooling / local OrcaSlicer
             "quick_design",  # Quick print's sorted picks with their meshes; agents use the design tools and gussets
             "quick_compare",  # the goals side by side; agents call quick_print or optimize per goal
+            "plate_put", "plate_arrange", "plate_export", "plate_lines",  # several parts on one plate, built part by part by the page
             "print_lines",  # the layer preview's drawing for the 3D view
             "clearance_map",  # the gap painted on the part, for the 3D view; agents use check_clearance's numbers
             "hand_layer_view"}  # 2D layer scrubber for a pending browser ghost; agents read pause_layer/metadata from the tool

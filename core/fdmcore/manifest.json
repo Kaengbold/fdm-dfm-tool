@@ -8,6 +8,7 @@
  "api/heat.py",
  "api/load.py",
  "api/orientation.py",
+ "api/plate.py",
  "api/presets.py",
  "api/quick.py",
  "api/session.py",
