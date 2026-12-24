@@ -426,6 +426,43 @@ function normalizeMesh(mesh) {
   throw new Error("Expected mesh as Float32Array or { positions, indices? }");
 }
 
+/**
+ * Several parts on one plate (T-777): ``objects`` [{name, mesh: triangle soup, settings}], already placed relative to the
+ * bed's centre, as one soup and where each part is in it.
+ */
+function mergeObjects(objects) {
+  const soups = objects.map((o) => normalizeMesh(o.mesh).positions);
+  const positions = new Float32Array(soups.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  const parts = objects.map((o, i) => {
+    positions.set(soups[i], at);
+    const start = at;
+    at += soups[i].length;
+    return { name: o.name || `part ${i + 1}`, start, end: at, settings: o.settings ?? {} };
+  });
+  return { positions, indices: null, triangles: positions.length / 9, parts };
+}
+
+/**
+ * What each part of a plate brings: process settings can differ per part (``own``, one map per part), the filament's can't
+ * (cooling, temperatures), so those go to the whole plate (``shared``), and one part that needs a "1" gets it for all.
+ */
+export function splitObjectSettings(parts, settings = {}, definitions = null) {
+  const process = definitions?.presetKeys?.process;
+  const shared = { ...settings };
+  const own = parts.map((p) => {
+    const mine = {};
+    for (const [key, value] of Object.entries(p.settings)) {
+      if (value == null) continue;
+      const perPart = process ? process.includes(key) : !FILAMENT_SETTING_KEYS.has(key);
+      if (perPart) mine[key] = toOrcaString(value);
+      else if (!(key in shared) || toOrcaString(value) === "1") shared[key] = value;
+    }
+    return mine;
+  });
+  return { shared, own };
+}
+
 // ---- Deterministic input hashing -----------------------------------------------------------------
 
 function canonicalJson(value) {
@@ -901,7 +938,7 @@ export function createBrowserSlicer(options = {}) {
     // 1. Validate mesh and check size cap BEFORE loading the 11 MB WASM engine.
     let normalized;
     try {
-      normalized = normalizeMesh(job?.mesh);
+      normalized = job?.objects ? mergeObjects(job.objects) : normalizeMesh(job?.mesh);
     } catch (err) {
       return { ok: false, fallback: true, reason: "failed", message: err.message };
     }
@@ -951,18 +988,19 @@ export function createBrowserSlicer(options = {}) {
     let placed;
     try {
       const centre = Array.isArray(job.at) && job.at.length === 2 ? job.at : bedCentre(chosen.machine.data);
-      placed = placeOnBed(normalized.positions, centre);
+      placed = normalized.parts ? normalized.positions.map((v, i) => (i % 3 === 2 ? v : v + centre[i % 3])) : placeOnBed(normalized.positions, centre);
     } catch (err) {
       return { ok: false, fallback: true, reason: "failed", message: err.message };
     }
 
-    const preliminaryConfigs = applySettingsOverrides(chosen, job.settings, definitions);
-    const inputHash = await hashSliceInput({
-      positions: placed,
-      indices: normalized.indices,
-      configs: preliminaryConfigs,
-      objectName,
-    });
+    const configsNow = () => {
+      if (!normalized.parts) return { configs: applySettingsOverrides(chosen, job.settings, definitions) };
+      const { shared, own } = splitObjectSettings(normalized.parts, job.settings ?? {}, definitions);
+      return { configs: applySettingsOverrides(chosen, shared, definitions), own };
+    };
+    const hashOf = ({ configs, own }) => hashSliceInput({ positions: placed, indices: normalized.indices, objectName,
+      configs: own ? { ...configs, objects: normalized.parts.map((p, i) => [p.name, p.end, own[i]]) } : configs });
+    const inputHash = await hashOf(configsNow());
 
     const cached = cacheGet(inputHash);
     if (cached) {
@@ -999,14 +1037,16 @@ export function createBrowserSlicer(options = {}) {
         if (cancelled) return { ok: false, fallback: false, cancelled: true, reason: "cancelled", message: "Slicing was cancelled." };
 
         // Rebuild configs with live config.definitions if definitions just loaded for the first time.
-        const configs = applySettingsOverrides(chosen, job.settings, definitions);
-        const finalHash = definitions
-          ? await hashSliceInput({ positions: placed, indices: normalized.indices, configs, objectName })
-          : inputHash;
+        const built = configsNow();
+        const { configs, own } = built;
+        const finalHash = definitions ? await hashOf(built) : inputHash;
 
         const meshPayload = normalized.indices
           ? { positions: placed, indices: normalized.indices }
           : { positions: placed };
+        const objects = own
+          ? normalized.parts.map((p, i) => ({ name: p.name, mesh: { positions: placed.slice(p.start, p.end) }, config: own[i] }))
+          : [{ name: objectName, mesh: meshPayload }];
 
         state = "slicing";
         mySlice.hash = finalHash;
@@ -1016,11 +1056,11 @@ export function createBrowserSlicer(options = {}) {
             "slice",
             {
               configs,
-              objects: [{ name: objectName, mesh: meshPayload }],
+              objects,
               output: { toolpaths: false, toolpathExtras: false },
             },
             {
-              transfer: [placed.buffer],
+              transfer: objects.map((o) => o.mesh.positions.buffer),
               onProgress,
             },
           ),

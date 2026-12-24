@@ -231,13 +231,17 @@ def export_3mf(mesh: Mesh, name: str = "part", settings: dict[str, str] | None =
 
 def export_3mf_objects(objects: list[tuple], bed_center=(128.0, 128.0)) -> bytes:
     """Several separate objects on one plate, each with its own settings: (triangles, name, settings) each,
-    placed where their triangles are (centred on x/y = 0 as a whole, lowest point at z = 0). For test prints
-    that compare a setting the slicers only take per object (the support gap), not per height range."""
+    placed where their triangles are (centred on x/y = 0 as a whole, lowest point at z = 0). A fourth entry are its
+    height ranges (see range_files). For a plate of different parts (T-777), and for test prints that compare a setting
+    the slicers only take per object (the support gap), not per height range."""
+    extra: dict[str, str] = {}
     shift = np.array([bed_center[0], bed_center[1], 0.0])
     meshes, items, orca, prusa = [], [], [], []
-    for oid, (tris, name, settings) in enumerate(objects, start=1):
+    for oid, (tris, name, settings, *more) in enumerate(objects, start=1):
+        for path, text in range_files(more[0], _layer(settings), oid).items() if more and more[0] else ():
+            extra[path] = extra[path].replace("</objects>\n", text[text.index("<object id"):]) if path in extra else text
         v, f = _weld(np.asarray(tris, float))
-        meshes.append(f"  <object id=\"{oid}\" name={quoteattr(name)} type=\"model\">{_mesh_xml(v + shift, f)}</object>")
+        meshes.append(f"  <object id=\"{oid}\" name={quoteattr(name)} type=\"model\">{_cura_meta(settings)}{_mesh_xml(v + shift, f)}</object>")
         items.append(f'  <item objectid="{oid}" printable="1"/>')
         orca.append(f" <object id=\"{oid}\">\n    <metadata key=\"name\" value={quoteattr(name)}/>\n{_meta(settings)}\n </object>")
         prusa.append(f" <object id=\"{oid}\" instances_count=\"1\">\n  <metadata type=\"object\" key=\"name\" value={quoteattr(name)}/>\n"
@@ -246,10 +250,14 @@ def export_3mf_objects(objects: list[tuple], bed_center=(128.0, 128.0)) -> bytes
                      "   <metadata type=\"volume\" key=\"volume_type\" value=\"ModelPart\"/>\n  </volume>\n </object>")
     model = MODEL_HEAD + "\n".join(meshes) + "\n" + MODEL_FOOT.format(items="\n".join(items))
     head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n"
-    return _zip(model, head + "\n".join(orca) + "\n</config>", head + "\n".join(prusa) + "\n</config>")
+    return _zip(model, head + "\n".join(orca) + "\n</config>", head + "\n".join(prusa) + "\n</config>", extra)
 
 
-def range_files(ranges: list[dict], layer_height: float | None = None) -> dict[str, str]:
+def _layer(settings: dict) -> float | None:
+    return float(settings["layer_height"]) if "layer_height" in settings else None
+
+
+def range_files(ranges: list[dict], layer_height: float | None = None, object_id: int = 1) -> dict[str, str]:
     """Height range modifiers: other settings between two heights (``{"z0", "z1", key: value, ...}``, OrcaSlicer
     keys: thinner layers, slower speeds), as the slicers store them in their project files: OrcaSlicer /
     Bambu Studio ``layer_config_ranges.xml``, PrusaSlicer ``Prusa_Slicer_layer_config_ranges.xml`` (same
@@ -286,7 +294,7 @@ def range_files(ranges: list[dict], layer_height: float | None = None) -> dict[s
             lines = "".join(f'  <option opt_key="{keys[k]}">{v:.3f}</option>\n' if k == "layer_height" else f'  <option opt_key="{keys[k]}">{v:g}{"%" if k in pct else ""}</option>\n'
                             for k, v in opts.items() if k in keys)
             body += f' <range min_z="{lo:.3f}" max_z="{hi:.3f}">\n  <option opt_key="extruder">0</option>\n{lines} </range>\n'
-        return f'<?xml version="1.0" encoding="utf-8"?>\n<objects>\n<object id="1">\n{body}</object>\n</objects>\n'
+        return f'<?xml version="1.0" encoding="utf-8"?>\n<objects>\n<object id="{object_id}">\n{body}</object>\n</objects>\n'
 
     keys = {k for _, _, o in pieces for k in o}
     return {"Metadata/layer_config_ranges.xml": text({k: k for k in keys}), "Metadata/Prusa_Slicer_layer_config_ranges.xml": text(PRUSA_KEYS)}
@@ -314,10 +322,10 @@ def pause_files(pauses: list[dict]) -> dict[str, str]:
 
 
 MODEL_HEAD = """<?xml version="1.0" encoding="UTF-8"?>
-<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06">
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06" xmlns:cura="%s">
  <metadata name="Application">FDM DFM Tool</metadata>
  <resources>
-"""
+""" % CURA_NS
 MODEL_FOOT = """ </resources>
  <build>
 {items}

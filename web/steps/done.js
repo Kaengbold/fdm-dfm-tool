@@ -94,7 +94,7 @@ export function settingRows(state, check) {
 }
 
 /** Thin layers over just the shallow slopes (shallow_slope_stairs findings' heights). */
-function fineLayers(check) {
+export function fineLayers(check) {
   return (check?.findings ?? []).filter((f) => f.rule === "shallow_slope_stairs" && f.metrics?.z0 != null)
     .map((f) => ({ z0: f.metrics.z0, z1: f.metrics.z1, layer_height: f.metrics.layer_height }));
 }

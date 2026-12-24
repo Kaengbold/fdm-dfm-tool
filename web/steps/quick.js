@@ -30,7 +30,7 @@ import { toPrinter } from "./toprinter.js";
 import { changeRows, gcodeMinutes, lastSetup, liesKey, rememberSetup, safeFixes, stoppers, whyBetter, whyLine } from "./quicklogic.js";
 
 export const DEPENDS = ["model", "profile", "goal", "environment", "quick"];
-const GOALS = ["strong", "quality", "light", "fast"];
+export const GOALS = ["strong", "quality", "light", "fast"];
 const UNKNOWN = "?"; // the material list's "I don't know"
 const CARRY = ["unsure", "nothing", "light", "heavy"];
 // The engine's progress texts → the card's stages.
@@ -63,7 +63,7 @@ const fresh = (store) => {
 const asking = (store) => Boolean(ask && ask.key === depsKey(store) && !run);
 
 /** What Quick print prints with: the user's picks, else what was used last time, else PLA and the usual nozzle. */
-function setupOf(s) {
+export function setupOf(s) {
   const last = lastSetup(s.catalog);
   const printer = s.profile?.printer || last.printer || null;
   const sizes = printerNozzles(s.catalog, printer);
@@ -205,12 +205,12 @@ async function save(text, fn, services) {
   }
 }
 
-/** Download the G-code, after one look at what it is for: G-code for another printer can crash it. */
-function getGcode(store, services) {
+/** ``yes`` after one look at what the G-code is for: G-code for another printer can crash it. ``no``: change it. */
+export function confirmPrinter(store, yes, no) {
   const s = store.get();
   const p = s.profile;
   const what = JSON.stringify([p.printer, p.nozzle, p.material]);
-  const go = () => { confirmed = what; save(t("done.slicing"), () => downloadGcode(store, services), services); };
+  const go = () => { confirmed = what; yes(); };
   if (confirmed === what) { go(); return; }
   openModal({ title: t("quick.confirm.title"),
     body: h("div", { class: "quick-confirm" },
@@ -218,7 +218,7 @@ function getGcode(store, services) {
         h("dt", {}, t("setup.nozzle")), h("dd", {}, t("setup.nozzleMm", { size: p.nozzle })),
         h("dt", {}, t("setup.material")), h("dd", {}, nameOf(s, "materials", p.material))),
       h("p", {}, t("quick.confirm.text"))),
-    actions: [{ label: t("quick.confirm.no"), variant: "ghost", onClick: () => { editing = true; services.rerender(); } },
+    actions: [{ label: t("quick.confirm.no"), variant: "ghost", onClick: no },
       { label: t("quick.confirm.yes"), variant: "primary", onClick: go }] });
 }
 
@@ -275,24 +275,13 @@ function materialHelp({ store, services }, setup, patch) {
     h("div", { class: "step-field" }, h("div", { class: "step-sub" }, t("quick.help.have")), chips), answer,
     h("button", { type: "button", class: "ui-link", onclick: () => { help = null; services.rerender(); } }, t("quick.help.close")));
 }
-const helpOpen = (s) => Boolean(help && !(answered(help.answers) && suggestMaterial(s.catalog, setupOf(s).printer, help.answers, help.have)));
+export const helpOpen = (s) => Boolean(help && !(answered(help.answers) && suggestMaterial(s.catalog, setupOf(s).printer, help.answers, help.have)));
 
-function choices({ body, store, services, openRoute }) {
+/** "Print it with": printer, filament (with the questions for "I don't know") and nozzle, also for a plate of parts. */
+export function setupFields({ store, services }, patch, title = t("quick.with")) {
   const s = store.get();
   const catalog = s.catalog;
   const setup = setupOf(s);
-  const patch = (p) => { editing = editing || Boolean(fresh(store)); store.set(p, { undoable: false }); };
-  const goal = GOALS.includes(s.goal) ? s.goal : null;
-  const cards = ChoiceCards({ label: t("setup.goal"), columns: 2, value: goal,
-    options: GOALS.map((g) => ({ value: g, title: t(`setup.goal.${g}`), line: t(`quick.goal.${g}.line`) })),
-    onChange: (g) => patch({ goal: g, quickHold: null }) });
-  cards.classList.add("step-goal-cards");
-  cards.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `quick-goal-${el.dataset.value}`; });
-  const strong = s.goal === "strong";
-  const carry = SegmentedControl({ label: t("quick.carry"), value: s.carry, options: CARRY.map((c) => ({ value: c, label: t(`quick.carry.${c}`) })),
-    onChange: (c) => patch({ carry: c, quickHold: null }) });
-  carry.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `quick-carry-${el.dataset.value}`; });
-
   const printer = Select({ label: t("setup.printer"), placeholder: t("setup.pickPrinter"), value: setup.printer ?? "", decideLater: false, clearable: false, searchable: true,
     options: Object.entries(catalog.printers).map(([id, p]) => ({ value: id, label: p.name ?? id })),
     onChange: (id) => patch({ profile: { ...s.profile, printer: id, nozzle: "", nozzles: defaultNozzles(catalog, id) } }) });
@@ -311,6 +300,27 @@ function choices({ body, store, services, openRoute }) {
     el.dataset.role = `quick-${key}`;
     el.querySelector(".ui-select__button")?.setAttribute("data-focus-key", `quick-${key}`);
   }
+  const field = (label, el) => h("div", { class: "step-field" }, h("div", { class: "step-sub" }, label), el);
+  return h("div", { class: "step-group" }, h("div", { class: "ui-label" }, title),
+    field(t("setup.printer"), printer),
+    h("div", { class: "step-row-two" }, field(t("setup.material"), material), field(t("setup.nozzle"), nozzle)),
+    help ? materialHelp({ store, services }, setup, patch) : null);
+}
+
+function choices({ body, store, services, openRoute, go }) {
+  const s = store.get();
+  const patch = (p) => { editing = editing || Boolean(fresh(store)); store.set(p, { undoable: false }); };
+  const goal = GOALS.includes(s.goal) ? s.goal : null;
+  const cards = ChoiceCards({ label: t("setup.goal"), columns: 2, value: goal,
+    options: GOALS.map((g) => ({ value: g, title: t(`setup.goal.${g}`), line: t(`quick.goal.${g}.line`) })),
+    onChange: (g) => patch({ goal: g, quickHold: null }) });
+  cards.classList.add("step-goal-cards");
+  cards.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `quick-goal-${el.dataset.value}`; });
+  const strong = s.goal === "strong";
+  const carry = SegmentedControl({ label: t("quick.carry"), value: s.carry, options: CARRY.map((c) => ({ value: c, label: t(`quick.carry.${c}`) })),
+    onChange: (c) => patch({ carry: c, quickHold: null }) });
+  carry.querySelectorAll("[role=radio]").forEach((el) => { el.dataset.focusKey = `quick-carry-${el.dataset.value}`; });
+
   const mayChange = s.change === "slicer" ? "slicer" : "both";
   const change = SegmentedControl({ label: t("quick.change.ask"), value: mayChange, options: ["slicer", "both"].map((c) => ({ value: c, label: t(`quick.change.${c}`) })),
     onChange: (c) => patch({ change: c }) });
@@ -321,16 +331,25 @@ function choices({ body, store, services, openRoute }) {
       strong ? null : [h("div", { class: "ui-label" }, t("quick.carry")), carry],
       h("p", { class: "ui-hint" }, t("quick.unlisted"), " ", h("button", { type: "button", class: "ui-link", onclick: () => openRoute("settings") }, t("quick.toSettings")))) });
   more.dataset.role = "quick-more";
-  const field = (label, el) => h("div", { class: "step-field" }, h("div", { class: "step-sub" }, label), el);
 
   body.append(
     h("div", { class: "step-group" }, h("div", { class: "ui-label" }, t("setup.goal")), cards),
     ...(strong ? [h("div", { class: "step-group" }, h("div", { class: "ui-label" }, t("quick.carry")), carry)] : []), // only Strong turns on it
-    h("div", { class: "step-group" }, h("div", { class: "ui-label" }, t("quick.with")),
-      field(t("setup.printer"), printer),
-      h("div", { class: "step-row-two" }, field(t("setup.material"), material), field(t("setup.nozzle"), nozzle)),
-      help ? materialHelp({ store, services }, setup, patch) : null), more);
+    setupFields({ store, services }, patch),
+    h("p", { class: "ui-hint" }, h("button", { type: "button", class: "ui-link", dataset: { role: "quick-more-parts" }, onclick: () => pickMore({ store, go, services }) }, t("quick.moreParts"))), more);
   if (error) body.append(h("p", { class: "drop-error", role: "alert" }, t("quick.failed", { reason: error })));
+}
+
+/** More files beside this part: on to a plate of several (plate.js). */
+function pickMore({ store, go, services }) {
+  const input = h("input", { type: "file", multiple: true, accept: ".stl,.3mf,.step,.stp" });
+  input.addEventListener("change", async () => {
+    const more = await Promise.all([...input.files].map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })));
+    const { name, bytes, faceIds } = services.getPart();
+    const { openPlate } = await import("./plate.js");
+    if (more.length) openPlate([{ name: name.replace(/\.[^.]+$/, ".stl"), bytes, faceIds }, ...more], { store, go, services });
+  });
+  input.click();
 }
 
 function holdQuestion({ body, stage, store, services }) {
@@ -469,7 +488,7 @@ function resultView({ body, stage, store, go, services }, r) {
   if (!stop.noFile) {
     if (!noGcode) {
       const get = Button({ label: t(slicing ? "quick.slicing" : stop.list.length ? "quick.gcodeAnyway" : "done.gcode"), variant: stop.list.length ? "secondary" : "primary",
-        disabled: slicing || Boolean(saving), onClick: () => getGcode(store, services) });
+        disabled: slicing || Boolean(saving), onClick: () => confirmPrinter(store, () => save(t("done.slicing"), () => downloadGcode(store, services), services), () => { editing = true; services.rerender(); }) });
       get.dataset.role = "quick-gcode";
       actions.append(get);
     }

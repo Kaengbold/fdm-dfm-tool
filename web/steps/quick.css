@@ -51,3 +51,12 @@
 .quick-steps { margin: 0; padding-left: var(--s-5); display: grid; gap: var(--s-1); }
 .quick-send { display: flex; gap: var(--s-2); }
 .quick-send input { flex: 1; min-width: 0; }
+
+/* Several parts on one plate (T-777). */
+.plate-parts { display: grid; gap: var(--s-1); margin: 0; padding: 0; list-style: none; }
+.plate-parts li { display: flex; align-items: center; gap: var(--s-2); }
+.plate-parts img { flex: none; border-radius: var(--r-sm); background: var(--surface-sunken); }
+.plate-part__name { flex: 1; min-width: 0; display: grid; justify-items: start; font-size: var(--fs-sm); }
+.plate-part__name b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plate-part__name span { color: var(--text-2); }
+.plate-parts .ui-select { flex: none; width: 140px; }

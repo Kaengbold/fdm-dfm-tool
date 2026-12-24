@@ -9,6 +9,7 @@ import { registerStep } from "../shell.js";
 import { t } from "../i18n.js";
 import { nextStep } from "../flow.js";
 import { parseStl, thumbnail } from "../viewport/stage.js";
+import { openPlate, plateParts } from "./plate.js";
 
 const UPLOAD = ["M12 15V3m0 0-4 4m4-4 4 4", "M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"];
 export const SAMPLES = [
@@ -143,9 +144,15 @@ async function openProject({ name, bytes, store, go, services, set }) {
 
 registerStep("part", {
   render({ body, stage, store, go, services }) {
-    const input = h("input", { type: "file", accept: ".stl,.3mf,.step,.stp,.json,.html", class: "visually-hidden", tabindex: "-1", "aria-hidden": "true" });
+    const several = store.get().mode === "quick"; // Quick print fills a plate with them (T-777)
+    const input = h("input", { type: "file", multiple: several, accept: ".stl,.3mf,.step,.stp,.json,.html", class: "visually-hidden", tabindex: "-1", "aria-hidden": "true" });
     const open = async (file) => loadPart({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), store, go, services, rerender: services.rerender });
-    input.addEventListener("change", () => input.files[0] && open(input.files[0]));
+    const take = async (files) => {
+      if (!several || files.length < 2) return files[0] && open(files[0]);
+      const list = await Promise.all([...files].map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })));
+      return openPlate(list, { store, go, services });
+    };
+    input.addEventListener("change", () => take(input.files));
     const drop = h("div", { class: ["drop", `is-${view.mode}`] });
 
     if (view.mode === "loading") {
@@ -166,8 +173,10 @@ registerStep("part", {
       drop.append(
         h("div", { class: "drop-icon" }, icon(UPLOAD)),
         h("h2", {}, t("part.drop")),
-        Button({ label: view.mode === "error" ? t("part.tryAnother") : t("part.choose"), variant: "primary", onClick: () => input.click() }),
-        h("span", { class: "ui-hint" }, t(store.get().mode === "tools" ? "part.formatsTools" : "part.formats")));
+        Button({ label: view.mode === "error" ? t("part.tryAnother") : t(several ? "part.chooseSeveral" : "part.choose"), variant: "primary", onClick: () => input.click() }),
+        h("span", { class: "ui-hint" }, t(store.get().mode === "tools" ? "part.formatsTools" : "part.formats")),
+        several && h("span", { class: "ui-hint" }, t("part.several")),
+        several && plateParts() > 0 && Button({ label: t("part.backToPlate", { count: plateParts() }), variant: "ghost", onClick: () => go("plate") }));
     }
     const samples = Button({ label: t("part.samples"), variant: "secondary", onClick: () => openSamples(samples, services, (name, bytes) =>
       loadPart({ name, bytes, store, go, services, rerender: services.rerender }), store.get().mode === "tools") });
@@ -178,7 +187,7 @@ registerStep("part", {
     dropZone = zone;
     zone.ondragover = (e) => { e.preventDefault(); drop.classList.add("is-over"); };
     zone.ondragleave = () => drop.classList.remove("is-over");
-    zone.ondrop = (e) => { e.preventDefault(); drop.classList.remove("is-over"); const f = e.dataTransfer.files[0]; if (f) open(f); };
+    zone.ondrop = (e) => { e.preventDefault(); drop.classList.remove("is-over"); take([...e.dataTransfer.files]); };
     if (!store.get().part) services.stage?.clearPart?.();
   },
   leave() {

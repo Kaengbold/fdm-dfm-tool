@@ -218,7 +218,7 @@ export function startShell(root, { store = createStore(), saving = autosave(stor
       if (panel) screen.append(panel);
     }
     services.stage?.attach(stageEl);
-    if (s.part && def.layout !== "part" && services.cameraBar) stageUi.append(services.cameraBar());
+    if ((s.part || s.step === "plate") && def.layout !== "part" && services.cameraBar) stageUi.append(services.cameraBar());
     const keep = focusKey && screen.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`);
     if (keep) {
       keep.focus({ preventScroll: !moved });

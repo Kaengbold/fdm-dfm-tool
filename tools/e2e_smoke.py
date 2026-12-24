@@ -23,6 +23,7 @@ import socketserver
 import sys
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -1584,6 +1585,81 @@ def check_quick_print(browser, site: str) -> str:
         assert "Strength wasn't checked" in page.locator(verdict).inner_text()
         assert not errors, errors
         return f"asked with {spots} spots, no strength claim, {got}, fine-tune, next part clean"
+    finally:
+        page.close()
+
+
+def check_plate(browser, site: str) -> str:
+    """Several parts on one plate (T-777): three files dropped at once lie on the plate without overlap, one gets its own
+    goal, each is planned with its own layers and direction, and one 3MF carries all of them with their own settings. The
+    browser slicer (when it is there) slices them together. Taking a part off and changing a goal plans only what changed."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    files = [str(ROOT / "web" / "samples" / n) for n in ("hook.stl", "mushroom.stl", "cable_clip.stl")]
+    verdict = "[data-role=plate-verdict]"
+    try:
+        page.goto(f"{site}web/")
+        page.wait_for_selector("body[data-ready]")
+        page.locator("[data-role=start-quick]").click()
+        with page.expect_file_chooser() as chooser:
+            page.get_by_role("button", name="Choose files").click()
+        chooser.value.set_files(files)
+        page.wait_for_selector("[data-role=plate-part]", timeout=240_000)
+        assert page.locator("[data-role=plate-part]").count() == 3
+        make = page.locator("[data-role=plate-make]")
+        assert make.is_disabled(), "no printer yet"
+        page.locator("[data-role=quick-printer] button").first.click()
+        page.keyboard.type("P1S")
+        page.keyboard.press("Enter")
+        page.locator("[role=radio][data-value=fast]").click()
+        page.locator("[data-role=plate-part-goal] .ui-select__button").nth(1).click()
+        page.locator("[data-role=plate-part-goal] [role=option]:visible", has_text="Quality").first.click()
+        page.screenshot(path=str(OUT / "plate_choices.png"))
+        make.click()
+        page.wait_for_selector(verdict, timeout=240_000)
+        said = page.locator(verdict).inner_text()
+        assert "3 parts on one plate" in said and "Not checked for a specific load" in said, said
+        lines = page.locator("[data-role=plate-list] li").all_inner_texts()
+        assert sum("Quality" in x for x in lines) == 1 and sum("Fast" in x for x in lines) == 2, lines
+        with page.expect_download(timeout=120_000) as dl:
+            page.locator("[data-role=plate-3mf]").click()
+        assert dl.value.suggested_filename == "plate.3mf"
+        with zipfile.ZipFile(dl.value.path()) as z:
+            conf = z.read("Metadata/model_settings.config").decode()
+        heights = re.findall(r'key="layer_height" value="([\d.]+)"', conf)
+        assert conf.count("<object id=") == 3 and len(set(heights)) == 2, heights
+        page.wait_for_selector("[data-role=plate-gcode]:not([disabled]), [data-role=plate-no-gcode]", timeout=240_000)
+        got = "3MF (no browser slicer here)"
+        if page.locator("[data-role=plate-gcode]").count():
+            page.locator("[data-role=plate-gcode]").click()
+            with page.expect_download(timeout=120_000) as dl:
+                page.get_by_role("button", name="Yes, download").click()
+            text = Path(dl.value.path()).read_text(encoding="utf-8", errors="replace")
+            assert dl.value.suggested_filename == "plate.gcode" and all(n in text for n in ("hook", "mushroom", "cable_clip")), "a part is missing in the G-code"
+            got = "G-code"
+        page.locator("[data-role=layers-switch]").get_by_role("radio", name="Layers").click()
+        page.wait_for_selector("[data-role=layers-slider]", timeout=120_000)
+        page.screenshot(path=str(OUT / "plate_layers.png"))
+        page.locator("[data-role=layers-switch]").get_by_role("radio", name="Model").click()
+        page.screenshot(path=str(OUT / "plate_result.png"))
+        # Back to the choices: one part off, another goal for one: only that one is planned again.
+        page.get_by_role("button", name="Change parts or goals").click()
+        page.locator("[data-role=plate-remove]").first.click()
+        page.wait_for_function("() => document.querySelectorAll('[data-role=plate-part]').length === 2")
+        page.locator("[data-role=plate-part-goal] .ui-select__button").first.click()
+        page.locator("[data-role=plate-part-goal] [role=option]:visible", has_text="Save plastic").first.click()
+        page.locator("[data-role=plate-make]").click()
+        page.wait_for_selector(verdict, timeout=240_000)
+        assert "2 parts on one plate" in page.locator(verdict).inner_text()
+        # One file is a plain Quick print again, and nothing of the plate is in its way.
+        page.evaluate("() => fdmUI.go('part')")
+        assert page.get_by_role("button", name="Back to your plate (2 parts)").count() == 1
+        page.get_by_role("button", name="Sample parts").click()
+        page.locator(".sample-card", has_text="Hook").click()
+        page.wait_for_selector("[data-role=quick-make]", timeout=240_000)
+        assert not errors, errors
+        return f"3 parts, layers {sorted(set(heights))}, {got}, one off, one replanned, then a single part"
     finally:
         page.close()
 
@@ -3945,6 +4021,7 @@ def check_new_ui_fix(browser, site: str) -> str:
 CHECKS = [
     ("quick print", "check_quick_print"),
     ("quick print, material and design changes", "check_quick_changes"),
+    ("quick print, several parts on one plate", "check_plate"),
     ("sample and STEP land on Setup", "check_new_ui"),
     ("fix failed prints", "check_new_ui_fix"),
     ("nothing to carry, and small input bugs", "check_no_weight"),

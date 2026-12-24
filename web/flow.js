@@ -21,6 +21,8 @@ export const STEPS = [
   { id: "workshop", layout: "work", uses: ["model", "profile"], modes: ["tools"] },
   // Quick print's own step (T-773): goal, one question, file.
   { id: "quick", layout: "work", uses: ["model", "profile", "goal", "quick"], modes: ["quick"], result: "quick" },
+  // Several parts on one plate (T-777): only entered with several files. Its own Back leads to Part.
+  { id: "plate", layout: "work", uses: ["profile", "goal"], modes: ["quick"], skipWhen: (s) => s.step !== "plate" },
   // Extras opened from Done (§15.1): in the rail only while open; Back returns to Done.
   { id: "tolerances", layout: "work", uses: ["model", "option"], skipWhen: (s) => s.step !== "tolerances", modes: ["optimize", "tools"] },
   { id: "tools", layout: "work", uses: ["model", "option"], skipWhen: (s) => s.step !== "tools" },
