@@ -320,6 +320,7 @@ registerStep("options", {
       const option = editedOption(original, mine, s.catalog);
       const rows = Object.fromEntries(optionRows(option, constraints).map((row) => [row.key, {
         ...row, editable: row.key in EDITABLE && !busy, edited: EDITABLE[row.key] in mine,
+        image: row.key === "orientation" ? services.stage?.poseThumb?.(option.up) : null,
       }]));
       return { option, rows, needsRecheck: stale || Object.keys(mine).length > 0 };
     });

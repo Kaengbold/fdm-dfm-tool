@@ -9,6 +9,7 @@ import functools
 import http.server
 import inspect
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -251,12 +252,12 @@ def test_setup_controls_locks_nozzles_manage_and_step_warning(page):
     page.get_by_role("button", name="Clear Nozzle").click()
     assert page.evaluate("() => fdmUI.store.get().profile.nozzle") == ""
 
-    # Goal ChoiceCards: only selected card displays its one-line description.
+    # Goal ChoiceCards: every card says what it does (T-771).
     goal_group = page.locator("[role=radiogroup][aria-label='What matters most?']")
-    assert goal_group.locator(".ui-cards__line:visible").count() == 1
-    goal_group.get_by_role("radio", name="Strong", exact=True).click()
+    assert goal_group.locator(".ui-cards__line:visible").count() == 5
+    goal_group.get_by_role("radio", name=re.compile("^Strong")).click()
     assert page.evaluate("() => fdmUI.store.get().goal") == "strong"
-    assert goal_group.locator(".ui-cards__line:visible").count() == 1
+    assert goal_group.locator(".ui-cards__line:visible").count() == 5
 
     # "What can you change?" + STEP warning on STL (warning only, never blocks).
     change_group = page.locator("[role=radiogroup][aria-label='What can you change?']")

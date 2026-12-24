@@ -21,7 +21,7 @@ export function OptionColumn({ option, labels, onPin, onKeepAll, onUse, onEdit, 
       ? h("button", { type: "button", class: [...cls, "ui-col__edit"], title: t("ui.editValue"),
         "aria-label": t("ui.editValueOf", { name: labels[row.key], value: row.value }), onclick: () => onEdit(row) }, row.value)
       : h("span", { class: cls }, row.value);
-    const cell = h("div", { class: ["ui-col__cell", row.pinned && "is-pinned"], dataset }, value);
+    const cell = h("div", { class: ["ui-col__cell", row.pinned && "is-pinned"], dataset }, row.image && h("img", { class: "ui-col__pic", src: row.image, alt: "" }), value);
     if (row.pinnable !== false) {
       cell.append(h("button", {
         type: "button", class: "ui-col__pin", "aria-pressed": String(Boolean(row.pinned)),

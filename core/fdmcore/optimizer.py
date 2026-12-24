@@ -95,6 +95,7 @@ class Pose:
     height: float
     safety_hint: float | None = None  # isotropic one-solve safety (only for picking candidates)
     tags: set = field(default_factory=set)  # which shortlists it came from
+    bed_area: float = 0.0  # mm², flat contact with the bed (names the pose)
 
 
 def target_for(goal: str, constant_load: bool, sustained_floor: float = CONSTANT_LOAD_SAFETY) -> float | None:
@@ -102,19 +103,6 @@ def target_for(goal: str, constant_load: bool, sustained_floor: float = CONSTANT
     if floor is None:
         return None
     return max(floor, sustained_floor) if constant_load else floor
-
-
-def pose_label(up) -> str:
-    """Plain words for a build direction in the part's own axes ("As loaded", "−X side down", "Tilted")."""
-    up = np.asarray(up, float) / np.linalg.norm(up)
-    if up[2] > 0.999:
-        return "As loaded"
-    if up[2] < -0.999:
-        return "Upside down"
-    k = int(np.argmax(np.abs(up)))
-    if abs(up[k]) > 0.98:
-        return f"{'−' if up[k] > 0 else '+'}{'XYZ'[k]} side down"
-    return "Tilted"
 
 
 def allowed_materials(base: Profile, env: dict, lock: str | None, allowed: list[str] | None) -> tuple[list[str], list[dict], dict[str, list[str]]]:
@@ -561,7 +549,7 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
     when nothing checked reaches the target, offers "Continue the search" first, never "impossible". While it runs,
     the best options so far go out as partial results (progress.partial, ``partial: True``) after each stage."""
     from .checks import orient
-    from .orientation import candidate_directions, evaluate as evaluate_pose, find_orientations
+    from .orientation import candidate_directions, evaluate as evaluate_pose, find_orientations, pose_names
     from .placement import print_rotation
     from .refine import support_stats
     from .strength import Shells, evaluate_cases
@@ -634,6 +622,8 @@ def optimize(mesh, *, goal: str = "balanced", loads: list[dict] | None = None, d
     else:
         pool_hints = [None] * len(pool)
     poses = _shortlist(pool, pool_hints, n_poses, strength_on, lock.get("up"))
+    for pose, name in zip(poses, pose_names(mesh, poses)):
+        pose.label = name
     progress.report(0.15, "Finding orientations")
 
     # ---------- 2. Support grams per pose, sliced, cached per (pose, overhang angle, effective slice dz, line width). ----------
@@ -1648,7 +1638,7 @@ def _shortlist(pool: list, hints, n: int, strength_on: bool, locked_up) -> list[
     if locked_up is not None:
         u = np.asarray(locked_up, float) / np.linalg.norm(locked_up)
         r = min(pool, key=lambda r: -float(np.dot(r.up, u)))
-        return [Pose(u, pose_label(u), r.score, r.support_volume, r.height, tags={"yours"})]
+        return [Pose(u, "", r.score, r.support_volume, r.height, tags={"yours"}, bed_area=r.bed_area)]
     idx = list(range(len(pool)))
     lists = {
         "easiest": sorted(idx, key=lambda i: pool[i].score),
@@ -1668,8 +1658,8 @@ def _shortlist(pool: list, hints, n: int, strength_on: bool, locked_up) -> list[
                 if same is not None:
                     same.tags.add(name)
                     continue
-                picked.append(Pose(np.asarray(r.up, float), pose_label(r.up), r.score, r.support_volume, r.height,
-                                   None if hints[order[cursor[name] - 1]] is None else float(hints[order[cursor[name] - 1]]), {name}))
+                picked.append(Pose(np.asarray(r.up, float), "", r.score, r.support_volume, r.height,
+                                   None if hints[order[cursor[name] - 1]] is None else float(hints[order[cursor[name] - 1]]), {name}, r.bed_area))
                 break
             if len(picked) >= n:
                 break

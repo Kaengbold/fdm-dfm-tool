@@ -2059,6 +2059,9 @@ function renderCalibrationDetail() {
         if (view.calDraft.snug == null && view.calDraft.sliding == null) {
           return showToast({ message: t("settings.cal.pickFirst"), tone: "warn" });
         }
+        if (view.calDraft.snug != null && view.calDraft.sliding != null && view.calDraft.sliding < view.calDraft.snug) {
+          return showToast({ message: t("settings.cal.fit.order"), tone: "warn" });
+        }
         if (view.calDraft.snug != null) patch.fit_snug = view.calDraft.snug;
         if (view.calDraft.sliding != null) patch.fit_sliding = view.calDraft.sliding;
       } else if (testDef.id === "layer_strength") {

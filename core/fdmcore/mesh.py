@@ -82,7 +82,7 @@ def load_stl(data: bytes) -> Mesh:
     # Some exporters write binary STLs with trailing bytes or a header starting with "solid".
     if count and 84 + count * 50 <= len(data):
         return _load_binary(data, count)
-    raise ValueError("Not a valid STL file")
+    raise ValueError("This isn't an STL file we can read. Use an STL, 3MF or STEP file.")
 
 
 def _load_binary(data: bytes, count: int) -> Mesh:

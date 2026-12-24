@@ -39,7 +39,7 @@
 .ui-cards__title { font-weight: var(--fw-bold); }
 .ui-cards__meta { font-size: var(--fs-xs); color: var(--text-3); }
 .ui-cards__line { display: none; font-size: var(--fs-sm); color: var(--text-2); }
-.ui-cards__item[aria-checked="true"] .ui-cards__line { display: block; }
+.ui-cards__item[aria-checked="true"] .ui-cards__line, .step-goal-cards .ui-cards__line { display: block; }
 
 .ui-seg { display: flex; gap: var(--s-1); padding: var(--s-1); border-radius: var(--r); background: var(--surface-sunken); }
 .ui-seg__item { flex: 1; padding: var(--s-2); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-2);
@@ -146,6 +146,7 @@ textarea.ui-num__input { width: 100%; height: auto; min-height: 76px; padding: v
 .ui-col__edit { padding: 0; border: 0; border-bottom: 1px dashed var(--line-strong); background: none; color: inherit; font: inherit; cursor: pointer; }
 .ui-col__edit:hover, .ui-col__edit:focus-visible { border-bottom-color: var(--accent); color: var(--accent); }
 .ui-col__value.is-edited { font-weight: var(--fw-bold); color: var(--accent); }
+.ui-col__pic { width: 40px; height: 40px; flex: none; }
 .ui-col__cell.is-pinned { background: linear-gradient(90deg, var(--accent-soft), transparent); }
 .ui-constraints { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-raised); }
 

@@ -59,3 +59,7 @@
 .help-list { margin: 0; padding-left: var(--s-4); display: grid; gap: var(--s-1); }
 .help-note { padding-top: var(--s-2); border-top: 1px solid var(--line); color: var(--text-2); }
 .help-report { color: var(--text-3); }
+
+/* boot.js: the app's scripts couldn't load. */
+.load-failed:not([hidden]) { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--s-3); background: var(--surface); color: var(--text); }
+.load-failed h2, .load-failed p { margin: 0; }

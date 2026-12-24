@@ -21,6 +21,7 @@ export const stepSample = (file) => file.replace(/\.stl$/i, ".step");
 /** The engine's triangle bytes as Float32Array (copied: the bytes may not start on a 4-byte boundary). */
 export const trianglesOf = (info) => new Float32Array(new Uint8Array(info.triangles).slice().buffer);
 const kindOf = (name) => (/\.(step|stp)$/i.test(name) ? "step" : /\.3mf$/i.test(name) ? "3mf" : "stl");
+const KNOWN = /\.(stl|3mf|step|stp|json|html?)$/i;
 const isProject = (name) => /\.(json|html?)$/i.test(name);
 
 // What the step shows between renders (a load in progress, a question, an error). Not in the store: it isn't
@@ -36,6 +37,8 @@ export async function loadPart({ name, bytes, store, go, services, rerender }) {
   const kind = kindOf(name);
   const set = (v) => { view = v; rerender(); };
   stepMod?.disposeStepReader?.();
+  const type = /\.([a-z0-9]+)$/i.exec(name)?.[1];
+  if (type && !KNOWN.test(name)) return set({ mode: "error", message: t("part.wrongType", { type: type.toUpperCase() }) });
   if (isProject(name)) return openProject({ name, bytes, store, go, services, set });
   try {
     set({ mode: "loading", text: t("part.reading") });

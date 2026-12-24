@@ -310,6 +310,15 @@ export class Stage {
    * loaded. Overlays that turned the part themselves (the heat view) call this when they go. */
   rest() { this.orient(this.printUp ?? null); }
 
+  /** A small picture of the part standing with ``up`` on top (the options' build directions). */
+  poseThumb(up, size = 56) {
+    if (!this.part) return null;
+    if (this.poseThumbs?.part !== this.part) this.poseThumbs = { part: this.part, urls: new Map() };
+    const key = `${up.join()}|${document.documentElement.dataset.theme ?? ""}`;
+    if (!this.poseThumbs.urls.has(key)) this.poseThumbs.urls.set(key, thumbnail(this.part.geo.attributes.position.array, size, up));
+    return this.poseThumbs.urls.get(key);
+  }
+
   /** Turn the part with the engine's own rotation (3 × 3 rows: oriented = part @ rotation.T), resting on the bed and
    * centred like the engine's oriented frame, so overlays in that frame (heat spots, G-code lines) sit on it. */
   orientBy(rotation) {
@@ -910,14 +919,21 @@ export class Stage {
 
 let thumbRenderer = null;
 /** A small picture of ``triangles`` for lists (data URL), drawn by one shared off-screen renderer. */
-export function thumbnail(triangles, size = 112) {
+export function thumbnail(triangles, size = 112, up = null) {
   thumbRenderer ??= new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   thumbRenderer.setPixelRatio(2);
   thumbRenderer.setSize(size, size, false);
   thumbRenderer.setClearColor(0x000000, 0);
   const scene = new THREE.Scene();
   lights(scene);
-  const { group, geo } = partGroup(triangles, palette(), { edges: false });
+  let shown = triangles;
+  if (up) {
+    const turn = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(...up).normalize(), new THREE.Vector3(0, 0, 1));
+    const p = new THREE.Vector3();
+    shown = new Float32Array(triangles.length);
+    for (let i = 0; i < triangles.length; i += 3) p.fromArray(triangles, i).applyQuaternion(turn).toArray(shown, i);
+  }
+  const { group, geo } = partGroup(shown, palette(), { edges: false });
   scene.add(group);
   const box = geo.boundingBox, s = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
   const cam = new THREE.PerspectiveCamera(30, 1, 0.1, 10000);

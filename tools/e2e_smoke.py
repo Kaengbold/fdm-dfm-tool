@@ -590,14 +590,14 @@ def check_new_ui_holds(browser, site: str) -> str:
         # Undo removes the last hold.
         page.keyboard.press("Control+z")
         assert page.evaluate("() => fdmUI.store.get().holds.length") == 1
-        # "No loads" with Balanced asks first; Switch to Fast skips to Analyse.
-        page.get_by_role("button", name="No loads, skip strength").click()
-        assert "Balanced needs loads" in page.locator("dialog.ui-modal").inner_text()
-        page.get_by_role("button", name="Switch to Fast").click()
+        # "It carries nothing" with Balanced asks first, then skips to Analyse; the goal stays (T-772).
+        page.get_by_role("button", name="It carries nothing, skip this").click()
+        assert "Your goal stays the same" in page.locator("dialog.ui-modal").inner_text()
+        page.get_by_role("button", name="Skip the strength check").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Analyse'")
-        assert page.evaluate("() => [fdmUI.store.get().goal, fdmUI.store.get().noLoads]") == ["fast", True]
+        assert page.evaluate("() => [fdmUI.store.get().goal, fdmUI.store.get().noLoads]") == ["balanced", True]
         assert not errors, errors
-        return "face and inside-corner holds with markers; engine format ok; undo; Balanced warns, Fast skips to Analyse"
+        return "face and inside-corner holds with markers; engine format ok; undo; skipping warns and keeps the goal"
     finally:
         page.close()
 
@@ -703,7 +703,8 @@ def check_new_ui_analyse(browser, site: str) -> str:
         page.evaluate("() => { fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s' }, goal: 'quality' }); fdmUI.go('analyse'); }")
         page.wait_for_function("() => [...document.querySelectorAll('.ui-cards__meta')].filter((e) => e.textContent.trim()).length >= 2", timeout=60_000)
         assert page.get_by_role("radio", name=re.compile("Complete")).count() == 0, "Complete shown for Quality"
-        assert page.get_by_role("button", name="Next").is_disabled(), "Next before a run"
+        assert page.locator(".panel-foot").get_by_role("button", name="Start optimization").is_enabled(), "Start isn't in the foot"
+        assert page.get_by_role("button", name="Next").count() == 0, "Next before a run"
         page.get_by_role("button", name="Start optimization").click()
         page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Options'", timeout=240_000)
         res = page.evaluate("() => { const r = fdmUI.store.result('optimize'); return [r.goal, r.options.length]; }")
@@ -717,7 +718,7 @@ def check_new_ui_analyse(browser, site: str) -> str:
           fdmUI.store.set({ goal: 'balanced', depth: 'extended', holds: [{ region: back, type: 'clamped' }], loads: [{ region: top, newtons: 49, direction: [0, 0, -1] }] });
           fdmUI.go('analyse'); }""")
         assert page.evaluate("() => fdmUI.store.isStale('optimize')") and page.locator(".analyse-stale").count() == 1
-        assert page.get_by_role("button", name="Next").is_disabled(), "Next with a stale result"
+        assert page.get_by_role("button", name="Next").count() == 0, "Next with a stale result"
         page.get_by_role("button", name="Start optimization").click()
         page.wait_for_selector(".ui-progress")
         stages = page.locator(".ui-progress__stages li").count()
@@ -864,7 +865,7 @@ def check_new_ui_options(browser, site: str) -> str:
           return Math.abs(stage.right - panel.getBoundingClientRect().left) < 1
             && panel.scrollHeight <= panel.clientHeight && panel.scrollWidth <= panel.clientWidth;
         }"""), "The Options comparison should sit beside the stage without scrolling at 1920×1080"
-        assert page.get_by_role("button", name="Keep all", exact=True).count() == n
+        assert page.get_by_role("button", name="Lock these settings", exact=True).count() == n
         assert page.get_by_role("button", name="Use this option", exact=True).count() == n
         page.screenshot(path=str(OUT / "options_1920x1080.png"))
         theme = page.locator(".app-header").get_by_role("button", name="Dark theme")
@@ -1124,7 +1125,7 @@ def check_new_ui_heat(browser, site: str) -> str:
         status = page.locator(".sim-status").inner_text()
         outside = re.search(r"(\d+) spots outside their window, (\d+) with the plan", status)
         assert "Cooling plan" in status and outside and int(outside[1]) > int(outside[2]), status
-        assert re.search(r"Base curl: [\d.]+\s+mm \([\d.]+–[\d.]+\s+mm\)", page.locator("aside.panel").inner_text())
+        assert re.search(r"would lift about [\d.]+\s+mm \([\d.]+–[\d.]+\s+mm\)", page.locator("aside.panel").inner_text())
         summary = page.locator(".heat-summary").inner_text()
         hot_spots = re.search(r"Too hot: (\d+) spots before, (\d+) after", summary)
         assert hot_spots and int(hot_spots[1]) > int(hot_spots[2]) and "Rough" in summary, summary
@@ -3664,7 +3665,8 @@ def check_journey(browser, site: str, viewport=(1280, 720)) -> str:
         done.append(f"options pinned to {pinned}")
         # The part stands the way it prints once an option is chosen (T-585), and says so beside the camera bar.
         orientation = page.evaluate("() => fdmUI.store.get().option.orientation")
-        assert orientation and orientation in page.locator(".stage-turned").inner_text(), "the part shows how it prints"
+        shown = "the way it lies in your file" if orientation == "As in your file" else orientation
+        assert orientation and shown in page.locator(".stage-turned").inner_text(), "the part shows how it prints"
         done.append(f"turned to print ({orientation})")
         page.get_by_role("button", name="Run simulations").click()
         page.wait_for_selector(".sim-status", timeout=300_000)
@@ -3723,6 +3725,61 @@ def check_journey(browser, site: str, viewport=(1280, 720)) -> str:
         page.close()
 
 
+def check_no_weight(browser, site: str) -> str:
+    """A downloaded model that carries nothing gets from Start to Done without a click on the part and with the same goal
+    (T-772); on the way the small input bugs of T-770: an OBJ file, a temperature that doesn't count, scripts that
+    can't load."""
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    errors: list[str] = []
+    try:
+        page.route("**/main.js", lambda r: r.abort())
+        page.goto(f"{site}web/")
+        page.wait_for_selector("#load-failed:not([hidden])", timeout=20_000)
+        assert "Check your connection" in page.locator("#load-failed").inner_text()
+        page.unroute("**/main.js")
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.locator("#load-failed button").click()
+        page.wait_for_selector("body[data-ready]", timeout=60_000)
+        assert page.locator("#load-failed").is_hidden()
+        page.get_by_role("button", name="Detailed check").click()
+        page.locator("input[type=file]").first.set_input_files({"name": "thing.obj", "mimeType": "text/plain", "buffer": b"v 0 0 0"})
+        page.wait_for_selector(".drop-error")
+        assert "OBJ files don't work here. Use an STL" in page.locator(".drop-error").inner_text()
+        page.get_by_role("button", name="Sample parts").click()
+        page.locator(".sample-card", has_text="Wall hook").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Setup' && fdmUI.store.get().catalog", timeout=240_000)
+        page.evaluate("() => fdmUI.store.set({ profile: { ...fdmUI.store.get().profile, printer: 'bambu_p1s' } })")
+        assert page.locator(".step-goal-cards .ui-cards__line:visible").count() == 5, "every goal says what it does"
+        page.locator("[data-role=setup-carry]").get_by_role("radio", name="No").click()
+        rail = page.locator(".ui-rail").inner_text()
+        assert not any(x in rail for x in ("Holds", "Loads", "Load details")), rail
+        nxt = page.locator(".panel-foot .ui-btn--primary")
+        nxt.click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Environment'")
+        page.locator("[data-focus-key=env-temp-custom]").click()
+        page.locator("[data-focus-key=env-custom-temp]").fill("300")
+        nxt.click()
+        assert page.locator("#step-title").inner_text() == "Environment", "left with a temperature that doesn't count"
+        page.locator("[data-focus-key=env-custom-temp]").fill("30")
+        nxt.click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Analyse'")
+        page.get_by_role("radio", name=re.compile("Fast")).click()
+        page.get_by_role("button", name="Start optimization").click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Options'", timeout=300_000)
+        names = page.evaluate("() => fdmUI.store.result('optimize').options.map((o) => o.orientation)")
+        assert not any("side down" in n for n in names), names
+        page.screenshot(path=str(OUT / "no_weight_options.png"))
+        page.get_by_role("button", name="Use this option").first.click()
+        page.wait_for_function("() => document.getElementById('step-title')?.textContent === 'Simulation'")
+        page.evaluate("() => fdmUI.go('done')")
+        page.wait_for_selector("[data-role=done-verdict]", timeout=120_000)
+        assert page.evaluate("() => fdmUI.store.get().goal") == "balanced"
+        assert not errors, errors
+        return f"Start to Done without a force, still Balanced; {names}; 300 °C and an OBJ file are refused; failed scripts say so"
+    finally:
+        page.close()
+
+
 def check_new_ui_fix(browser, site: str) -> str:
     """Fix your broken prints (T-694): reachable in one click from Start (without a part) and from Done (carrying the
     part, orientation, settings and findings); three screens with ranked causes, test print and AI-chat brief."""
@@ -3735,6 +3792,13 @@ def check_new_ui_fix(browser, site: str) -> str:
         page.wait_for_selector("body[data-ready]", timeout=90_000)
         page.locator("button[data-role='start-fix']").click()
         page.wait_for_selector(".fix-symptom-card", timeout=180_000)
+        # Nothing is guessed: the printer and the material come first (T-766), and they are remembered.
+        page.wait_for_function("() => document.querySelector('[data-role=fix-need-setup]')", timeout=60_000)
+        assert page.locator(".fix-symptom-card").first.is_disabled(), "a symptom before the printer and the material"
+        for name, pick in (("Printer", "Bambu Lab P1S"), ("Material", "PLA")):
+            page.locator(".fix-setup-row").get_by_role("button", name=name).click()
+            page.locator(".ui-select__pop:not([hidden]) .ui-select__option", has_text=re.compile("^" + re.escape(pick) + "(?!\\+)")).click()
+        page.wait_for_function("() => !document.querySelector('[data-role=fix-need-setup]')")
         total_cards = page.locator(".fix-symptom-card").count()
         assert total_cards >= 18, f"expected >=18 symptom cards, got {total_cards}"
         page.locator(".fix-group-chip[data-group='walls']").click()
@@ -3869,6 +3933,7 @@ CHECKS = [
     ("quick print, material and design changes", "check_quick_changes"),
     ("sample and STEP land on Setup", "check_new_ui"),
     ("fix failed prints", "check_new_ui_fix"),
+    ("nothing to carry, and small input bugs", "check_no_weight"),
     ("old projects and shared reports open", "check_old_project"),
     ("holds", "check_new_ui_holds"),
     ("direction gizmo", "check_new_ui_gizmo"),

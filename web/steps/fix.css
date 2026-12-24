@@ -178,7 +178,12 @@
   transition: border-color var(--t-fast), box-shadow var(--t-fast);
 }
 
-.fix-symptom-card:hover {
+.fix-symptom-card:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.fix-symptom-card:hover:not(:disabled) {
   border-color: var(--accent);
 }
 
