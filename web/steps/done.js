@@ -18,6 +18,9 @@ import { openTool } from "./tools.js";
 import { openFix } from "./fix.js";
 import { exportZones } from "./tools/zones.js";
 import { formatLayerHeight, formatSafety, formatSafetyRange } from "./format.js";
+import { strengthSummary } from "./strengthsummary.js";
+import { openProblems } from "./fixes.js";
+import { simWarpBad } from "./problems.js";
 
 const CURA_GLOBAL_LABELS = {
   layer_height: "Layer Height",
@@ -130,7 +133,7 @@ export async function export3mf(store, services, slicer = targetSlicer()) {
     designed_supports: designedSupportsOf(s.design),
   });
   // The below-target warning travels with the export (§16.2): in the file name, too.
-  const warn = s.option?.warning === "below_target" ? "_below_target" : "";
+  const warn = strengthSummary(store).below ? "_below_target" : "";
   download(bytes, `${baseName(s)}${warn}.3mf`, "model/3mf");
 }
 
@@ -143,7 +146,7 @@ export function exportSummary(store) {
   if (s.pending?.length) parts.push(t("done.what.pending", { count: s.pending.length }));
   parts.push(...extrasInUse(s));
   if (store.isStale("optimize")) parts.push(t("done.what.stale"));
-  if (s.option.warning === "below_target") parts.push(t("done.what.below"));
+  if (strengthSummary(store).below) parts.push(t("done.what.below"));
   return parts.join(" ");
 }
 
@@ -218,8 +221,8 @@ async function shareReport(store, services) {
   const o = s.option;
   const { reportHtml } = await import("../report.js");
   const res = await currentCheck(store, services);
-  const accepted = new Set(s.accepted ?? []);
-  const problems = res.check.findings.filter((f) => f.severity !== "info" && !accepted.has(f.finding_id) && !(o?.fixed ?? []).includes(f.finding_id));
+  const problems = problemsLeft(store, res.check);
+  const strength = strengthSummary(store);
   const off = new Set(s.exportOff ?? []);
   const sim = store.isStale("simulate") ? null : store.result("simulate");
   const project = await projectText(store, services);
@@ -235,8 +238,8 @@ async function shareReport(store, services) {
     stats: o ? t("done.report.stats", { time: minutes(printMinutes(store)), grams: Math.round(o.total_g ?? o.part_g ?? 0) }) : "",
     problems: problems.map((f) => ({ title: f.title ?? f.short_title, severity: f.severity, picture: null, details: [f.one_liner ?? f.detail], why: f.why ?? "",
       fixes: (f.fixes ?? []).map((x) => ({ kind: t(`ui.tag.${x.domain === "geometry" ? "design" : x.domain}`), text: x.text })) })),
-    strength: o?.safety != null ? { kind: o.meets_target === false ? "bad" : "ok", head: o.meets_target === false ? t("done.report.below") : t("done.report.strong"),
-      safety: o.safety, need: o.target ?? 2, lines: [], picture: null } : null,
+    strength: strength.safety != null ? { kind: strength.below ? "bad" : "ok", head: strength.below ? t("done.report.below") : t("done.report.strong"),
+      safety: strength.safety, need: strength.target ?? 2, lines: [safetyLine(strength)], picture: null } : null,
     warp: sim?.warp ? { kind: sim.warp.verdict === "fine" ? "ok" : "warn", head: t(`sim.verdict.${sim.warp.verdict.replace(/ /g, "_")}`), lines: [], picture: null } : null,
     design: s.design?.length || res.design?.advice?.length
       ? { items: (s.design ?? []).map((d) => ({ title: d.title, description: "" })), advice: res.design?.advice ?? [] } : null,
@@ -281,7 +284,7 @@ export async function downloadGcode(store, services, cooled = false) {
   const res = await prepareGcode(store, services);
   if (res?.state !== "ready") throw new Error(t(`sim.slice.fallback.${["too_big", "no_profile", "unavailable"].includes(res?.reason) ? res.reason : "failed"}`));
   gcodeProfiles = res.profiles ? { key: gcodeKey(store), ...res.profiles } : null;
-  const warn = s.option?.warning === "below_target" ? "_below_target" : "";
+  const warn = strengthSummary(store).below ? "_below_target" : "";
   if (!cooled) {
     download(res.gcode, `${baseName(s)}${warn}.gcode`, "text/x.gcode");
     return;
@@ -307,13 +310,45 @@ function printMinutes(store) {
   return sim?.detailed && sim.gcode?.print_time_min != null ? sim.gcode.print_time_min : store.get().option?.minutes;
 }
 
+/** Problems the user still has to look at: a fix in place or an accepted one doesn't count. */
+const problemsLeft = (store, check) => openProblems(check.findings, { option: store.get().option, accepted: store.get().accepted ?? [], warpBad: simWarpBad(store) });
+
+/** The strength in one line with which check it comes from: "×3.3 (target ×3), quick estimate". */
+function safetyLine(sum) {
+  if (sum.safety == null) return t("done.sum.noStrength");
+  const nominal = t("done.sum.safetyValue", { sf: formatSafety(sum.safety), target: sum.target ?? "—" });
+  const range = formatSafetyRange(sum.range);
+  return t("done.sum.safetyFrom", { safety: range ? t("ranges.safety", { nominal, ...range }) : nominal, kind: { key: `strength.kind.${sum.kind}` } });
+}
+
+/** Were the printer, goal, loads or the part changed since the options were worked out? A design change that Problems
+ * already checked again (and the holds it moved along) doesn't count. */
+function outOfDate(store) {
+  const changed = store.staleInputs("optimize").filter((k) => k !== "depth");
+  const checkedAgain = changed.includes("model") && store.result("check") && !store.isStale("check");
+  return changed.some((k) => !checkedAgain || !["model", "loads"].includes(k));
+}
+
+/** One honest headline (T-763): out of date, problems left, too weak, or ready. ``check``: null while it still runs. */
+function verdict(store, services, go, check) {
+  const sum = strengthSummary(store);
+  const left = check ? problemsLeft(store, check).length : 0;
+  const state = outOfDate(store) ? "stale" : !check ? "checking" : left ? "problems" : sum.below ? "weak" : "ready";
+  const link = (label, onclick) => h("button", { type: "button", class: "ui-link", onclick }, label);
+  const more = {
+    stale: () => link(t("done.verdict.recalculate"), () => services.rerunAll?.({ store, go, services, returnStep: "done" })),
+    problems: () => link(t("done.toProblems"), () => go("problems")),
+  }[state]?.();
+  const text = { weak: t("done.verdict.weakText", { sf: formatSafety(sum.safety), target: sum.target, kind: { key: `strength.kind.${sum.kind}` } }),
+    stale: t("done.verdict.staleText"), problems: sum.below ? t("done.verdict.alsoWeak", { sf: formatSafety(sum.safety), target: sum.target }) : "" }[state];
+  return h("div", { class: ["done-verdict", `is-${state}`], role: "status", dataset: { role: "done-verdict", state } },
+    h("b", {}, t(`done.verdict.${state}`, { count: left })), text ? h("span", {}, text) : null, more);
+}
+
 function summaryGrid(store) {
   const s = store.get();
   const o = s.option;
-  const sim = store.isStale("simulate") ? null : store.result("simulate");
-  const range = !sim?.detailed ? formatSafetyRange(o.safety_range) : null;
-  const safetyNominal = o.safety != null ? t("done.sum.safetyValue", { sf: formatSafety(o.safety), target: o.target ?? "—" }) : t("done.sum.noStrength");
-  const safetyText = o.safety != null && range ? t("ranges.safety", { nominal: safetyNominal, ...range }) : safetyNominal;
+  const safetyText = safetyLine(strengthSummary(store));
   const cell = (label, value) => h("div", { class: "done-cell" }, h("span", {}, label), h("b", {}, value));
   return h("div", { class: "done-grid" },
     cell(t("done.sum.material"), o.material_name ?? s.catalog?.materials?.[o.material]?.name ?? o.material),
@@ -345,9 +380,9 @@ function fileCards(store, services) {
   const printer = s.catalog?.printers?.[s.profile?.printer]?.name ?? s.profile?.printer ?? "";
   const material = o.material_name ?? s.catalog?.materials?.[o.material]?.name ?? o.material;
   const noSlicer = slicerAvail === false;
-  const card = (role, title, text, ...rest) => h("div", { class: "done-file", dataset: { role } }, h("b", {}, title), h("span", {}, text), ...rest);
+  const card = (role, title, text, ...rest) => h("div", { class: "done-file", dataset: { role } }, h("b", {}, title), text ? h("span", {}, text) : null, ...rest);
   const used = gcodeProfiles?.key === gcodeKey(store) ? gcodeProfiles : null;
-  const gcode = card("done-file-gcode", t("done.file.gcode.title", { printer }), t("done.file.gcode.text", { material, nozzle: o.nozzle }),
+  const gcode = card("done-file-gcode", t(noSlicer ? "done.file.gcode.titleNone" : "done.file.gcode.title", { printer }), noSlicer ? null : t("done.file.gcode.text", { material, nozzle: o.nozzle }),
     h("div", { class: "done-gcode" },
       Button({ label: t("done.gcode"), variant: "primary", disabled: Boolean(busy) || noSlicer, title: noSlicer ? t("done.gcodeUnavailable") : null,
         onClick: () => run("gcode", t("done.slicing"), () => downloadGcode(store, services), services) }),
@@ -361,7 +396,7 @@ function fileCards(store, services) {
       Button({ label: t("done.export"), variant: noSlicer ? "primary" : "secondary", disabled: Boolean(busy),
         onClick: () => run("3mf", t("done.exporting"), () => export3mf(store, services, slicer), services) })),
     slicer === "cura" ? h("small", { class: "ui-hint" }, t("done.curaNote", { settings: Object.values(CURA_GLOBAL_LABELS).join(", ") })) : null);
-  return h("section", { class: "done-files", dataset: { role: "done-files" } }, h("h3", { class: "done-h" }, t("done.files.title")), gcode, mf,
+  return h("section", { class: "done-files", dataset: { role: "done-files" } }, h("h3", { class: "done-h" }, t("done.files.title")), ...(noSlicer ? [mf, gcode] : [gcode, mf]),
     modelCard(store, services, card));
 }
 
@@ -392,12 +427,9 @@ registerStep("done", {
       return;
     }
     checkSlicer(services);
-    body.append(summaryGrid(store));
-    const sim = store.isStale("simulate") ? null : store.result("simulate");
-    if (o.safety != null && !sim?.detailed && formatSafetyRange(o.safety_range)) {
-      body.append(h("p", { class: "ui-hint" }, t("ranges.strengthHint")));
-    }
-    if (o.warning === "below_target") body.append(h("p", { class: "analyse-stale" }, t("sim.belowTarget", { sf: formatSafety(o.safety), target: o.target })));
+    const head = h("div", {}, verdict(store, services, go, null));
+    body.append(head, fileCards(store, services), summaryGrid(store));
+    if (formatSafetyRange(strengthSummary(store).range)) body.append(h("p", { class: "ui-hint" }, t("ranges.strengthHint")));
     if (s.pending?.length) body.append(h("p", { class: "analyse-stale" }, t("done.pendingLeft", { count: s.pending.length }), " ",
       h("button", { type: "button", class: "ui-link", onclick: () => go("problems") }, t("done.toProblems"))));
     if (designedSupportsOf(s.design).length) {
@@ -406,10 +438,11 @@ registerStep("done", {
 
     const rowsHost = h("div", { class: "done-rows" }, h("span", { class: "ui-hint" }, t("done.loadingChanges")));
     body.append(rowsHost);
-    currentCheck(store, services).then(({ check }) => rowsHost.replaceChildren(settingsList(store, settingRows(store.get(), check))))
+    currentCheck(store, services).then(({ check }) => {
+      head.replaceChildren(verdict(store, services, go, check));
+      rowsHost.replaceChildren(settingsList(store, settingRows(store.get(), check)));
+    })
       .catch((e) => rowsHost.replaceChildren(h("p", { class: "drop-error" }, e.message)));
-
-    body.append(fileCards(store, services));
 
     const actions = h("div", { class: "done-actions" });
     actions.append(

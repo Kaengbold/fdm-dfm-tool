@@ -5,12 +5,13 @@ import { h, uid, withProps } from "./dom.js";
 import { SegmentedControl } from "./choice.js";
 import { t } from "../i18n.js";
 
-/** units: [{value, label, disabled?, reason?}]; convert(value, unit) → the conversion line or "". */
-export function NumberField({ label, value = "", units = [], unit = units[0]?.value, min, max, convert, onChange, onCommit, onCancel, autofocus = false }) {
+/** units: [{value, label, disabled?, reason?}]; convert(value, unit) → the conversion line or ""; check(text, unit) → an
+ * error of the caller's own or null; onUnit(text, from, to) → the text in the new unit (the number means the same). */
+export function NumberField({ label, value = "", units = [], unit = units[0]?.value, min, max, convert, check, onUnit, onChange, onCommit, onCancel, autofocus = false }) {
   const id = uid("num"), hintId = uid("hint");
   const input = h("input", { id, type: "text", inputmode: "decimal", class: "ui-num__input num", value: String(value), autocomplete: "off", "aria-describedby": hintId });
   const hint = h("div", { id: hintId, class: "ui-num__hint", "aria-live": "polite" });
-  const seg = units.length > 1 ? SegmentedControl({ label: t("ui.unitOf", { name: label }), options: units, value: unit, size: "small", onChange: (u) => { unit = u; update(); } }) : null;
+  const seg = units.length > 1 ? SegmentedControl({ label: t("ui.unitOf", { name: label }), options: units, value: unit, size: "small", onChange: (u) => { const from = unit; unit = u; if (onUnit) input.value = onUnit(input.value, from, u); update(); } }) : null;
   const el = h("div", { class: "ui-num" },
     h("label", { class: "ui-label", for: id }, label),
     h("div", { class: "ui-num__row" }, input, seg ?? (units[0] && h("span", { class: "ui-num__unit" }, units[0].label))),
@@ -25,7 +26,7 @@ export function NumberField({ label, value = "", units = [], unit = units[0]?.va
     if (n == null) return input.value.trim() ? t("ui.typeNumber") : "";
     if (min != null && n < min) return t("ui.atLeast", { min });
     if (max != null && n > max) return t("ui.atMost", { max });
-    return "";
+    return check?.(input.value, unit) ?? "";
   }
   function update() {
     const err = error(), n = parsed();
@@ -42,5 +43,5 @@ export function NumberField({ label, value = "", units = [], unit = units[0]?.va
   });
   if (autofocus) queueMicrotask(() => { input.focus(); input.select(); });
   update();
-  return withProps(el, { input, get value() { return parsed(); }, get unit() { return unit; } });
+  return withProps(el, { input, get value() { return parsed(); }, get unit() { return unit; }, get error() { return error(); } });
 }

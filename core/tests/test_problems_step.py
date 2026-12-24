@@ -92,7 +92,7 @@ def test_pending_batch_conflicts_and_settings():
     assert out["clash"] == [{"key": "wall_loops", "values": ["4", "5"], "ids": ["s1", "s2"]}] and out["none"] == 0
     a = out["applied"]
     assert a["walls"] == 5 and a["infill"] == pytest.approx(0.25) and a["settings"]["wall_loops"] == "5" and a["fixed"] == ["b"]
-    assert out["status"] == ["fixed", "pending", "accepted"]
+    assert out["status"] == ["added", "pending", "accepted"]
 
 
 def test_unattached_bracket_corner_edits_can_go_into_pending_batch():
@@ -125,9 +125,9 @@ def test_new_and_fixed_problems():
     after = [{"finding_id": "x2", "rule": "hole", "severity": "warn"}, {"finding_id": "w9", "rule": "thin_wall", "severity": "problem"},
              {"finding_id": "i2", "rule": "note", "severity": "info"}]
     out = run_js("""return { fresh: F.newProblems(D.before, D.after), fixed: F.fixedCount(D.before, D.after),
-      withSetting: F.fixedCount(D.before, D.after, [{ kind: 'setting', findingId: 'x2' }, { kind: 'setting', findingId: 'x2' }]) };""",
+      added: F.settingsAdded(D.after, [{ kind: 'setting', findingId: 'x2' }, { kind: 'setting', findingId: 'x2' }]) };""",
                  {"before": before, "after": after})
-    assert out == {"fresh": ["w9"], "fixed": 1, "withSetting": 2}
+    assert out == {"fresh": ["w9"], "fixed": 1, "added": 1}
 
 
 def test_holds_and_loads_carry_over_to_a_changed_model(hole_block):

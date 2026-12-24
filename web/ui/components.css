@@ -162,7 +162,7 @@ textarea.ui-num__input { width: 100%; height: auto; min-height: 76px; padding: v
 .ui-find__state { font-size: var(--fs-xs); font-weight: var(--fw-bold); }
 .ui-find__place + .ui-find__state { margin-left: var(--s-1); }
 .ui-find__title + .ui-find__state { margin-left: auto; }
-.ui-find__state.is-fixed { color: var(--good); } .ui-find__state.is-accepted { color: var(--text-3); }
+.ui-find__state.is-fixed { color: var(--good); } .ui-find__state.is-added { color: var(--text-2); } .ui-find__state.is-accepted { color: var(--text-3); }
 .ui-find__state.is-new { padding: 0 var(--s-2); border-radius: var(--r-pill); background: var(--bad-soft); color: var(--bad); }
 .ui-find__body { display: grid; gap: var(--s-2); padding: 0 var(--s-3) var(--s-3); }
 .ui-find__line { margin: 0; font-size: var(--fs-sm); color: var(--text-2); }

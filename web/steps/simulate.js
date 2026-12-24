@@ -18,6 +18,7 @@ import { fieldColor } from "../viewport/stage.js";
 import { t } from "../i18n.js";
 import { markedFaces, optimizeArgs, printShells, targetSlicer } from "./args.js";
 import { formatSafety } from "./format.js";
+import { strengthSummary } from "./strengthsummary.js";
 
 export const DEPENDS = ["model", "option"];
 const COOLING = /^(heat_|small_layers_cooling$)/;
@@ -146,11 +147,26 @@ async function useFile(file, store, services) {
   services.rerender();
 }
 
+/** The progress bar. The strength check at the end takes longer than everything before it, and the engine counts its
+ * parts one after the other (each reaching 100 %), so that stage fills by time and never reaches the end early (T-769). */
+export function simShare({ done, sub = 0, stages, stageSeconds = 0 }) {
+  const heavy = stages[done] === "strength";
+  const before = stages.includes("strength") ? 0.5 / Math.max(stages.length - 1, 1) : 1 / Math.max(stages.length, 1);
+  const share = heavy ? 0.5 + 0.47 * (1 - Math.exp(-stageSeconds / 120)) : (done + sub) * before;
+  return Math.min(0.97, share);
+}
 const simCardState = (r) => ({
   done: r.done,
-  share: Math.min(1, (r.done + (r.sub ?? 0)) / Math.max(r.stages.length, 1)),
+  share: simShare({ ...r, stageSeconds: (performance.now() - (r.stageStarted ?? r.started)) / 1000 }),
   elapsed: (performance.now() - r.started) / 1000,
 });
+
+/** The warning when the strength is under the target, from the newest check that counts (T-762), or null. */
+export function belowNote(store) {
+  const sum = strengthSummary(store);
+  return sum.below ? h("p", { class: "analyse-stale", dataset: { role: "below-target" } },
+    t(sum.kind === "detailed" ? "sim.belowTargetDetailed" : "sim.belowTarget", { sf: formatSafety(sum.safety), target: sum.target })) : null;
+}
 
 export async function runSimulations(store, services) {
   const s = store.get();
@@ -158,10 +174,12 @@ export async function runSimulations(store, services) {
   if (!o) return false;
   const profile = simProfile(s, o);
   const engine = services.engine;
+  const deps = { own: store.deps(...DEPENDS), strength: store.deps("loads", "profile") }; // as they are now, not when it's done
   const stages = ["slice", "gcode", "warp", "check", ...extra.map((x) => x.stage).filter(Boolean)];
   const setStage = (name) => {
     if (!run) return;
     run.stage = name;
+    run.stageStarted = performance.now();
     const idx = run.stages.indexOf(name);
     if (idx >= 0) run.done = idx;
     run.sub = 0;
@@ -201,14 +219,22 @@ export async function runSimulations(store, services) {
     setStage("check");
     const check = await engine.call("check", { up: o.up, profile, detailed, faces: markedFaces(s), ...shells });
     const more = [];
+    let complete = true;
     for (const sim of extra) {
       setStage(sim.stage ?? run.stage);
-      const value = await sim.run({ engine, up: o.up, profile, detailed, check, warp, state: s, gcode: detailed ? data : null });
-      if (value) more.push({ name: sim.name, value, status: value.status });
+      try {
+        const value = await sim.run({ engine, up: o.up, profile, detailed, check, warp, state: s, gcode: detailed ? data : null });
+        if (value) more.push({ name: sim.name, value, status: value.status });
+      } catch (e) {
+        // Cancelled during the long strength check: what is already worked out stays, and so does the quick estimate.
+        if (!(e instanceof Cancelled) || sim.name !== "strength") throw e;
+        more.push({ name: sim.name, value: { skipped: "cancelled", quick: o.safety ?? null } });
+        complete = false;
+      }
     }
-    store.setResult("simulate", { check, warp, gcode, gcodeError, detailed, source: detailed ? slice.source : "ours", extra: more },
-      store.deps(...DEPENDS));
-    return true;
+    store.setResult("simulate", { check, warp, gcode, gcodeError, detailed, source: detailed ? slice.source : "ours", extra: more,
+      strengthDeps: deps.strength }, deps.own);
+    return complete;
   } catch (e) {
     if (!(e instanceof Cancelled)) lastError = e.message;
     return false;
@@ -327,7 +353,8 @@ registerStep("sim", {
     body.append(h("div", { class: "sim-setup" },
       h("span", {}, setupLine(o, s.catalog)),
       h("button", { type: "button", class: "ui-link", onclick: () => go("options") }, t("sim.change"))));
-    if (o.warning === "below_target") body.append(h("p", { class: "analyse-stale" }, t("sim.belowTarget", { sf: formatSafety(o.safety), target: o.target })));
+    const below = belowNote(store);
+    if (below) body.append(below);
 
     const printer = s.catalog?.printers?.[s.profile?.printer];
     const material = s.catalog?.materials?.[o.material];
@@ -351,7 +378,9 @@ registerStep("sim", {
       card.set(simCardState(run));
       stage.append(h("div", { class: "analyse-progress" }, card));
       body.append(Button({ label: t("sim.runningShort"), variant: "primary", disabled: true }));
+      if (optimizeArgs(s).loads) body.append(h("p", { class: "ui-hint", dataset: { role: "sim-patience" } }, t("sim.patience")));
     } else {
+      if (!fresh && optimizeArgs(s).loads) body.append(h("p", { class: "ui-hint", dataset: { role: "sim-patience" } }, t("sim.patience")));
       body.append(Button({ label: fresh ? t("sim.again") : t("sim.run"), variant: fresh ? "secondary" : "primary", onClick: () => runSimulations(store, services) }));
     }
     if (lastError) body.append(h("p", { class: "drop-error", role: "alert" }, t("sim.failed", { reason: lastError })));

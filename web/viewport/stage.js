@@ -865,7 +865,9 @@ export class Stage {
 
   /** Camera presets for the camera bar. */
   view(name) {
-    const box = this.part?.geo.boundingBox ?? new THREE.Box3(new THREE.Vector3(-30, -30, 0), new THREE.Vector3(30, 30, 30));
+    // The part as it stands now: turned to print it can reach far beyond its box as loaded.
+    this.part?.group.updateMatrixWorld(true);
+    const box = this.part?.geo.boundingBox?.clone().applyMatrix4(this.part.group.matrixWorld) ?? new THREE.Box3(new THREE.Vector3(-30, -30, 0), new THREE.Vector3(30, 30, 30));
     const size = box.getSize(new THREE.Vector3());
     const centre = box.getCenter(new THREE.Vector3());
     const dist = Math.max(size.length() / 2, 10) / Math.sin(THREE.MathUtils.degToRad(15)) * 1.1;
