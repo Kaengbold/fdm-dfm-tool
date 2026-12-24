@@ -33,6 +33,14 @@ export function whyLine(goal, strength) {
   return strength.kept >= 0.8 ? "quick.why.strong" : "quick.why.compromise";
 }
 
+/** How the part lies, in words anyone can picture, for the build direction ``up`` (part coordinates): a message key. */
+export function liesKey(up) {
+  const z = up[2] / Math.hypot(...up);
+  if (z > 0.98) return "quick.lies.loaded";
+  if (z < -0.98) return "quick.lies.flipped";
+  return Math.max(Math.abs(up[0]), Math.abs(up[1])) / Math.hypot(...up) > 0.98 ? "quick.lies.side" : "quick.lies.tilted";
+}
+
 const TIMES = [/;\s*total estimated time:\s*([^;\n]+)/, /;\s*model printing time:\s*([^;\n]+)/, /;\s*estimated printing time \(normal mode\)\s*=\s*([^\n]+)/];
 
 /** The slicer's own print time in minutes out of its G-code comments (they're near the start or the end), or null. */

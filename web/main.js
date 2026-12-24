@@ -28,6 +28,7 @@ import "./steps/lighter.js";
 import "./steps/tuned.js";
 import "./steps/workshop.js";
 import "./steps/quick.js";
+import { liesKey } from "./steps/quicklogic.js";
 import "./steps/problems.js";
 import { openGizmo } from "./viewport/gizmo.js";
 import { initSettings, openSettingsTab, restoreSettingsToEngine } from "./steps/settings.js";
@@ -185,7 +186,7 @@ function turnedNote(s) {
   if (!turned(s) || !s.option?.up || picks(s)) return null;
   const note = document.createElement("span");
   note.className = "stage-turned";
-  note.textContent = t("camera.turned", { orientation: s.option.orientation ?? t("sim.custom") });
+  note.textContent = t("camera.turned", { orientation: s.step === "quick" ? t(liesKey(s.option.up)) : s.option.orientation ?? t("sim.custom") });
   return note;
 }
 const app = startShell(document.getElementById("app"), { store, saving, services });

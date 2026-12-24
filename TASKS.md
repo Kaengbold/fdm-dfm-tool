@@ -2007,6 +2007,15 @@ Two independent audits of `a225992` in the running app (Claude and GPT 6.3 Astra
   - Seen: Balanced is the default but can't go on without loads, so someone with a downloaded model gets stuck at Holds and has to change the goal.
   - Do: No skips Holds, Loads and Load details and keeps the goal; Yes goes on as now.
   - Done when: a sample part gets from Start to Done without a 3D click and without changing the goal.
+- [~] **T-774 P1** New look: gold plate, dark stage, burnt orange, Quick print first. M · files: `web/tokens.css`, `web/viewport/stage.js`, `web/steps/start.js`, `web/steps/part.css`, `DESIGN.md` · owner: Claude (`task/T-774-new-look`)
+  - Why (owner, 2026-12-24): the app should feel like a rethought slicer for most people, not like a tool full of settings.
+  - Done so far: new tokens (both themes, all text pairs at least 4.5:1), the plate drawn as textured PEI, Quick print across the start screen, "On its side" instead of "+X side down" in Quick print. Left: the owner's OK on the look, and the app icon with the new name (T-778).
+- [x] **T-775 P1** Quick print: "I don't know" for the material. M · files: `web/steps/materialhelp.js`, `web/steps/quick.js`, `web/messages/en.js` · owner: Claude (`task/T-775-material-helper`)
+  - Outcome: three questions (inside / outside, how warm, stiff / rubbery) and the filaments at home give one suggestion with the reason and a second choice. Same rules as everywhere (`args.evaluateMaterials`); the answers also set where the part is used, so the checks count on them.
+- [ ] **T-777 P1** Quick print: several files on one plate, each part with its own goal. L · files: `core/fdmcore/placement.py`, `core/fdmcore/export3mf.py`, `web/state.js`, `web/steps/part.js`, `web/steps/quick.js`, `web/slicer-worker.js` · owner: —
+  - Do: drop several files; a goal for all or one per part; each gets its own direction, walls and layers; place them without overlap (room for brims), a second plate when they don't fit. One material and nozzle per plate at first.
+  - Note: engine session, store and browser slicer hold one part today; `export_3mf_objects` already writes settings per object.
+- [ ] **T-778 P2** A new name for the app. S · files: `web/messages/en.js`, `web/manifest.webmanifest`, `web/img/`, `README.md` · owner: — (needs the owner's pick)
 
 ## Done
 

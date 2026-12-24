@@ -14,3 +14,7 @@
 .quick-confirm p { margin: 0; }
 .quick-confirm dl { display: grid; grid-template-columns: auto 1fr; gap: var(--s-1) var(--s-4); margin: 0; }
 .quick-confirm dd { margin: 0; color: var(--text); font-weight: var(--fw-bold); }
+.quick-help { display: grid; gap: var(--s-3); padding: var(--s-4); border-radius: var(--r); background: var(--surface-sunken); justify-items: start; }
+.quick-help > .step-field { width: 100%; }
+.quick-help .ui-seg { background: var(--surface-raised); }
+.quick-help .quick-verdict { width: 100%; justify-items: start; }
