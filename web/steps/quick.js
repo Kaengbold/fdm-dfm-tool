@@ -18,7 +18,7 @@ import { defaultNozzles, facesArg, optimizeArgs, orderedMaterials, printerNozzle
 import { DEPENDS as ANALYSE_DEPENDS } from "./analyse.js";
 import { currentCheck, downloadGcode, export3mf, minutes, prepareGcode, settingRows } from "./done.js";
 import { describe } from "./holds.js";
-import { gcodeMinutes, lastSetup, rememberSetup, safeFixes, stoppers, whyLine } from "./quicklogic.js";
+import { gcodeMinutes, lastSetup, liesKey, rememberSetup, safeFixes, stoppers, whyLine } from "./quicklogic.js";
 
 export const DEPENDS = ["model", "profile", "goal", "environment", "quick"];
 const GOALS = ["strong", "quality", "light", "fast"];
@@ -274,7 +274,7 @@ function resultView({ body, store, go, services, openRoute }, r) {
   body.append(h("div", { class: "done-grid" },
     cell(t("done.sum.time"), ready?.minutes != null ? minutes(time) : t("quick.about", { time: minutes(time) }), "quick-time"),
     cell(t("done.sum.plastic"), t("quick.grams", { g: Math.max(1, Math.round(o.total_g)) })),
-    cell(t("quick.lies"), o.orientation),
+    cell(t("quick.lies"), t(liesKey(o.up))),
     cell(t("done.sum.walls"), t("done.sum.wallsValue", { walls: o.walls, infill: Math.round((o.infill ?? 0) * 100) }))));
   const fixes = safeFixes(settingRows(s, r.check));
   if (fixes.length) body.append(h("p", { dataset: { role: "quick-fixes" } }, t("quick.fixes", { list: fixes.map((k) => t(k)) })));
