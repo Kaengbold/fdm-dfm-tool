@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 from shapely.affinity import rotate
-from shapely.geometry import Point, box
+from shapely.geometry import Point, Polygon, box
 
 from fdmcore import api
 from fdmcore.corners import corner_kt, shoulder_kt, williams_lambda
@@ -94,3 +94,19 @@ def test_a_short_neck_reads_its_own_stress(kind, length, turned, low, high):
     r = api.strength([0, 0, 1], loads, PLA, walls=99, infill=1.0, top=99, bottom=99, zoom=False)
     nominal = 20 / (10 * d) if kind == "pull" else 6 * 20 * (neck + 10) / (10 * d**2)
     assert low < r["safety_factor"] * shoulder_kt(d, 12, 0.2) * nominal / 50 < high
+
+
+def test_the_corner_beside_a_loaded_shelf_counts():
+    """10 kg spread over the shelf of a gusseted bracket: it breaks at the shelf's root, a corner beside the
+    loaded face. The cubes on loaded faces were all left out, so only the other corner, on the held plate,
+    counted (T-782): 2.2 instead of about 0.9 by hand (Kt for the 45° bend × 6M/(t·d²))."""
+    shape = Polygon([(0, 0), (60, 0), (60, 5), (12, 5), (5, 12), (5, 60), (0, 60)])
+    api.load(to_binary_stl(extrude_poly(shape, 20.0)), "bracket")
+    info = api.regions()["regions"]
+    back = next(r["id"] for r in info if r["normal"][0] < -0.99)
+    shelf = max((r for r in info if r["normal"][1] > 0.99), key=lambda r: r["area_mm2"])["id"]
+    loads = [{"region": back, "kind": "fixed"}, {"region": shelf, "kind": "force", "kg": 10, "direction": [0, -1, 0]}]
+    r = api.strength([0, 0, 1], loads, PLA, walls=99, infill=1.0, top=99, bottom=99)
+    by_hand = 50 / (corner_kt(5, 15, 0.2, 45) * 6 * 10 * 9.81 * 24 / (20 * 5**2))
+    assert 0.8 * by_hand < r["safety_factor"] < 1.3 * by_hand
+    assert np.linalg.norm(np.asarray(r["critical_point"])[:2] - [12 - 30, 5 - 30]) < 3  # loading centres the part

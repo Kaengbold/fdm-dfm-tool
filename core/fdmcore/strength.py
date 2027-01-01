@@ -342,20 +342,21 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
             raise ValueError("The load isn't connected to a held face (at the analysis resolution, thin links are lost)")
         fixed |= loose
         forces[loose] = 0.0
-    ignore = left_out(model, ignore, peaked, elem_id, surface)
+    ignore = count_corners(*left_out(model, ignore, peaked, elem_id, surface), concentration)
     if contact is not None:
         contact = (contact[0][~loose[contact[0]]], contact[1][~loose[contact[0]]])
     return LoadCase(model, forces, fixed, ignore, contact=contact, concentration=concentration)
 
 
 def left_out(model: Model, seeds: np.ndarray, peaked: np.ndarray, elem_id: np.ndarray,
-             surface: np.ndarray | None = None) -> np.ndarray:
+             surface: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Cubes whose stress doesn't count: the cubes loads and supports act on (``seeds``) and two rings
     around them, where rigid clamps and point loads make an artefact; around the rim of held faces and
-    spot loads (``peaked``) a band of at least ``SINGULAR_MM``."""
-    ignore = seeds.copy()
+    spot loads (``peaked``) a band of at least ``SINGULAR_MM``. Second: those of them left out because of a
+    held face or a spot load, not only a load spread over a face (``count_corners``)."""
+    ignore, near_peaked = seeds.copy(), peaked.copy()
     for _ in range(SINGULAR_RINGS):
-        ignore = _grow(ignore, model, elem_id)
+        ignore, near_peaked = _grow(ignore, model, elem_id), _grow(near_peaked, model, elem_id)
     # Held faces and loads on a spot peak without limit at their rim, where they meet free surface; a load
     # spread over a whole face doesn't, and the weak spot often sits just past either (a post's root on a
     # held plate), so only those rims get the band of fixed width.
@@ -367,7 +368,18 @@ def left_out(model: Model, seeds: np.ndarray, peaked: np.ndarray, elem_id: np.nd
         for _ in range(singular_rings(model.grid.h)):
             peaked = _grow(peaked, model, elem_id)
         ignore |= peaked
-    return ignore
+        near_peaked |= peaked
+    return ignore, near_peaked
+
+
+def count_corners(ignore: np.ndarray, near_peaked: np.ndarray, concentration: Concentration | None) -> np.ndarray:
+    """``ignore`` without the inside corners beside a face with a spread load (T-782). Such a load makes no
+    artefact there, and the corner at a loaded shelf's root is often the weakest place of the part."""
+    if concentration is None:
+        return ignore
+    out = ignore.copy()
+    out[concentration.target] = near_peaked[concentration.target]
+    return out
 
 
 def load_direction(mesh: Mesh, sel: np.ndarray, load: dict) -> np.ndarray:

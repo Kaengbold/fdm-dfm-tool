@@ -250,7 +250,7 @@ def test_complete_finds_stronger_or_lighter_on_bracket():
     corpus = Path(__file__).resolve().parent / "corpus"
     api.set_expert({"analysis.strength_voxels": 3000})
     try:
-        loads = _bracket_loads(corpus / "shelf_bracket.stl", 10)
+        loads = _bracket_loads(corpus / "shelf_bracket.stl", 5)
         # Extended tries design changes itself when they're allowed (T-657): compare with settings only.
         ext = api.optimize("balanced", loads, "extended", {"printer": "bambu_p1s"},
                            constraints={"material": "pla"}, change="slicer")

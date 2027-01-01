@@ -22,7 +22,7 @@ from .fea import Model, build_model, element_stress, rotate_stiffness, solve, st
 from .mesh import Mesh
 from .orientation import rotation_to_z
 from .profile import Profile
-from .strength import (G, SINGULAR_MM, SINGULAR_RINGS, LoadCase, Printed, _element_nodes, _load_faces, _loose_nodes, left_out, load_direction,
+from .strength import (G, SINGULAR_MM, SINGULAR_RINGS, LoadCase, Printed, _element_nodes, _load_faces, _loose_nodes, count_corners, left_out, load_direction,
                        load_elements, material_for, on_spots, point_indices, sample_nodes)
 from .voxel import FILL_MIN, VoxelGrid, _fill, _solid, depth
 
@@ -114,11 +114,12 @@ def make_box(mesh: Mesh, region: np.ndarray, loads: list[dict], coarse: LoadCase
     fixed |= _loose_nodes(model, fixed)  # bits the box cut off from everything that holds them
     moved = sample_nodes(coarse.model, coarse_u, pos)
     moved[held] = 0.0
-    ignore = _left_out_around(mesh, region, loads, material, normals)[pick]
+    ignore, near_peaked = (k[pick] for k in _left_out_around(mesh, region, loads, material, normals))
     centres = grid.centers(model.elems)
     inner = np.all(np.abs(centres - centre) <= half, axis=1)
-    case = LoadCase(model, forces, fixed, ignore)
-    return Box(case, inner, pick, material, moved, corner_concentration(mesh, region, model, whole=coarse.model.grid))
+    corners = corner_concentration(mesh, region, model, whole=coarse.model.grid)
+    case = LoadCase(model, forces, fixed, count_corners(ignore, near_peaked, corners))
+    return Box(case, inner, pick, material, moved, corners)
 
 
 def _coarse_readings(k: Concentration, coarse: LoadCase, fi: np.ndarray) -> Concentration:
@@ -138,7 +139,8 @@ def _coarse_readings(k: Concentration, coarse: LoadCase, fi: np.ndarray) -> Conc
     return replace(k, near_value=read(k.near_at, k.near_off), far_value=read(k.far_at, k.far_off))
 
 
-def _left_out_around(mesh: Mesh, region: np.ndarray, loads: list[dict], model: Model, normals: np.ndarray) -> np.ndarray:
+def _left_out_around(mesh: Mesh, region: np.ndarray, loads: list[dict], model: Model,
+                     normals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The cubes the whole-part run leaves out at supports and loads, at this cube size, worked out on the
     bigger material model so a support just outside the box still gets its band. Its cut sides aren't
     surface: a held face's rim band starts only where it meets the real surface."""
