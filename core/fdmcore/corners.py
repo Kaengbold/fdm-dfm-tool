@@ -48,6 +48,7 @@ H_OVER_R = 20.0  # the tallest step the fit covers, in fillet radii
 MIN_ANGLE_DEG = 30.0  # sharper bends than this are inside corners (features.concave_edges)
 MIN_STEP_MM = 0.6  # smaller steps are the surface's own texture (see above)
 FAR_WALLS = 2.0  # the nominal stress is read this many wall thicknesses out, and half as far ...
+NEAR_WALLS = 0.5  # no reading closer to the corner than this
 END_WALLS = 0.5  # ... but this far short of where the wall ends (see ``_wall_run``)
 SPREAD_CUBES = np.linspace(-1.5, 1.5, 7)  # each reading is the mean over this stretch of wall, in cubes
 
@@ -286,12 +287,14 @@ def corner_concentration(mesh: Mesh, region: np.ndarray | None, model: Model, wh
             at, along, normal = pa[hit], ta[hit], na[hit]
             reach = np.maximum(g.h, radius[hit] + 0.5 * g.h)
             # The nominal stress (see Concentration): the wall's surface one and two thicknesses out, or
-            # closer where the wall ends sooner; where it ends at once, the nearer reading alone.
+            # closer where the wall ends sooner.
             wall = np.maximum(d[hit], g.h)
             run = _wall_run(whole or g, at, along, normal, (FAR_WALLS + END_WALLS) * wall)
             reach_far = np.minimum(FAR_WALLS * wall, run - END_WALLS * wall)
-            short = reach_far < 2 * g.h  # no room for two readings
-            reach_near = np.where(short, np.minimum(wall, np.maximum(run / 2, g.h)), reach_far / 2)
+            # Closer to a corner than half the wall's thickness a reading holds the corner's own peak: on a
+            # neck without room for two readings further out, one in its middle.
+            short = reach_far < 2 * NEAR_WALLS * wall
+            reach_near = np.where(short, np.maximum(run / 2, NEAR_WALLS * wall), reach_far / 2)
             # On the surface itself: the nearest cube is then the outermost, where bending is highest. On a
             # slanted wall that is a staircase, whose notches read high and tips low: the mean of a stretch.
             near_at = at + along * reach_near[:, None]

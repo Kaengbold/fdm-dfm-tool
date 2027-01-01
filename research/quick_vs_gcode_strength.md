@@ -350,14 +350,14 @@ The fillet itself also thickens the root, which the grid sees. The sharp L-brack
 
 | neck length / thickness | pulled, before | pulled, now | bent, before | bent, now |
 |---|---|---|---|---|
-| 1 | 0.95 | 0.76 | 1.24 | 1.04 |
-| 1.5 | 0.60 | 0.78 | 0.89 | 0.94 |
+| 1 | 0.95 | 0.97 | 1.24 | 1.31 |
+| 1.5 | 0.60 | 0.91 | 0.89 | 1.22 |
 | 2 | 0.65 | 0.89 | 1.04 | 1.00 |
 | 2.5 | 0.76 | 0.93 | 1.21 | 1.02 |
 | 3 | 0.93 | 0.94 | 1.41 | 1.03 |
 | 6 | 0.97 | 0.97 | 1.13 | 1.14 |
 
-Two errors partly hid each other. The point two thicknesses out could lie inside the next thick part, where the stress is low, which the straight line back to the corner turned into a high one. And on some grids both points were read a cube below the surface, which is low in bending. Now the points stay on the wall (closer together on a short neck), on its outermost cubes, each the mean over three cubes of wall: on a wall turned 15–60° against the grid one cube in a notch reads up to 1.4 ×. Turned necks: 0.76–0.97 pulled, 0.97–1.10 bent. A neck shorter than it is thick isn't a beam; bent it still reads 1.2–1.3.
+Two errors partly hid each other. The point two thicknesses out could lie inside the next thick part, where the stress is low, which the straight line back to the corner turned into a high one. And on some grids both points were read a cube below the surface, which is low in bending. Now the points stay on the wall (closer together on a short neck, a single one in the middle of a very short one: nearer than half a thickness to a corner they held its own peak, and a thickened stem read weaker than before), on its outermost cubes, each the mean over three cubes of wall: on a wall turned 15–60° against the grid one cube in a notch reads up to 1.4 ×. Turned necks: 0.76–0.97 pulled, 0.97–1.10 bent. The sample hook (PLA, solid by hand, 7.5 kg on the arm): 1.68 by hand, 1.51 now, over 2 before. The mushroom's stem (3 walls, 10 kg sideways): about 1.1 by hand, 1.05 now, 1.46 before; its zoom box said 1.02 both times. Known limit: a neck up to 1.5 times as long as it is thick reads 1.2–1.3 when bent (one reading can't tell how the bending grows towards the corner).
 
 **Zoom boxes** (T-719) solve in their own smaller cubes, without the factor. Inside a box the box's reading replaces the coarse one, so the detailed level resolves the corner as far as half-line cubes can.
 

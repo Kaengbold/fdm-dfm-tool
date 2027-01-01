@@ -412,7 +412,7 @@ def test_thicker_stem_is_an_even_sleeve():
     before = api.strength(up, loads, prof)["safety_factor"]
     edit = next(e for e in api.design(up, prof)["edits"] if e["id"] == "thicken-weak")
     pts = np.frombuffer(edit["mesh"], "<f4").reshape(-1, 3)
-    for z in (19, 14, 9):  # the stem is 10 mm: 5 + 1.5 all along, the same at every height
+    for z in (19, 14, 10):  # the stem is 10 mm: 5 + 1.5 all along, the same at every height (10 mm past the weak spot under the cap, then the 45° end)
         ring = pts[np.abs(pts[:, 2] - z) < 0.3, :2]
         assert np.abs(ring).max(axis=0) == pytest.approx([6.5, 6.5], abs=0.05), (z, np.abs(ring).max(axis=0))
     assert pts[:, 2].max() > 20  # into the cap: no slit under it
