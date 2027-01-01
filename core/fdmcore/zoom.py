@@ -118,7 +118,7 @@ def make_box(mesh: Mesh, region: np.ndarray, loads: list[dict], coarse: LoadCase
     centres = grid.centers(model.elems)
     inner = np.all(np.abs(centres - centre) <= half, axis=1)
     case = LoadCase(model, forces, fixed, ignore)
-    return Box(case, inner, pick, material, moved, corner_concentration(mesh, region, model, within=True))
+    return Box(case, inner, pick, material, moved, corner_concentration(mesh, region, model, whole=coarse.model.grid))
 
 
 def _coarse_readings(k: Concentration, coarse: LoadCase, fi: np.ndarray) -> Concentration:

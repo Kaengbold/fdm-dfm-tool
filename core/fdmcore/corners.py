@@ -39,6 +39,7 @@ import numpy as np
 
 from .fea import Model
 from .mesh import Mesh
+from .voxel import VoxelGrid
 
 SHARP_RADIUS_MM = 0.2  # an inside corner as printed: half of a 0.4 mm line
 R_OVER_D = (0.03, 0.3)  # the range of the photoelastic data behind the fit
@@ -46,6 +47,9 @@ MAX_STEP = 3.0  # D/d of the widest shoulder in the charts
 H_OVER_R = 20.0  # the tallest step the fit covers, in fillet radii
 MIN_ANGLE_DEG = 30.0  # sharper bends than this are inside corners (features.concave_edges)
 MIN_STEP_MM = 0.6  # smaller steps are the surface's own texture (see above)
+FAR_WALLS = 2.0  # the nominal stress is read this many wall thicknesses out, and half as far ...
+END_WALLS = 0.5  # ... but this far short of where the wall ends (see ``_wall_run``)
+SPREAD_CUBES = np.linspace(-1.5, 1.5, 7)  # each reading is the mean over this stretch of wall, in cubes
 
 
 def shoulder_kt(d, big, r):
@@ -95,26 +99,40 @@ def corner_kt(d, big, r, bend_deg=90.0):
     return shoulder_kt(d, big, r) ** ((1 - williams_lambda(bend_deg)) / (1 - LAMBDA_SQUARE))
 
 
+def _solid_at(g: VoxelGrid, pts: np.ndarray) -> np.ndarray:
+    """Whether each point (…, 3) lies in a cube of the part."""
+    idx = np.floor((pts - g.origin) / g.h).astype(int)
+    ok = np.all((idx >= 0) & (idx < np.array(g.solid.shape)), axis=-1)
+    out = np.zeros(ok.shape, dtype=bool)
+    out[ok] = g.solid[tuple(idx[ok].T)]
+    return out
+
+
 def _extent(model: Model, point: np.ndarray, axis: np.ndarray, most: float) -> np.ndarray:
     """How far the part reaches through each ``point`` along ±``axis`` (0 where the point is outside)."""
     g = model.grid
     step = g.h / 2
     n = int(np.ceil(most / step))
-    shape = np.array(g.solid.shape)
-
-    def solid(pts):
-        idx = np.floor((pts - g.origin) / g.h).astype(int)
-        ok = np.all((idx >= 0) & (idx < shape), axis=-1)
-        out = np.zeros(ok.shape, dtype=bool)
-        out[ok] = g.solid[tuple(idx[ok].T)]
-        return out
-
     t = np.arange(1, n + 1) * step
     total = np.zeros(len(point))
     for sign in (1, -1):
-        run = np.cumprod(solid(point[:, None, :] + sign * axis[:, None, :] * t[None, :, None]), axis=1)
+        run = np.cumprod(_solid_at(g, point[:, None, :] + sign * axis[:, None, :] * t[None, :, None]), axis=1)
         total += run.sum(axis=1) * step
-    return np.where(solid(point), total + step, 0.0)
+    return np.where(_solid_at(g, point), total + step, 0.0)
+
+
+def _wall_run(g: VoxelGrid, at: np.ndarray, along: np.ndarray, normal: np.ndarray, most: np.ndarray) -> np.ndarray:
+    """How far the wall's surface runs on from ``at`` in direction ``along``, up to ``most`` (per point):
+    plastic just below it and air above it. It ends at a free end, and where a short neck meets the next
+    thick part (T-782): a reading there is inside that part, not on the wall."""
+    step = g.h / 2
+    t = np.arange(1, int(np.ceil(float(most.max(initial=0)) / step)) + 1) * step
+    line = at[:, None, :] + along[:, None, :] * t[None, :, None]
+    # A cube the surface runs through reaches up to one cube above it, its corner further on a slanted wall.
+    cube = (np.abs(normal).sum(axis=1)[:, None] * normal)[:, None, :] * g.h
+    wall = _solid_at(g, line - 0.5 * cube) & ~_solid_at(g, line + 1.25 * cube)
+    wall[:, t <= 1.01 * g.h] = True  # the corner's own cube is shared with the other face
+    return np.minimum(np.cumprod(wall, axis=1).sum(axis=1) * step, most)
 
 
 def _run(mesh: Mesh, region: np.ndarray | None, tri: np.ndarray, at: np.ndarray, along: np.ndarray) -> np.ndarray:
@@ -172,6 +190,13 @@ def _corners(mesh: Mesh, region: np.ndarray | None, spacing: float) -> list[tupl
         t1, t2 = np.cross(axis, n1), np.cross(axis, n2)
         t1 = t1 * (np.sign((c[i] - c[j]) @ t1) or 1.0)  # along each wall, away from the corner
         t2 = t2 * (np.sign((c[j] - c[i]) @ t2) or 1.0)
+        # An end facet leans half a facet away from the wall it meets: a few degrees, which over two wall
+        # thicknesses lead a line along the wall out of its surface.
+        facets = np.unique(np.round(ang, 4))
+        if len(facets) > 1:
+            lean = float(np.median(np.diff(facets))) / 2
+            turn = lambda v, a: v * np.cos(a) + np.cross(axis, v) * np.sin(a)  # noqa: E731
+            n1, t1, n2, t2 = turn(n1, -lean), turn(t1, -lean), turn(n2, lean), turn(t2, lean)
         bend = float(np.degrees(np.arccos(np.clip(n1 @ n2, -1, 1))))
         # Points along the first end, the whole length of the fillet, each with the other end beside it.
         reach = mesh.triangles[sel].reshape(-1, 3) @ axis
@@ -191,9 +216,10 @@ class Concentration:
     ``kt`` × the wall's nominal stress at the corner. Pilkey's nominal is the beam stress 6M/(t·d²) at the
     root; near the corner the stress isn't beam-like yet (on a 4 mm L the surface a cube from the corner
     reads 0.7 × it), so it is read on the wall's surface one and two wall thicknesses out (``near``,
-    ``far``) and carried back to the corner in a straight line, as the bending moment runs along a wall."""
-    target: np.ndarray
-    near: np.ndarray
+    ``far``; closer on a short neck, always twice as far for ``far``) and carried back to the corner in a
+    straight line, as the bending moment runs along a wall."""
+    target: np.ndarray  # (k,)
+    near: np.ndarray  # (k, m) the cubes each reading is the mean of
     far: np.ndarray
     kt: np.ndarray
     # Zoom boxes: where each reading should be taken, flagged where the box has no cube there (it ends close
@@ -210,7 +236,7 @@ class Concentration:
         ``replace``: the corner cubes take Kt × nominal whatever they read themselves (zoom boxes: in small
         cubes a sharp corner's own reading keeps rising as the cubes shrink, Williams' singularity)."""
         out = fi.copy()
-        near, far = fi[self.near], fi[self.far]
+        near, far = fi[self.near].mean(axis=1), fi[self.far].mean(axis=1)
         if self.near_value is not None:
             near = np.where(np.isnan(self.near_value), near, self.near_value)
         if self.far_value is not None:
@@ -222,10 +248,11 @@ class Concentration:
         return out
 
 
-def corner_concentration(mesh: Mesh, region: np.ndarray | None, model: Model, within: bool = False) -> Concentration | None:
+def corner_concentration(mesh: Mesh, region: np.ndarray | None, model: Model, whole: VoxelGrid | None = None) -> Concentration | None:
     """The inside corners of ``mesh`` on ``model``'s grid, or None without any that concentrate stress.
-    ``within`` (a zoom box, which ends close to its corners): also where each reading should be taken and
-    whether the grid has a cube there (``Concentration.near_at`` …), for a coarser run to fill in."""
+    ``whole`` (for a zoom box, which ends close to its corners: the whole part's coarser grid): also where
+    each reading should be taken and whether the box has a cube there (``Concentration.near_at`` …), for
+    the coarser run to fill in."""
     corners = _corners(mesh, region, model.grid.h / 2)
     if not corners:
         return None
@@ -258,30 +285,42 @@ def corner_concentration(mesh: Mesh, region: np.ndarray | None, model: Model, wi
                 continue
             at, along, normal = pa[hit], ta[hit], na[hit]
             reach = np.maximum(g.h, radius[hit] + 0.5 * g.h)
-            # The nominal stress (see Concentration): the wall's surface one and two thicknesses out; where the
-            # wall ends sooner, the nearer reading alone.
-            wall = np.maximum(d[hit], g.h)[:, None]
-            surface = at - normal * 0.5 * g.h
-            _, near_cube = tree.query(surface + along * wall)
-            far_at = surface + along * 2 * wall
-            _, far_cube = tree.query(far_at)
-            gone = np.linalg.norm(centres[far_cube] - far_at, axis=1) > g.h
-            far_cube = np.where(gone, near_cube, far_cube)
-            near_at = surface + along * wall
-            near_off = np.linalg.norm(centres[near_cube] - near_at, axis=1) > g.h
+            # The nominal stress (see Concentration): the wall's surface one and two thicknesses out, or
+            # closer where the wall ends sooner; where it ends at once, the nearer reading alone.
+            wall = np.maximum(d[hit], g.h)
+            run = _wall_run(whole or g, at, along, normal, (FAR_WALLS + END_WALLS) * wall)
+            reach_far = np.minimum(FAR_WALLS * wall, run - END_WALLS * wall)
+            short = reach_far < 2 * g.h  # no room for two readings
+            reach_near = np.where(short, np.minimum(wall, np.maximum(run / 2, g.h)), reach_far / 2)
+            # On the surface itself: the nearest cube is then the outermost, where bending is highest. On a
+            # slanted wall that is a staircase, whose notches read high and tips low: the mean of a stretch.
+            near_at = at + along * reach_near[:, None]
+            far_at = at + along * np.where(short, reach_near, reach_far)[:, None]
+            stretch = along[:, None, :] * (SPREAD_CUBES * g.h)[None, :, None]
+
+            def read(points):
+                """The cubes around each point, and whether the grid has none there (they are then the point's own)."""
+                _, mid = tree.query(points)
+                off = np.linalg.norm(centres[mid] - points, axis=1) > g.h
+                away, cubes = tree.query(points[:, None, :] + stretch)
+                return np.where(away > g.h, mid[:, None], cubes), off
+
+            near_cube, near_off = read(near_at)
+            far_cube, gone = read(far_at)
+            far_cube = np.where(gone[:, None], near_cube, far_cube)
             for k, near in enumerate(tree.query_ball_point(at, reach)):
                 near = np.asarray(near, dtype=int)
                 near = near[(centres[near] - at[k]) @ along[k] >= -0.5 * g.h]  # this wall's side of the corner
                 targets.append(near)
-                nears.append(np.full(len(near), near_cube[k]))
-                fars.append(np.full(len(near), far_cube[k]))
+                nears.append(np.repeat(near_cube[k][None], len(near), axis=0))
+                fars.append(np.repeat(far_cube[k][None], len(near), axis=0))
                 factors.append(np.full(len(near), kt[hit[k]]))
-                if within:
+                if whole is not None:
                     where.append(np.repeat([[*near_at[k], *far_at[k], near_off[k], gone[k]]], len(near), axis=0))
     if not targets or not sum(len(t) for t in targets):
         return None
     out = Concentration(*(np.concatenate(x) for x in (targets, nears, fars, factors)))
-    if not within:
+    if whole is None:
         return out
     w = np.concatenate(where)
     return replace(out, near_at=w[:, :3], far_at=w[:, 3:6], near_off=w[:, 6] > 0, far_off=w[:, 7] > 0)

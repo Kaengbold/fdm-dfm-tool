@@ -1,6 +1,7 @@
 """Inside corners concentrate stress (T-723): Pilkey's shoulder-fillet factor on the whole-part grid."""
 import numpy as np
 import pytest
+from shapely.affinity import rotate
 from shapely.geometry import Point, box
 
 from fdmcore import api
@@ -70,3 +71,26 @@ def test_a_sharp_shoulder_reads_about_pilkeys_peak():
     nominal = 6 * 20 * 30 / (10 * 4**2)
     expected = 50 / (shoulder_kt(4, 12, 0.2) * nominal)  # PLA in the layer plane: 50 MPa
     assert r["safety_factor"] == pytest.approx(expected, rel=0.15)
+
+
+@pytest.mark.parametrize("kind, length, turned, low, high", [
+    ("pull", 2.0, 0, 0.85, 1.05), ("pull", 2.5, 0, 0.88, 1.05), ("bend", 2.0, 0, 0.88, 1.12), ("bend", 3.0, 0, 0.88, 1.12),
+    ("pull", 2.5, 30, 0.72, 1.05), ("bend", 2.5, 30, 0.85, 1.15)])
+def test_a_short_neck_reads_its_own_stress(kind, length, turned, low, high):
+    """A 4 mm neck, ``length`` times as long, between two 12 mm ends (T-782): the safety over the textbook's
+    (below 1: cautious). The stress one and two wall thicknesses out used to be read inside the far end, or a
+    cube below the surface: pulled necks came out up to 40 % too weak, bent ones 40 % too strong. Turned
+    against the grid the wall is a staircase of cubes, where a single cube's reading is off by 40 %."""
+    d = 4.0
+    neck = length * d
+    shape = box(-6, 0, 6, 10).union(box(-2, 10, 2, 10 + neck)).union(box(-6, 10 + neck, 6, 20 + neck))
+    api.load(to_binary_stl(extrude_poly(rotate(shape, turned, origin=(0, 0)), 10.0)), "neck")
+    a = np.radians(turned)
+    along, across = np.array([-np.sin(a), np.cos(a), 0]), np.array([np.cos(a), np.sin(a), 0])
+    info = api.regions()["regions"]
+    end = lambda way: max((r for r in info if np.dot(r["normal"], way) > 0.99), key=lambda r: np.dot(r["centroid"], way))["id"]  # noqa: E731
+    loads = [{"region": end(-along), "kind": "fixed"},
+             {"region": end(along), "kind": "force", "kg": 20 / 9.81, "direction": (along if kind == "pull" else across).tolist()}]
+    r = api.strength([0, 0, 1], loads, PLA, walls=99, infill=1.0, top=99, bottom=99, zoom=False)
+    nominal = 20 / (10 * d) if kind == "pull" else 6 * 20 * (neck + 10) / (10 * d**2)
+    assert low < r["safety_factor"] * shoulder_kt(d, 12, 0.2) * nominal / 50 < high

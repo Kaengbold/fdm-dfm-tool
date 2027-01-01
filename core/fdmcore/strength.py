@@ -1031,7 +1031,7 @@ def _carried_concentration(case: LoadCase, new_model: Model, pad: np.ndarray, is
     added[tuple(new_model.elems[is_new].T)] = True
     touched = binary_dilation(added)[tuple(new_model.elems.T)]
     target, near, far = old[k.target], old[k.near], old[k.far]
-    keep = ~touched[target] & ~touched[near] & ~touched[far]
+    keep = ~touched[target] & ~touched[near].any(axis=1) & ~touched[far].any(axis=1)
     if not keep.any():
         return None
     return Concentration(target[keep], near[keep], far[keep], k.kt[keep])
