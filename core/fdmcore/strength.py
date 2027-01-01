@@ -1041,9 +1041,14 @@ def _carried_concentration(case: LoadCase, new_model: Model, pad: np.ndarray, is
     old = index[tuple((case.model.elems + pad).T)]  # old cube -> new cube
     added = np.zeros(new_model.grid.solid.shape, dtype=bool)
     added[tuple(new_model.elems[is_new].T)] = True
-    touched = binary_dilation(added)[tuple(new_model.elems.T)]
+    touched = binary_dilation(added, np.ones((3, 3, 3)))[tuple(new_model.elems.T)]  # a round fills a corner diagonally
     target, near, far = old[k.target], old[k.near], old[k.far]
-    keep = ~touched[target] & ~touched[near].any(axis=1) & ~touched[far].any(axis=1)
+    # A corner's cubes go together (they share their readings): the ones a cube deeper, which the new plastic
+    # doesn't touch, would stay as sharp as before (T-782).
+    _, corner = np.unique(np.hstack([near, far]), axis=0, return_inverse=True)
+    corner = corner.ravel()
+    changed = np.bincount(corner, weights=touched[target]) > 0
+    keep = ~changed[corner] & ~touched[near].any(axis=1) & ~touched[far].any(axis=1)
     if not keep.any():
         return None
     return Concentration(target[keep], near[keep], far[keep], k.kt[keep])

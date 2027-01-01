@@ -293,7 +293,7 @@ def test_design_runs_follow_depth_and_change():
 def test_extended_tries_design_changes_when_allowed():
     """Settings and design at Extended: the options include the round / thicker weak spot / hidden gaps that pay
     (T-657), as geometry edits (no slicer zones, those stay Complete's); Fast says where they start."""
-    api.set_expert({"analysis.strength_voxels": 3000})
+    api.set_expert({"analysis.strength_voxels": 6000})  # cubes small enough to see a 2.5 mm round
     try:
         api.load((SAMPLES / "l_bracket.stl").read_bytes(), "l_bracket")
         regs = api.regions()["regions"]
@@ -304,7 +304,7 @@ def test_extended_tries_design_changes_when_allowed():
                            constraints={"material": "pla"}, change="both")
         assert not any(s["what"] == "design additions" for s in ext["skipped"])
         reinf = [o for o in ext["options"] if o.get("reinforced")]
-        assert reinf, f"the loaded L-bracket gains from hidden gaps; skipped={ext['skipped']}"
+        assert reinf, f"the loaded L-bracket gains from a round at the shelf's root; skipped={ext['skipped']}"
         for o in reinf:
             assert o["edits"] and all(z.get("kind") == "void" for z in o["zones"])
         fast = api.optimize("balanced", loads, "fast", {"printer": "bambu_p1s"},

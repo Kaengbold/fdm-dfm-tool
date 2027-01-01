@@ -1337,7 +1337,7 @@ def check_new_ui_good_to_do(browser, site: str) -> str:
         group.wait_for(timeout=180_000)
         first = group.locator(".ui-find").first
         title = first.locator(".ui-find__title").inner_text()
-        assert "where the part is weakest" in title, title
+        assert "where the part is weakest" in title or "inside corners with the most stress" in title, title
         first.locator(".ui-find__head").click()
         assert first.locator(".ui-find__dot.is-good").count() == 1
         first.locator(".ui-fix").get_by_role("button", name="Add").click()
