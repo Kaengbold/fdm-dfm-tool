@@ -267,7 +267,8 @@ def test_complete_finds_stronger_or_lighter_on_bracket():
         )
         assert beats_ext
         for o in reinf:
-            assert o["badge"] in ("Recommended", "Reinforced")
+            # Beside a recommended option that is reinforced itself, the next one's badge says what else it does better.
+            assert o["badge"] in ("Recommended", "Reinforced") or comp["options"][0].get("reinforced")
             assert o["reinforcements"]
             if o["zones"]:
                 blob = api.export(o["up"], {"printer": "bambu_p1s", "material": o["material"]},
