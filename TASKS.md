@@ -2048,6 +2048,8 @@ Two independent audits of `a225992` in the running app (Claude and GPT 6.3 Astra
   - Outcome: `core/fdmcore/surface.py` reads curved and slanted surfaces from a fit through the neighbours. Tensile bar 1.07 to 1.25 x CalculiX at any cube size (before 0.74 to 0.97).
 - [x] **T-787 P2** [SIM] The quick level reads holes 10 to 24 % too strong, and plain bending 6 to 8 %. · files: `core/fdmcore/strength.py` · owner: Claude (`task/T-785-corner-and-surface-stress`)
   - Outcome: holes 0.92 to 1.11 x CalculiX. Plain bending still 3 to 10 % too strong.
+- [x] **T-788 P1** [SIM] [Bug] Check the heat maths against CalculiX too, and fix what it shows. · files: `tools/ccx_heat.py`, `core/fdmcore/thermal.py`, `core/fdmcore/thermal_opt.py`, `research/calculix_heat_check.md` · owner: Claude (`task/T-788-heat-check`)
+  - Outcome: ten parts; with the fan on, spots read 5 to 7 C too cool when covered, now 0 to 5 C; 4 s after printing within 2.4 C (was up to 4.2). Quick and fine level agree. The cooling plan no longer keeps a correction that makes things worse. The constants (fan, contact) are still estimates (T-477).
 
 ## Done
 

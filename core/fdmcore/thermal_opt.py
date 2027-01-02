@@ -481,6 +481,9 @@ def optimize(tp: Toolpath, profile: Profile, weight_at=None, intents_at=None, ti
         trial = apply(tp, plan)
         h, t = run(trial, snapshots=allow_fan)
         win, w = judge(h)
+        tried = [(Plan.none(layers), base, t_base, win0, weight),
+                 (replace(plan, fan=plan.fan.copy(), slow=plan.slow.copy(), fast=plan.fast.copy(), park=plan.park.copy(),
+                          aux=None if plan.aux is None else plan.aux.copy()), h, t, win, w)]
         # One correction, layer k by its spots: the layer below it still too hot -> the next stronger choice on
         # k; k's own joints made too cold by the plan -> one step back; both -> whichever weighs more.
         layer_w = lambda mask: np.bincount(h.layer[mask].astype(np.intp), w[mask], minlength=layers + 1)
@@ -526,10 +529,12 @@ def optimize(tp: Toolpath, profile: Profile, weight_at=None, intents_at=None, ti
         if changed:
             plan = _smooth(plan)
             h, t = run(apply(tp, plan), snapshots=allow_fan)
-            win, w = judge(h)
+            tried.append((plan, h, t, *judge(h)))
         else:
             next(stages)
-        return plan, h, t, win, w
+        # On a thin part one step can be too much: too hot before, too cold after. Keep what leaves the least
+        # outside its window, as sliced if no plan gains anything for the time it costs (T-788).
+        return min(tried, key=lambda x: (float(np.sum(x[4][x[3]["too_hot"] | x[3]["too_cold"]])), x[2]))
 
     gplan, gheat, t_g, gwin, _ = plan_and_check(allow_fan=True, allow_undo=True)
     splan, sheat, t_s, swin, _ = plan_and_check(allow_fan=False, allow_undo=False)  # what a slicer project can carry

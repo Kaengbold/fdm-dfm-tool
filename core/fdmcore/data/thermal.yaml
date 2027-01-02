@@ -193,13 +193,14 @@ window:
 
 # The heat model's bond back in the strength check (T-476, thermal.bond_strength): layer strength scales with
 # healing. The material's layer strength comes from prints like the default-cooling test block (median bond
-# about 0.66 in this model; a 6 mm wall at full fan 0.55, at 30 % fan 0.83). Estimated; T-477 tunes it.
+# about 0.76 in this model; a 6 mm wall at full fan 0.54, at 30 % fan 0.91). Estimated; T-477 tunes it.
+# 0.66 and 0.65 before T-788, when the model lost too much heat to the air: same print, same strength.
 strength:
   healing_exponent:
     value: 0.25
     source: "Wool & O'Connor 1981, A theory of crack healing in polymers, doi:10.1063/1.328526; the early-time interface strength scales as time to the one-quarter power. Applying it to non-isothermal printed joints is an approximation."
   # Estimated. T-477 will check these against printed parts.
-  usual_bond: 0.65         # modeled healing of the default-cooling test block, used as the reference print
+  usual_bond: 0.75         # modeled healing of the default-cooling test block, used as the reference print
   max_gain: 1.25           # upper bound relative to usual layer strength (also capped by in-plane strength)
   min_share: 0.2           # lower bound relative to usual layer strength, where modeled healing is most uncertain
 
