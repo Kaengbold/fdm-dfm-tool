@@ -91,6 +91,8 @@ class Model:
     edof: np.ndarray  # (E, 24) dof indices
     n_nodes: int
     node_index: np.ndarray  # (nx+1, ny+1, nz+1) -> node id or -1
+    holes: list[dict] | None = None  # the part's round holes (surface.py)
+    surface_fit: object | None = None  # its SurfaceFit, once worked out
 
 
 def build_model(grid: VoxelGrid) -> Model:

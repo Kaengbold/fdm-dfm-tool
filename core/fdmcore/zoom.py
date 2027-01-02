@@ -18,6 +18,7 @@ from typing import Callable
 import numpy as np
 
 from .corners import Concentration, corner_concentration
+from .surface import read_surface
 from .fea import Model, build_model, element_stress, rotate_stiffness, solve, stiffness, surface_stress
 from .mesh import Mesh
 from .orientation import rotation_to_z
@@ -118,11 +119,12 @@ def make_box(mesh: Mesh, region: np.ndarray, loads: list[dict], coarse: LoadCase
     centres = grid.centers(model.elems)
     inner = np.all(np.abs(centres - centre) <= half, axis=1)
     corners = corner_concentration(mesh, region, model, whole=coarse.model.grid)
+    model.holes = coarse.model.holes
     case = LoadCase(model, forces, fixed, count_corners(ignore, near_peaked, corners))
     return Box(case, inner, pick, material, moved, corners)
 
 
-def _coarse_readings(k: Concentration, coarse: LoadCase, fi: np.ndarray) -> Concentration:
+def _coarse_readings(k: Concentration, coarse: LoadCase, fi: np.ndarray, material: np.ndarray) -> Concentration:
     """The box's corners with the coarse run's reading (``fi``, its cubes) wherever the box ends before the
     point a wall's nominal stress is read (one or two wall thicknesses out): only near the box's corner
     itself are the box's own cubes better, the nominal stress further along a wall is a coarse run's too."""
@@ -132,11 +134,8 @@ def _coarse_readings(k: Concentration, coarse: LoadCase, fi: np.ndarray) -> Conc
     centres = g.centers(coarse.model.elems)
     tree = cKDTree(centres)
 
-    def read(points, off):
-        d, i = tree.query(points)
-        return np.where(off & (d <= g.h), fi[i], np.nan)
-
-    return replace(k, near_value=read(k.near_at, k.near_off), far_value=read(k.far_at, k.far_off))
+    d, i = tree.query(k.at)
+    return replace(k, value=np.where(k.off & (d <= g.h), fi[i], np.nan), fixed_factor=k.factor(material[i]))
 
 
 def _left_out_around(mesh: Mesh, region: np.ndarray, loads: list[dict], model: Model,
@@ -195,10 +194,10 @@ def solve_box(box: Box, up, profile: Profile, material: MaterialFn) -> dict:
     v, info = solve(model, c, scale, rhs.reshape(-1, 3), case.fixed, rtol=1e-6)
     u = v + box.moved
     locked = None if released is None else scale[:, None] * (released[box.pick] @ c.T)
-    points = [element_stress(model, c, scale, u), *surface_stress(model, c, scale, u)]
+    points = read_surface(model, [element_stress(model, c, scale, u), *surface_stress(model, c, scale, u)], scale)
     pick = point_indices(points, up, mat, scale, printed, locked)
     if box.corners is not None:  # a sharp corner's own reading never settles: Kt × nominal, as on the whole part
-        pick = {k: box.corners.apply(v, replace=True) for k, v in pick.items()}
+        pick = {k: box.corners.apply(v, pick["material"], replace=True) for k, v in pick.items()}
     ok = box.inner & ~case.ignore
     worst = {k: float(v[ok].max(initial=0)) for k, v in pick.items()}
     mode = max(worst, key=worst.get)
@@ -211,10 +210,10 @@ def solve_box(box: Box, up, profile: Profile, material: MaterialFn) -> dict:
             "cubes": int(len(model.elems)), "inner_cubes": int(box.inner.sum())}
 
 
-def zoom(mesh: Mesh, region: np.ndarray, loads: list[dict], case: LoadCase, u: np.ndarray, fi: np.ndarray, up,
+def zoom(mesh: Mesh, region: np.ndarray, loads: list[dict], case: LoadCase, u: np.ndarray, fi: np.ndarray, plastic: np.ndarray, up,
          profile: Profile, material: MaterialFn, h: float, room: float) -> dict | None:
     """Boxes of ``h`` mm cubes around the weak spots of a coarse run (``case``, its displacement ``u`` and
-    failure index per cube ``fi``). The safety is the lowest of the boxes and of the coarse cubes outside
+    failure index per cube ``fi``, and ``plastic`` for the plastic itself alone). The safety is the lowest of the boxes and of the coarse cubes outside
     them. None when no box could be made (the spot sits only in cubes left out)."""
     coarse_h = case.model.grid.h
     half = max(HALF_MM, HALF_COARSE * coarse_h)
@@ -225,7 +224,7 @@ def zoom(mesh: Mesh, region: np.ndarray, loads: list[dict], case: LoadCase, u: n
     for centre in centres:
         box = make_box(mesh, region, loads, case, u, np.asarray(centre, float), half, h, room)
         if box is not None and box.corners is not None:
-            box.corners = _coarse_readings(box.corners, case, fi)
+            box.corners = _coarse_readings(box.corners, case, fi, plastic)
         if box is None or not (box.inner & ~box.case.ignore).any():
             continue
         result = solve_box(box, up, profile, material)

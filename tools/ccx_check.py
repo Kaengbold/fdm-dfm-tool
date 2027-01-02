@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import shapely
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.polygon import orient
 
@@ -37,6 +38,7 @@ from test_wall_advice import extrude_poly  # noqa: E402
 CCX = os.environ.get("CCX", "ccx")
 SOLVER = os.environ.get("CCX_SOLVER", "SPOOLES")  # PARDISO is several times faster, but needs Intel's MKL beside ccx
 G = 9.81
+MAX_PRISMS = 40_000  # about 120 000 nodes, 2 GB in CalculiX
 DRAWN_SHARP = 0.2  # mm, the rounding the app assumes at a sharp inside corner
 NEAR_CLAMP = 3.0  # mm (strength.SINGULAR_MM): a rigid clamp peaks at its rim in any FEA, so neither side counts it
 PROFILE = {"printer": "bambu_a1", "material": "pla", "nozzle": "0.4"}
@@ -99,6 +101,16 @@ SHAPES = {
     "neck 1 bend": lambda: neck(1, True),
     "neck 3 pull": lambda: neck(3, False),
     "neck 3 bend": lambda: neck(3, True),
+    # Never used to tune the corner factors or surface readings (T-785, T-786): a blind check of them.
+    "wall hook": lambda: Shape(box(0, 0, 6, 60).union(box(5, 10, 40, 18)).union(box(34, 17, 40, 28)), 15,
+                               (0, 30), (25, 18), (0, -1, 0), 12),
+    "free L standing": lambda: Shape(box(0, 0, 40, 4).union(box(0, 0, 4, 45)), 20, (40, 2), (2, 45), (1, 0, 0), 1.5, (0, 1, 0)),
+    "gusset": lambda: Shape(Polygon([(0, 0), (50, 0), (50, 4), (14, 4), (4, 14), (4, 50), (0, 50)]), 20,
+                            (0, 25), (35, 4), (0, -1, 0), 8),
+    "slanted arm": lambda: Shape(box(0, 0, 8, 50).union(Polygon([(7, 12), (47, 32), (44, 38), (7, 19.5)])), 12,
+                                 (0, 25), (45.5, 35), (0, -1, 0), 5),
+    "strap with hole": lambda: Shape(Polygon([(0, 0), (16, 0), (16, 60), (0, 60)]).difference(Point(8, 30).buffer(3.2, 32)), 4,
+                                     (8, 0), (8, 60), (1, 0, 0), 1, rounding=0),
     "c-hook": c_hook,
     "c-hook standing": lambda: c_hook((0, 1, 0)),
 }
@@ -221,13 +233,18 @@ def smooth(s: Shape, mat, fine: float = 0.0, layers: int = 5):
     """(nodes, displacement, stress) of the real outline in CalculiX."""
     poly = s.poly
     if s.rounding:
-        poly = poly.buffer(s.rounding, 16).buffer(-s.rounding, 16).simplify(1e-4)
+        # Only the plastic added inside corners: rounding and back leaves tiny edges on the outer ones.
+        extra = poly.buffer(s.rounding, 16).buffer(-s.rounding, 16).difference(poly)
+        extra = [g for g in shapely.get_parts(extra) if g.area > 1e-4 * s.rounding**2]
+        poly = shapely.union_all([poly, *(g.buffer(1e-4, join_style="mitre") for g in extra)]).simplify(2e-4)
     size = np.sqrt(poly.area)
     xy, tri = outline_mesh(poly, fine or (s.rounding / 5 if s.rounding else 0.3), size / 22)
     n = len(xy)
     z = s.thick * (1 - np.cos(np.linspace(0, np.pi, layers + 1))) / 2  # closer together at the sides
     z = np.sort(np.concatenate([z, (z[1:] + z[:-1]) / 2]))
     nodes = np.column_stack([np.tile(xy, (len(z), 1)), np.repeat(z, n)])
+    if len(tri) * layers > MAX_PRISMS:
+        raise ValueError(f"{len(tri) * layers} prisms: too many, raise ``fine`` or the coarse size")
     conn = []
     for k in range(layers):
         b, m, t = 2 * k * n, (2 * k + 1) * n, (2 * k + 2) * n

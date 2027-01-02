@@ -808,7 +808,7 @@ def _zoom(cases, r, loads, up, p, sh, detailed, h, apply_heat) -> dict | None:
         old_count = zoom.SPOTS
         try:
             zoom.SPOTS = count
-            return zoom.zoom(s.mesh, s.regions, resolved, case, run["_u_all"][k], run["fi"], up, p, material, size, room)
+            return zoom.zoom(s.mesh, s.regions, resolved, case, run["_u_all"][k], run["fi"], run["fi_plastic"], up, p, material, size, room)
         except (ValueError, ArithmeticError, MemoryError, np.linalg.LinAlgError):
             return None
         finally:
@@ -937,6 +937,7 @@ def strength(up, loads: list[dict], profile: dict | None = None, walls: int | No
         if bounds is not None:
             r["range"] = bounds
     fi, vm, u = r.pop("fi"), r.pop("vm"), r.pop("u")
+    r.pop("fi_plastic")
     heat = face_values(s.mesh, model.grid, model, fi)
     r["face_heat"] = (np.clip(heat / 1.25, 0, 1) * 255).astype(np.uint8).tobytes()
     # FEA view: a finer copy of the surface with smooth fields at every corner — % of strength used,

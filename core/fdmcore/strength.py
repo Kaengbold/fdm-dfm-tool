@@ -30,6 +30,7 @@ import math
 import numpy as np
 
 from .corners import Concentration, corner_concentration
+from .surface import read_surface, round_holes
 from .fea import (VOIGT, Material, Model, buckling_load_factor, build_model, element_stress,
                   large_deflection, lowest_mode, rotate_stiffness, solve, surface_stress, voigt_tensor)
 from .messages import format_message
@@ -289,6 +290,8 @@ def prepare(mesh: Mesh, region: np.ndarray, loads: list[dict], target_voxels: in
             concentration: Concentration | None | bool = True) -> LoadCase:
     """``concentration``: the inside corners on ``model`` (True: work them out here)."""
     model = model or build_model(voxelize(mesh, target_voxels, partial=True))
+    if model.holes is None:
+        model.holes = round_holes(mesh, region)
     if concentration is True:
         concentration = corner_concentration(mesh, region, model)
     grid = model.grid
@@ -816,12 +819,12 @@ def evaluate(case: LoadCase, up, profile: Profile, shells: Shells = Shells(), pr
     def indices(points: list[np.ndarray], with_locked: bool = True) -> dict:
         fis = point_indices(points, up, mat, scale, printed, locked if with_locked else None)
         k = case.concentration
-        return fis if k is None else {mode: k.apply(fi) for mode, fi in fis.items()}
+        return fis if k is None else {mode: k.apply(fi, fis["material"]) for mode, fi in fis.items()}
 
     def summarize():
         return _summary(case, indices(points), u, info)
 
-    points = [stress, *surface_stress(model, c, scale, u)]
+    points = read_surface(model, [stress, *surface_stress(model, c, scale, u)], scale)
     out = summarize()
     buckling = None
     checks = {}
@@ -846,7 +849,7 @@ def evaluate(case: LoadCase, up, profile: Profile, shells: Shells = Shells(), pr
             if solution is not None:
                 linear_mm = out["max_displacement_mm"]
                 u, stress = solution
-                points = [stress, *surface_stress(model, c, scale, u, finite=True)]
+                points = read_surface(model, [stress, *surface_stress(model, c, scale, u, finite=True)], scale)
                 out = summarize()
                 checks["bending"] = {
                     "status": "solved", "linear_displacement_mm": linear_mm,
@@ -1042,16 +1045,16 @@ def _carried_concentration(case: LoadCase, new_model: Model, pad: np.ndarray, is
     added = np.zeros(new_model.grid.solid.shape, dtype=bool)
     added[tuple(new_model.elems[is_new].T)] = True
     touched = binary_dilation(added, np.ones((3, 3, 3)))[tuple(new_model.elems.T)]  # a round fills a corner diagonally
-    target, near, far = old[k.target], old[k.near], old[k.far]
+    target, cubes = old[k.target], old[k.cubes]
     # A corner's cubes go together (they share their readings): the ones a cube deeper, which the new plastic
     # doesn't touch, would stay as sharp as before (T-782).
-    _, corner = np.unique(np.hstack([near, far]), axis=0, return_inverse=True)
+    _, corner = np.unique(cubes[:, :2].reshape(len(cubes), -1), axis=0, return_inverse=True)
     corner = corner.ravel()
     changed = np.bincount(corner, weights=touched[target]) > 0
-    keep = ~changed[corner] & ~touched[near].any(axis=1) & ~touched[far].any(axis=1)
+    keep = ~changed[corner] & ~touched[cubes[:, :2]].any(axis=(1, 2))
     if not keep.any():
         return None
-    return Concentration(target[keep], near[keep], far[keep], k.kt[keep])
+    return Concentration(target[keep], cubes[keep], k.kt[keep], k.both[keep], k.slack[keep], k.meets[keep], k.short[keep])
 
 
 def augment_cases(cases: list[LoadCase], new_solid: np.ndarray, new_fill: np.ndarray | None,
@@ -1065,6 +1068,7 @@ def augment_cases(cases: list[LoadCase], new_solid: np.ndarray, new_fill: np.nda
     new_origin = old_grid.origin - pad * old_grid.h
     new_grid = VoxelGrid(new_solid, new_origin, old_grid.h, new_fill)
     new_model = build_model(new_grid)
+    new_model.holes = old_model.holes
 
     old_coords = np.argwhere(old_model.node_index >= 0)
     old_ids = old_model.node_index[tuple(old_coords.T)]
@@ -1353,6 +1357,7 @@ def _summary(case: LoadCase, fis: dict[str, np.ndarray], u, info) -> dict:
         "max_displacement_mm": float(np.linalg.norm(u, axis=1).max()),
         "solver_converged": info == 0,
         "fi": np.maximum.reduce(list(fis.values())),
+        "fi_plastic": fis["material"],  # the plastic itself alone: how each wall is loaded (corners.py, zoom boxes)
     }
 
 
