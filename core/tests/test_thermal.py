@@ -230,14 +230,14 @@ def test_quick_and_fine_agree(orca, quick):
 def test_hot_pin_has_a_higher_peak_on_the_refined_grid(orca, quick):
     result = thermal.refine_hot_region(*orca, PLA, (122, 124, 128, 128))
     assert result.region == (120, 122, 130, 130)
-    assert (result.boundary_nodes, result.boundary_links) == (402, 799)
+    assert (result.boundary_nodes, result.boundary_links) == (410, 840)
     np.testing.assert_array_equal(result.quick.cover_c, quick.cover_c)
     fine = result.fine
     assert fine.cell_mm == 0.5
     quick_peak = np.nanmax(quick.cover_c[quick.z > PIN_Z])
     fine_peak = np.nanmax(fine.cover_c[fine.z > PIN_Z])
-    # The fixture has no M191, so the chamber starts cold and warms up (T-595); held at 35 °C it is 9.97.
-    assert fine_peak - quick_peak == pytest.approx(10.20, abs=0.05)
+    # 10.20 before T-788 split the lines over the cells they cover: the quick grid misses less now.
+    assert fine_peak - quick_peak == pytest.approx(7.45, abs=0.05)
 
 
 def test_refined_boundary_follows_quick_temperatures_and_transfers_heat(monkeypatch):
@@ -280,7 +280,7 @@ def test_refined_boundary_follows_quick_temperatures_and_transfers_heat(monkeypa
 
     monkeypatch.setattr(cut, "links", insulated)
     isolated = thermal.simulate(tp, tm, PLA, "refined", region=cut.region, _boundary=cut)
-    assert np.nanmax(np.abs(refined.cover_c - isolated.cover_c)) == pytest.approx(0.0274, abs=0.002)
+    assert np.nanmax(np.abs(refined.cover_c - isolated.cover_c)) == pytest.approx(0.0571, abs=0.002)
 
 
 def test_old_layers_merge_without_changing_much(orca, quick, monkeypatch):

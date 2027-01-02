@@ -89,8 +89,10 @@ def test_optimize_cooling_in_plain_words():
     api.load_gcode((FIXTURES / "bambu.gcode.3mf").read_bytes(), [0, 0, 1])
     r = api.optimize_cooling([0, 0, 1], {"material": "pla", "printer": "bambu_p1s"})
     assert r["confidence"] == "rough" and r["guessed"]
-    # T-595's cold chamber start (the P1S warms up during the print) leaves the slicer plan more spots than T-596 alone.
-    assert [r[plan]["too_hot"] for plan in ("before", "gcode", "slicer")] == [40, 20, 30]
+    # With slicer settings alone the pin goes from too hot straight to too cold (T-788): better no plan than one
+    # that only costs time. (20 and 30 before, when the model cooled thin parts too fast.)
+    assert [r[plan]["too_hot"] for plan in ("before", "gcode", "slicer")] == [40, 30, 40]
+    assert r["slicer"]["print_min"] == r["before"]["print_min"] and not r["slicer"]["cooling"]["ranges"]
     assert [r[plan]["too_cold"] for plan in ("before", "gcode", "slicer")] == [0, 0, 0]
     assert r["summary"][0].startswith("As sliced") and any("cooling plan in the G-code" in line for line in r["summary"])
     assert "Rough" in r["summary"][-1]
