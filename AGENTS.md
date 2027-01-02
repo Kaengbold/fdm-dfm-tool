@@ -59,6 +59,7 @@ node tools/make_step_samples.mjs               # regenerate the samples' STEP ve
 node tools/check_step_faces.mjs                # STEP face ids: importer vs OpenCascade (once: npm install --no-save --no-package-lock --prefix tools replicad-opencascadejs@1.1.0 occt-import-js@0.0.23)
 node tools/check_hollow.mjs                    # STEP hollowing (OpenCascade thick solid / offset): analytic volume and even walls (same install)
 python tools/slicer_check.py                   # do installed OrcaSlicer / Bambu Studio / PrusaSlicer apply our 3MF settings?
+python tools/ccx_check.py                      # strength maths vs CalculiX, an independent FEA solver (needs gmsh and the ccx program, see the file)
 python tools/quick_vs_gcode.py                 # compare quick strength level vs detailed OrcaSlicer G-code on samples/corpus
 node tools/time_detailed_pyodide.mjs           # detailed strength: time the whole check in Pyodide at several cube counts (the detailed_voxels cap); "l_bracket quick": the quick check without / with zoom boxes
 python tools/orca_profiles.py                  # regenerate the OrcaSlicer profiles local slicing ships with (pinned OrcaSlicer version)
