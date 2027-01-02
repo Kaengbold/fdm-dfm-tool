@@ -39,7 +39,7 @@ def run(mesh, region, loads, h, p, sh):
 def zoomed(mesh, region, loads, case, r, p, sh, h):
     material = lambda m: (element_scale(m, [0, 0, 1], sh, p), None, None)  # noqa: E731
     room = sh.walls * p.line_width + max(sh.top, sh.bottom) * p.layer_height + 1.0
-    return zoom.zoom(mesh, region, loads, case, r["_u_all"][0], r["fi"], [0, 0, 1], p, material, h, room)
+    return zoom.zoom(mesh, region, loads, case, r["_u_all"][0], r["fi"], r["fi_plastic"], [0, 0, 1], p, material, h, room)
 
 
 def test_a_box_on_the_same_cubes_finds_what_the_whole_part_run_found():

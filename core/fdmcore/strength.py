@@ -1054,7 +1054,7 @@ def _carried_concentration(case: LoadCase, new_model: Model, pad: np.ndarray, is
     keep = ~changed[corner] & ~touched[cubes[:, :2]].any(axis=(1, 2))
     if not keep.any():
         return None
-    return Concentration(target[keep], cubes[keep], k.kt[keep], k.both[keep], k.slack[keep], k.meets[keep], k.short[keep])
+    return Concentration(target[keep], cubes[keep], k.kt[keep], k.both[keep], k.slack[keep], k.meets[keep], k.short[keep], k.post[keep])
 
 
 def augment_cases(cases: list[LoadCase], new_solid: np.ndarray, new_fill: np.ndarray | None,

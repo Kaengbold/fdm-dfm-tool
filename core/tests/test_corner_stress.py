@@ -163,3 +163,26 @@ def test_a_curved_wall_reads_the_same_on_any_cubes():
         safety.append(st.evaluate(cases[0], [0, 1, 0], Profile.from_dict(PLA), st.Shells(99, 1.0, 99, 99), geometry_checks=False)["safety_factor"])
     assert max(safety) < 1.2 * min(safety)
     assert np.mean(safety) == pytest.approx(1.54, rel=0.2)  # CalculiX
+
+
+def test_a_stem_on_a_wide_base_is_not_a_wall():
+    """Round or square, a narrow post spreads its stress out two ways: pulled, Kt 2.6 in CalculiX where a long
+    wall has 3.4 (T-785). A wall as long as its base stays a wall."""
+    from fdmcore.corners import corner_concentration
+    from fdmcore.fea import build_model
+    from fdmcore.mesh import Mesh
+    from fdmcore.regions import find_regions
+    from fdmcore.voxel import voxelize
+
+    manifold3d = pytest.importorskip("manifold3d")
+
+    def post(stem, base):  # standing in z
+        up = lambda p, h: manifold3d.Manifold.extrude(manifold3d.CrossSection([np.asarray(p.exterior.coords)[:-1]]), h)  # noqa: E731
+        m = (up(base, 5.0) + up(stem, 20.0)).to_mesh()
+        mesh = Mesh(m.vert_properties[m.tri_verts.reshape(-1)].reshape(-1, 3, 3).astype(float))
+        return corner_concentration(mesh, find_regions(mesh), build_model(voxelize(mesh, h=1.0, partial=True))).post.mean()
+
+    wide = box(-15, -15, 15, 15)  # half of the corner's readings are the stem's, half the base's
+    assert post(box(-4, -4, 4, 4), wide) > 0.4
+    assert post(Point(0, 0).buffer(4, 16), wide) > 0.4
+    assert post(box(-4, -15, 4, 15), wide) == 0

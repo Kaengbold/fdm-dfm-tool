@@ -87,6 +87,11 @@ Between "one side" and "free L" the square of the two walls' stress ratio decide
 Corners gentler than square keep sqrt(sin angle) of Kt - 1: at r/d 0.05, bent, both sides, 30 / 37.5 / 45 / 60 / 90 degrees
 Kt 2.11 / 2.28 / 2.39 / 2.51 / 2.57.
 
+A post on a base wider all round concentrates less when pulled: a round one (axisymmetric, D/d 3) has Kt 2.62 / 2.01 at r/d 0.05 / 0.1,
+a long wall 3.43 / 2.63. On the same cubes a square post reads like a round one. Used: 1.15 pulled, 1.0 bent.
+
+The sample hook (5 kg, solid PLA): CalculiX 2.32, app 2.49. A dog bone with a 12 / 15.2 mm neck: 1.03 / 1.20, app 1.09 / 1.21.
+
 `shoulder_kt` also had a wrong sign in the last coefficient for steps up to twice the radius (-0.200 h/r instead of +0.200):
 the two halves of the fit didn't meet at h/r = 2. At D/d 2, r/d 0.3 it gave 1.31; now 1.39, CalculiX 1.44.
 

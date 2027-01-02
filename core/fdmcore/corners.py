@@ -65,6 +65,10 @@ FLUSH_BENT = 1.6  # on one side, the back runs on flat: a shelf on a back plate
 TURNED = 2.1  # the other wall carries the same bending on, as in a free L
 BOTH_PULLED = 1.75
 FLUSH_PULLED = 1.0
+# A narrow post on a base that is wider all round (a pin, a stem), round or square: the stress spreads out two ways.
+POST_BENT = 1.0
+POST_PULLED = 1.15
+POST_WIDTH = 1.25  # as wide as this many times its thickness at most
 SHORT_BENT = 1.15  # a neck too short for two readings: its middle has less bending than its root
 SPREAD_CUBES = np.linspace(-1.5, 1.5, 7)  # each reading is the mean over this stretch of wall, in cubes
 
@@ -245,6 +249,7 @@ class Concentration:
     slack: np.ndarray  # the share of its surface stress a wall in pure bending shows in its middle cubes
     meets: np.ndarray  # does the other wall run on far enough to read its own stress?
     short: np.ndarray  # a neck with room for one reading only
+    post: np.ndarray  # a narrow post on a wider base, not a wall
     # Zoom boxes: where each reading should be taken, flagged where the box has no cube there (it ends close
     # to the corner), the reading a coarser run gives there instead (NaN: read the grid after all), and the
     # factor as that run sees it.
@@ -261,9 +266,9 @@ class Concentration:
         nominal = np.maximum(self._nominal(read), 1e-12)
         pulled = np.clip((read[:, MIDDLE] / nominal - self.slack) / (1 - self.slack), 0, 1)
         other = np.where(self.meets, np.clip(self._nominal(read, OTHER_NEAR) / nominal, 0, 1), 0.0) ** 2
-        bent = np.where(self.both, BOTH_BENT, FLUSH_BENT)
+        bent = np.where(self.post, POST_BENT, np.where(self.both, BOTH_BENT, FLUSH_BENT))
         bent = bent + (TURNED - bent) * other
-        pull = np.where(self.both, BOTH_PULLED, FLUSH_PULLED)
+        pull = np.where(self.post, POST_PULLED, np.where(self.both, BOTH_PULLED, FLUSH_PULLED))
         root = np.where(self.short, SHORT_BENT, 1.0)
         return (1 + (self.kt - 1) * bent) * root * (1 - pulled) + (1 + (self.kt - 1) * pull) * pulled
 
@@ -354,14 +359,18 @@ def corner_concentration(mesh: Mesh, region: np.ndarray | None, model: Model, wh
             cubes = np.where(away > g.h, mid[:, :, None], cubes)
             for a, b in ((FAR, NEAR), (OTHER_FAR, OTHER_NEAR)):
                 cubes[:, a] = np.where(gone[:, a, None], cubes[:, b], cubes[:, a])
+            edge = np.cross(ta, na)[hit]
+            width = _extent(model, (pa + ta * off - na * inside)[hit], edge, most)
+            base = _extent(model, (pa - ta * inside - na * inside)[hit], edge, most)
+            post = both[hit] & (width <= POST_WIDTH * d[hit]) & (base > width + 2 * g.h)
             slack = np.minimum(g.h / np.maximum(d[hit], g.h), 0.5)
             reach = np.maximum(g.h, radius[hit] + 0.5 * g.h)
             for k, near in enumerate(tree.query_ball_point(pa[hit], reach)):
                 near = np.asarray(near, dtype=int)
                 near = near[(centres[near] - pa[hit[k]]) @ ta[hit[k]] >= -0.5 * g.h]  # this wall's side of the corner
                 targets.append(near)
-                found.extend([(cubes[k], kt[hit[k]], both[hit[k]], slack[k], not ends_soon[hit[k]], short[hit[k]], at[k], gone[k])] * len(near))
+                found.extend([(cubes[k], kt[hit[k]], both[hit[k]], slack[k], not ends_soon[hit[k]], short[hit[k]], post[k], at[k], gone[k])] * len(near))
     if not found:
         return None
-    cubes, kt, both, slack, meets, short, at, gone = (np.array(x) for x in zip(*found))
-    return Concentration(np.concatenate(targets), cubes, kt, both, slack, meets, short, *((at, gone) if whole is not None else ()))
+    cubes, kt, both, slack, meets, short, post, at, gone = (np.array(x) for x in zip(*found))
+    return Concentration(np.concatenate(targets), cubes, kt, both, slack, meets, short, post, *((at, gone) if whole is not None else ()))
