@@ -174,15 +174,21 @@ def test_a_stem_on_a_wide_base_is_not_a_wall():
     from fdmcore.regions import find_regions
     from fdmcore.voxel import voxelize
 
+    from shapely.geometry.polygon import orient
+
     manifold3d = pytest.importorskip("manifold3d")
 
-    def post(stem, base):  # standing in z
-        up = lambda p, h: manifold3d.Manifold.extrude(manifold3d.CrossSection([np.asarray(p.exterior.coords)[:-1]]), h)  # noqa: E731
+    def post(stem, base):
+        """Share of the stem's own readings (those whose near point is above the plate) taken as a post's."""
+        up = lambda p, h: manifold3d.Manifold.extrude(manifold3d.CrossSection([np.asarray(orient(p).exterior.coords)[:-1]]), h)  # noqa: E731
         m = (up(base, 5.0) + up(stem, 20.0)).to_mesh()
         mesh = Mesh(m.vert_properties[m.tri_verts.reshape(-1)].reshape(-1, 3, 3).astype(float))
-        return corner_concentration(mesh, find_regions(mesh), build_model(voxelize(mesh, h=1.0, partial=True))).post.mean()
+        model = build_model(voxelize(mesh, h=0.9, partial=True))
+        k = corner_concentration(mesh, find_regions(mesh), model)
+        height = model.grid.centers(model.elems)[k.cubes[:, 0]].mean(axis=1)[:, 2] - mesh.bounds()[0][2]
+        return k.post[height > 6].mean()
 
-    wide = box(-15, -15, 15, 15)  # half of the corner's readings are the stem's, half the base's
-    assert post(box(-4, -4, 4, 4), wide) > 0.4
-    assert post(Point(0, 0).buffer(4, 16), wide) > 0.4
+    wide = box(-15, -15, 15, 15)
+    assert post(box(-4, -4, 4, 4), wide) > 0.9
+    assert post(Point(0, 0).buffer(4, 16), wide) > 0.9
     assert post(box(-4, -15, 4, 15), wide) == 0
