@@ -1231,15 +1231,14 @@ def _voxel_fillet_grid(model, edges: list[dict], weak_spot: np.ndarray, hot_spot
                        bed_z: float) -> tuple[np.ndarray, np.ndarray] | None:
     """Screen an inside-corner fillet in pure voxel space (no triangle mesh or booleans).
     Returns ``(new_solid, new_fill)`` on the same grid if any empty voxels are filled, else None."""
-    from .features import CHAMFER_REACH_VOXELS, HOT_REACH_VOXELS, MAX_STRESS_CORNERS, _connected, _edge_heat
+    from .features import CHAMFER_REACH_VOXELS, HOT_REACH_VOXELS, MAX_STRESS_CORNERS, _connected, _edge_heat, edge_distances
     from .placement import rotation_to_z
 
     if not edges:
         return None
     grid = model.grid
     h = grid.h
-    mids = np.array([(e["a"] + e["b"]) / 2 for e in edges])
-    dist = np.linalg.norm(mids - weak_spot, axis=1)
+    dist = edge_distances(edges, np.asarray(weak_spot, float))  # to the edge, as the real round: its middle may be far
     if float(dist.min()) > max(CHAMFER_REACH_VOXELS * h, size * 2):
         return None
     corners = [_connected(edges, [int(np.argmin(dist))])]

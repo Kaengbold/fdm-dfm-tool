@@ -346,6 +346,21 @@ So the grid reads about the beam stress, whatever the corner. The concentration 
 
 The fillet itself also thickens the root, which the grid sees. The sharp L-bracket in `core/tests/test_corner_stress.py` reads 3.2 against 3.9 rounded with r 1 mm; without the factor the two read the same.
 
+**Short necks (T-782).** A 4 mm neck between two 12 mm ends, sharp corners, 0.6 mm cubes; the app's safety over the textbook's (Pilkey's Kt × F/A or 6M/(t·d²)), so below 1 is cautious and above 1 too optimistic:
+
+| neck length / thickness | pulled, before | pulled, now | bent, before | bent, now |
+|---|---|---|---|---|
+| 1 | 0.95 | 0.97 | 1.24 | 1.31 |
+| 1.5 | 0.60 | 0.91 | 0.89 | 1.22 |
+| 2 | 0.65 | 0.89 | 1.04 | 1.00 |
+| 2.5 | 0.76 | 0.93 | 1.21 | 1.02 |
+| 3 | 0.93 | 0.94 | 1.41 | 1.03 |
+| 6 | 0.97 | 0.97 | 1.13 | 1.14 |
+
+Two errors partly hid each other. The point two thicknesses out could lie inside the next thick part, where the stress is low, which the straight line back to the corner turned into a high one. And on some grids both points were read a cube below the surface, which is low in bending. Now the points stay on the wall (closer together on a short neck, a single one in the middle of a very short one: nearer than half a thickness to a corner they held its own peak, and a thickened stem read weaker than before), on its outermost cubes, each the mean over three cubes of wall: on a wall turned 15–60° against the grid one cube in a notch reads up to 1.4 ×. Turned necks: 0.76–0.97 pulled, 0.97–1.10 bent. The sample hook (PLA, solid by hand, 7.5 kg on the arm): 1.68 by hand, 1.51 now, over 2 before. The mushroom's stem (3 walls, 10 kg sideways): about 1.1 by hand, 1.05 now, 1.46 before; its zoom box said 1.02 both times. Known limit: a neck up to 1.5 times as long as it is thick reads 1.2–1.3 when bent (one reading can't tell how the bending grows towards the corner).
+
+**Corners beside a loaded face (T-782).** The cubes on every loaded face and two rings around them were left out of the result, so the corner at a loaded shelf's root never counted. That makes sense at clamps and spot loads, not for a load spread over a face. Inside corners there count now. Shelf bracket (corpus), PLA, solid, 10 kg on the shelf: 0.86 by hand at the shelf's root, 1.05 now; before 0.90, by luck: the corner on the held plate read the other corner's peak. Only reading the stress in the right place gave 2.24. The sample L-bracket (3 walls, 15 % infill, 10 kg on the shelf, 1.7 mm cubes): about 1.0 now, 12.5 before (0.9 by hand for a solid one).
+
 **Zoom boxes** (T-719) solve in their own smaller cubes, without the factor. Inside a box the box's reading replaces the coarse one, so the detailed level resolves the corner as far as half-line cubes can.
 
 **Limits.**

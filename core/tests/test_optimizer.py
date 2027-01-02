@@ -250,7 +250,7 @@ def test_complete_finds_stronger_or_lighter_on_bracket():
     corpus = Path(__file__).resolve().parent / "corpus"
     api.set_expert({"analysis.strength_voxels": 3000})
     try:
-        loads = _bracket_loads(corpus / "shelf_bracket.stl", 10)
+        loads = _bracket_loads(corpus / "shelf_bracket.stl", 5)
         # Extended tries design changes itself when they're allowed (T-657): compare with settings only.
         ext = api.optimize("balanced", loads, "extended", {"printer": "bambu_p1s"},
                            constraints={"material": "pla"}, change="slicer")
@@ -267,7 +267,8 @@ def test_complete_finds_stronger_or_lighter_on_bracket():
         )
         assert beats_ext
         for o in reinf:
-            assert o["badge"] in ("Recommended", "Reinforced")
+            # Beside a recommended option that is reinforced itself, the next one's badge says what else it does better.
+            assert o["badge"] in ("Recommended", "Reinforced") or comp["options"][0].get("reinforced")
             assert o["reinforcements"]
             if o["zones"]:
                 blob = api.export(o["up"], {"printer": "bambu_p1s", "material": o["material"]},
@@ -293,7 +294,7 @@ def test_design_runs_follow_depth_and_change():
 def test_extended_tries_design_changes_when_allowed():
     """Settings and design at Extended: the options include the round / thicker weak spot / hidden gaps that pay
     (T-657), as geometry edits (no slicer zones, those stay Complete's); Fast says where they start."""
-    api.set_expert({"analysis.strength_voxels": 3000})
+    api.set_expert({"analysis.strength_voxels": 6000})  # cubes small enough to see a 2.5 mm round
     try:
         api.load((SAMPLES / "l_bracket.stl").read_bytes(), "l_bracket")
         regs = api.regions()["regions"]
@@ -304,7 +305,7 @@ def test_extended_tries_design_changes_when_allowed():
                            constraints={"material": "pla"}, change="both")
         assert not any(s["what"] == "design additions" for s in ext["skipped"])
         reinf = [o for o in ext["options"] if o.get("reinforced")]
-        assert reinf, f"the loaded L-bracket gains from hidden gaps; skipped={ext['skipped']}"
+        assert reinf, f"the loaded L-bracket gains from a round at the shelf's root; skipped={ext['skipped']}"
         for o in reinf:
             assert o["edits"] and all(z.get("kind") == "void" for z in o["zones"])
         fast = api.optimize("balanced", loads, "fast", {"printer": "bambu_p1s"},

@@ -1,7 +1,8 @@
 """Inside corners concentrate stress (T-723): Pilkey's shoulder-fillet factor on the whole-part grid."""
 import numpy as np
 import pytest
-from shapely.geometry import Point, box
+from shapely.affinity import rotate
+from shapely.geometry import Point, Polygon, box
 
 from fdmcore import api
 from fdmcore.corners import corner_kt, shoulder_kt, williams_lambda
@@ -70,3 +71,42 @@ def test_a_sharp_shoulder_reads_about_pilkeys_peak():
     nominal = 6 * 20 * 30 / (10 * 4**2)
     expected = 50 / (shoulder_kt(4, 12, 0.2) * nominal)  # PLA in the layer plane: 50 MPa
     assert r["safety_factor"] == pytest.approx(expected, rel=0.15)
+
+
+@pytest.mark.parametrize("kind, length, turned, low, high", [
+    ("pull", 2.0, 0, 0.85, 1.05), ("pull", 2.5, 0, 0.88, 1.05), ("bend", 2.0, 0, 0.88, 1.12), ("bend", 3.0, 0, 0.88, 1.12),
+    ("pull", 2.5, 30, 0.72, 1.05), ("bend", 2.5, 30, 0.85, 1.15)])
+def test_a_short_neck_reads_its_own_stress(kind, length, turned, low, high):
+    """A 4 mm neck, ``length`` times as long, between two 12 mm ends (T-782): the safety over the textbook's
+    (below 1: cautious). The stress one and two wall thicknesses out used to be read inside the far end, or a
+    cube below the surface: pulled necks came out up to 40 % too weak, bent ones 40 % too strong. Turned
+    against the grid the wall is a staircase of cubes, where a single cube's reading is off by 40 %."""
+    d = 4.0
+    neck = length * d
+    shape = box(-6, 0, 6, 10).union(box(-2, 10, 2, 10 + neck)).union(box(-6, 10 + neck, 6, 20 + neck))
+    api.load(to_binary_stl(extrude_poly(rotate(shape, turned, origin=(0, 0)), 10.0)), "neck")
+    a = np.radians(turned)
+    along, across = np.array([-np.sin(a), np.cos(a), 0]), np.array([np.cos(a), np.sin(a), 0])
+    info = api.regions()["regions"]
+    end = lambda way: max((r for r in info if np.dot(r["normal"], way) > 0.99), key=lambda r: np.dot(r["centroid"], way))["id"]  # noqa: E731
+    loads = [{"region": end(-along), "kind": "fixed"},
+             {"region": end(along), "kind": "force", "kg": 20 / 9.81, "direction": (along if kind == "pull" else across).tolist()}]
+    r = api.strength([0, 0, 1], loads, PLA, walls=99, infill=1.0, top=99, bottom=99, zoom=False)
+    nominal = 20 / (10 * d) if kind == "pull" else 6 * 20 * (neck + 10) / (10 * d**2)
+    assert low < r["safety_factor"] * shoulder_kt(d, 12, 0.2) * nominal / 50 < high
+
+
+def test_the_corner_beside_a_loaded_shelf_counts():
+    """10 kg spread over the shelf of a gusseted bracket: it breaks at the shelf's root, a corner beside the
+    loaded face. The cubes on loaded faces were all left out, so only the other corner, on the held plate,
+    counted (T-782): 2.2 instead of about 0.9 by hand (Kt for the 45° bend × 6M/(t·d²))."""
+    shape = Polygon([(0, 0), (60, 0), (60, 5), (12, 5), (5, 12), (5, 60), (0, 60)])
+    api.load(to_binary_stl(extrude_poly(shape, 20.0)), "bracket")
+    info = api.regions()["regions"]
+    back = next(r["id"] for r in info if r["normal"][0] < -0.99)
+    shelf = max((r for r in info if r["normal"][1] > 0.99), key=lambda r: r["area_mm2"])["id"]
+    loads = [{"region": back, "kind": "fixed"}, {"region": shelf, "kind": "force", "kg": 10, "direction": [0, -1, 0]}]
+    r = api.strength([0, 0, 1], loads, PLA, walls=99, infill=1.0, top=99, bottom=99)
+    by_hand = 50 / (corner_kt(5, 15, 0.2, 45) * 6 * 10 * 9.81 * 24 / (20 * 5**2))
+    assert 0.8 * by_hand < r["safety_factor"] < 1.3 * by_hand
+    assert np.linalg.norm(np.asarray(r["critical_point"])[:2] - [12 - 30, 5 - 30]) < 3  # loading centres the part

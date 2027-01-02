@@ -2037,6 +2037,9 @@ Two independent audits of `a225992` in the running app (Claude and GPT 6.3 Astra
   - The Klipper upload is only tested against a stand-in, not a real printer.
 - [x] **T-781 P1** Options and Quick print showed less than half the real print time for small parts. S · files: `core/fdmcore/checks.py` (`whole_print_minutes`), `core/fdmcore/optimizer.py`, `web/steps/lighter.js` · owner: Claude (`task/T-777-plate`)
   - Outcome (2026-12-24): the shown time counts the start, layer changes and small layers slowed down to cool. Against OrcaSlicer (P1S, PLA, its total time): mushroom 32 min (was 10, real 25), hook 16 (was 5, real 17), hole block 24 (real 33), box 72 (real 60). Which options are picked is unchanged: that search still weighs the plastic's own time.
+- [x] **T-782 P1** [SIM] [Bug] Corners on short necks: stress read in the wrong place. S · files: `core/fdmcore/corners.py` · owner: Claude (`task/T-782-short-neck`)
+  - Outcome: a pulled short neck came out up to 40 % too weak, a bent one up to 40 % too strong; now pulled necks read 0–25 % cautious and bent ones are within 15 % of the textbook, except bent necks shorter than about 1.5 × their thickness: up to 30 % too strong (numbers in `research/quick_vs_gcode_strength.md`, "Short necks"). Inside corners beside a loaded face count too; they were left out. Found on the owner's tensile test beams.
+- [ ] **T-783 P2** [SIM] The same beam breaks at 51 kg, or at 39 kg with a 30 mm longer thin part (PLA, standing, quick level, no corner factor in either). The thin part carries the same stress, so it should be the same. Cube size 0.41 / 0.49 mm differs; cause not found. · files: `core/fdmcore/strength.py`, `core/fdmcore/fea.py` · owner: —
 
 ## Done
 
