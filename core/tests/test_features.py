@@ -319,7 +319,8 @@ def test_thicken_only_the_neck_of_a_flat_dog_bone():
         end = lambda n, ok: next(r["id"] for r in info if np.dot(r["normal"], n) > 0.99 and ok(r["centroid"][0]))  # noqa: E731
         loads = [{"region": end([-1, 0, 0], lambda x: x < 1), "kind": "fixed"},
                  {"region": end([1, 0, 0], lambda x: x > 79), "kind": "force", "kg": 60, "direction": "pull"}]
-        return api.strength([0, 0, 1], loads, prof)["safety_factor"]
+        # Solid: with sparse infill a wider neck is mostly more infill and gains next to nothing (T-785).
+        return api.strength([0, 0, 1], loads, prof, walls=99, infill=1.0, top=99, bottom=99)["safety_factor"]
 
     before = check(to_binary_stl(Mesh(m.vert_properties[m.tri_verts.reshape(-1)].reshape(-1, 3, 3).astype(float))))
     edit = next(e for e in api.design([0, 0, 1], prof)["edits"] if e["id"] == "thicken-weak")

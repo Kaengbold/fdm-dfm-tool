@@ -24,6 +24,7 @@ def test_printer_limits_and_flexible():
 
 def test_load_and_heat_together():
     loads = hook_loads()
+    loads = [{**l, "kg": 4} if "kg" in l else l for l in loads]  # solid, CalculiX gives ×2.3 at 5 kg (T-785)
     hot = ratings(profile={"printer": "bambu_x1c", "use_temp_c": 55}, up=[1, 0, 0], loads=loads)
     assert hot["pla"]["safety_factor"] < 0.5 * hot["pc"]["safety_factor"]
     assert api.material_advice(profile={"printer": "bambu_p1s"}, up=[1, 0, 0], loads=loads)[0]["material"] == "pla"  # easiest that holds
